@@ -25,6 +25,13 @@ let
     lib.optionalAttrs cfg.torchCompile { enableTorchCompile = true; }
     // lib.optionalAttrs (cfg.plugins != [ ]) { inherit (cfg) plugins; };
   package = if packageOverrides == { } then cfg.package else cfg.package.override packageOverrides;
+  # The listed operator endpoints, which only the backend reaches, without the
+  # symbolic names, whose addresses Smokescreen refuses anyway.
+  operatorAddresses = lib.partition (lib.hasInfix "/") (
+    lib.subtractLists [ "any" "localhost" "link-local" "multicast" ] (
+      lib.defaultTo [ ] cfg.allowedAddresses
+    )
+  );
   searxPort = config.services.searx.settings.server.port or 8888;
   hivegent = lib.getExe' package "hivegent";
 
@@ -158,7 +165,8 @@ in
         `host` needs its clients listed. Operator-configured endpoints such as
         `auth.issuer`, an LLM provider's `base_url`, an MCP server with its
         OAuth issuer, or a TCP `db.url` must then be on loopback, a unix
-        socket, or this list. `hivegent-fetch` downloads the models with the
+        socket, or this list. The web tools' proxy never reaches the addresses
+        listed here, while `hivegent-fetch` downloads the models with the
         host's network.
       '';
     };
@@ -416,6 +424,12 @@ in
             assertion = cfg.searxng.createLocally -> config.services.searx.enable;
             message = "`services.hivegent.searxng.createLocally` requires `services.searx.enable = true`.";
           }
+          {
+            # The proxy follows `settings` alone, so a variable would loosen the
+            # app's policy but never the proxy's.
+            assertion = !lib.any (lib.hasPrefix "HIVEGENT_SECURITY__WEB_URLS") (lib.attrNames cfg.environment);
+            message = "Set the web policy in `services.hivegent.settings.security.web_urls`, which the egress proxy enforces, not in `environment`.";
+          }
         ];
 
         warnings =
@@ -428,7 +442,15 @@ in
         services.hivegent.settings.data_dir = lib.mkDefault "/var/lib/hivegent";
         services.hivegent.settings.security.egress_proxy_url = lib.mkDefault config.services.smokescreen.url;
 
-        services.smokescreen.enable = true;
+        # The proxy of the model's web tools, held to `security.web_urls`.
+        services.smokescreen = {
+          enable = true;
+          settings = {
+            deny_ranges = operatorAddresses.right;
+            deny_addresses = operatorAddresses.wrong;
+          };
+          acl = import ../egress-acl.nix lib (cfg.settings.security.web_urls or { });
+        };
 
         # The upload limits are the single source of truth: feed them to the
         # backend enforcer here (mkDefault, so a direct `settings.limits`

@@ -47,6 +47,10 @@
   bridge ? null,
   bridgeHost ? "127.0.0.1",
   bridgePort ? 3003,
+  # The hosts the web tools may reach, as `security.web_urls` names them, which
+  # the backend and its egress proxy both follow whatever the mounted config
+  # allows, so none by default.
+  webUrls ? { },
   # Volume holding the workspace, store, model caches, and Caddy state.
   dataDir ? "/data",
 }:
@@ -56,6 +60,12 @@ let
   handbook = if docs == null then null else docs.override { sitePath = "${docsPath}/"; };
   # Smokescreen's own port, on loopback alone.
   egressProxyPort = 4750;
+  # Every field set, so the mounted config adds no host to either list.
+  webPolicy = {
+    allow_hosts = [ ];
+    deny_hosts = [ ];
+  }
+  // webUrls;
 
   # Rebuilt with the container, like /tmp, which stays in its writable layer
   # rather than a tmpfs, since an upload or an extracted archive may outgrow memory.
@@ -126,6 +136,7 @@ let
       HF_HUB_OFFLINE = "1";
       HIVEGENT_DATA_DIR = dataDir;
       HIVEGENT_SECURITY__EGRESS_PROXY_URL = "http://127.0.0.1:${toString egressProxyPort}";
+      HIVEGENT_SECURITY__WEB_URLS = lib.toJSON webPolicy;
     }
   );
 
@@ -210,7 +221,12 @@ let
       restart-limit-count = 60;
     };
     egress-proxy = daemon // {
-      command = "${lib.getExe smokescreen} --listen-ip 127.0.0.1 --listen-port ${toString egressProxyPort}";
+      command = "${lib.getExe smokescreen} --config-file ${
+        callPackage ./smokescreen-config.nix { } {
+          port = egressProxyPort;
+          acl = import ./egress-acl.nix lib webPolicy;
+        }
+      }";
     };
     caddy = daemon // {
       command = "${caddyStart}";

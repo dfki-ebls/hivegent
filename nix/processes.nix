@@ -7,6 +7,11 @@
     let
       # Smokescreen's own port, on loopback alone.
       egressProxyPort = 4750;
+      # Every public page, which the backend and its egress proxy both follow.
+      webUrls = {
+        allow_hosts = [ "*" ];
+        deny_hosts = [ ];
+      };
       searxngPort = 8888;
     in
     {
@@ -59,7 +64,7 @@
             environment = [
               "HIVEGENT_SECURITY__EGRESS_PROXY_URL=http://127.0.0.1:${toString egressProxyPort}"
               "HIVEGENT_TOOLS__SEARCH_URL=http://127.0.0.1:${toString searxngPort}"
-              ''HIVEGENT_SECURITY__WEB_URLS__ALLOW_HOSTS=["*"]''
+              "HIVEGENT_SECURITY__WEB_URLS=${lib.toJSON webUrls}"
             ];
             # FastAPI only serves once lifespan startup (migrations, reconcile)
             # finishes, so a healthy probe means the backend is ready for traffic.
@@ -80,7 +85,12 @@
               failure_threshold = 60;
             };
           };
-          egress-proxy.command = "exec ${lib.getExe config.packages.smokescreen} --listen-ip 127.0.0.1 --listen-port ${toString egressProxyPort}";
+          egress-proxy.command = "exec ${lib.getExe config.packages.smokescreen} --config-file ${
+            pkgs.callPackage ./smokescreen-config.nix { } {
+              port = egressProxyPort;
+              acl = import ./egress-acl.nix lib webUrls;
+            }
+          }";
           # Gate the dev server on a ready backend so the SPA's startup fetches
           # never hit a booting backend and flood the proxy with ECONNREFUSED.
           frontend = {

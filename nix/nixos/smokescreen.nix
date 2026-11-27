@@ -9,24 +9,6 @@
 let
   cfg = config.services.smokescreen;
   yaml = pkgs.formats.yaml { };
-  settings =
-    cfg.settings
-    // {
-      ip = "127.0.0.1";
-      inherit (cfg) port;
-    }
-    // lib.optionalAttrs (cfg.acl != null) {
-      acl_file = yaml.generate "smokescreen-acl.yaml" (
-        {
-          version = "v1";
-          services = [ ];
-        }
-        // cfg.acl
-      );
-      # Only client certificates would name a role, so the default rule applies
-      # to every client.
-      allow_missing_role = true;
-    };
 in
 {
   options.services.smokescreen = {
@@ -65,19 +47,14 @@ in
     };
 
     acl = lib.mkOption {
-      type = lib.types.nullOr yaml.type;
-      default = null;
+      inherit (yaml) type;
+      default = { };
       example = {
-        default = {
-          name = "web";
-          project = "example";
-          action = "enforce";
-        };
         global_allow_list = [ "example.org" ];
       };
       description = ''
-        Egress ACL, whose `default` rule applies to every client. `null`
-        allows every public host.
+        Egress ACL, whose `default` rule applies to every client and refuses
+        every host while it allows none.
       '';
     };
   };
@@ -93,7 +70,7 @@ in
         DynamicUser = true;
         Restart = "on-failure";
         RestartSec = 5;
-        ExecStart = "${lib.getExe cfg.package} --config-file ${yaml.generate "smokescreen.yaml" settings}";
+        ExecStart = "${lib.getExe cfg.package} --config-file ${pkgs.callPackage ../smokescreen-config.nix { } { inherit (cfg) port settings acl; }}";
         SocketBindAllow = "tcp:${toString cfg.port}";
       };
 

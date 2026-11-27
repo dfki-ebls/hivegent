@@ -335,6 +335,9 @@ Zur Freigabe vorgemerkte Änderungen bleiben, bis sie beantwortet sind oder die 
 
 Jede vom Modell gesteuerte Web-Anfrage läuft durch den mitgelieferten Smokescreen-Proxy, der private und reservierte Adressen ablehnt.
 Vom Betreiber konfigurierte URLs wie die `base_url` eines Anbieters verbinden sich direkt, und keine Anfrage kann einen anderen Endpunkt nennen.
+Der Proxy setzt außerdem eine in Nix deklarierte Web-Richtlinie durch und lehnt jeden Host ab, solange sie keinen erlaubt, sodass ein Host, den nur eine Variable oder eine eingebundene Konfiguration erlaubt, abgelehnt wird.
+Das NixOS-Modul leitet sie aus den `security.web_urls` von `settings` ab, lehnt es ab, diese Richtlinie über `environment` zu setzen, und hält den Proxy von den Adressen aus `allowedAddresses` fern.
+Das Container-Image erhält sie als Argument `webUrls` von `docker.override`, standardmäßig keine, für Backend und Proxy gleichermaßen, während die Entwicklungsumgebung jeden öffentlichen Host erlaubt.
 Mit dem NixOS-Modul lädt das Backend nie selbst ein Modell herunter, sondern liest den Modell-Cache offline, den die Unit `hivegent-fetch` mit `hivegent fetch` vor dem ersten Start und nach jeder Änderung der Konfiguration füllt.
 Sie bereitet jede installierte Pipeline, die auf diesem Host läuft, mit Ihren Optionen vor, was die Modelle lädt, die sie herunterladen würde, und lädt die lokalen Embedding- und Rerank-Modelle, sodass nur die Modelle heruntergeladen werden, die diese verwenden.
 Ein noch fehlendes Modell schlägt dort fehl, wo es geladen wird, und nennt sich dabei, und `systemctl restart hivegent-fetch` lädt es herunter.

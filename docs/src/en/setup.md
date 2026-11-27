@@ -335,6 +335,9 @@ Changes staged for approval stay until they are answered or the conversation is 
 
 Every model-controlled web request passes through the bundled Smokescreen proxy, which rejects private and reserved addresses.
 Operator-configured URLs such as a provider's `base_url` connect directly, and no request can name another endpoint.
+The proxy also enforces a web policy declared in Nix, refusing every host while it allows none, so a host that only a variable or a mounted config allows is refused.
+The NixOS module derives it from the `security.web_urls` of `settings`, refuses to set that policy through `environment`, and keeps the proxy off the addresses of `allowedAddresses`.
+The container image takes it as the `webUrls` argument of `docker.override`, none by default, for its backend and proxy alike, while the development stack allows every public host.
 With the NixOS module, the backend never downloads a model itself but reads the model cache offline, which the unit `hivegent-fetch` fills with `hivegent fetch` before the first start and after every change to the configuration.
 It prepares every installed pipeline that runs on this host with your options, which loads the models it would download, and loads the local embedding and rerank models, so only the models these use are downloaded.
 A model still missing fails where it is loaded, naming it, and `systemctl restart hivegent-fetch` downloads it.
