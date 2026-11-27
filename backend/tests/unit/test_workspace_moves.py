@@ -15,6 +15,7 @@ from typing import Literal
 
 import pytest
 from cbrkit.io import COMPANION_SUFFIXES
+from exar.memory import digest
 from pydantic import ValidationError
 
 from hivegent import workspace, workspace_events
@@ -315,22 +316,31 @@ async def test_a_case_insensitive_filesystem_sees_one_destination(layout: Ws) ->
 
 async def test_a_write_follows_the_move_that_carries_its_file(layout: Ws) -> None:
     """What a sandbox diff produces for a document renamed and then edited."""
+    layout.put({"a.md": "![](a.assets/plot.png)\n", "a.assets/plot.png": b"image"})
+
     await layout.apply(
-        Write("~/archive/a.md", "edited"),
-        _move("a.md", "archive/a.md"),
+        Write("~/archive/renamed.md", "edited"),
+        _move("a.md", "archive/renamed.md"),
         _move("dir", "moved"),
         Write("~/moved/c.md", "also edited"),
     )
 
     assert layout.tree() == {
-        "archive/a.md": "edited",
+        "archive/renamed.md": "edited",
+        "archive/renamed.assets/plot.png": "image",
         "b.md": "b",
         "moved/c.md": "also edited",
     }
     assert layout.index.moved() == [
-        ("move_document", "a", "archive/a"),
+        ("move_document", "a", "archive/renamed"),
+        ("move_subtree", "a.assets", "archive/renamed.assets"),
         ("move_subtree", "dir", "moved"),
     ]
+    assert [item.description_path for item in layout.index.indexed].count(
+        "archive/renamed.md"
+    ) == 1
+    renamed = layout.index.rows[layout.store.store_key, "archive/renamed"]
+    assert renamed.state.content_digest == digest("edited")
 
 
 async def test_a_failed_row_change_restores_every_file(layout: Ws) -> None:

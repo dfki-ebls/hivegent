@@ -604,12 +604,20 @@ async def _index_entry(projections: Sequence[_Indexing]) -> Exception | None:
 
 
 async def _index_all(pending: Sequence[Sequence[_Indexing]]) -> Exception | None:
-    """Chunk and index every written entry concurrently, returning the first failure.
+    """Index each entry's final projections concurrently, returning the first failure.
 
     One failure does not strand the rest without chunks, since every projection has its turn.
     """
+    # A write after a move can supersede the moved description's repointed text.
+    final = {
+        (item.store, item.description_path): item for group in pending for item in group
+    }
+    groups = (
+        [item for item in group if final[item.store, item.description_path] is item]
+        for group in pending
+    )
     failures = await bounded_gather(
-        pending, _index_entry, limit=settings.jobs.collection_concurrency
+        filter(None, groups), _index_entry, limit=settings.jobs.collection_concurrency
     )
 
     return next((failure for failure in failures if failure is not None), None)
