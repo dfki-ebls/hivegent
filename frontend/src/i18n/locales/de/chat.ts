@@ -59,6 +59,9 @@ export const chat = {
     submit: "Senden",
     stop: "Stoppen",
     dictate: "Diktieren",
+    dictationUnavailable: "Spracherkennung ist auf diesem Gerät nicht verfügbar",
+    dictationRecordInstead:
+      "Spracherkennung auf dem Gerät ist nicht verfügbar, erneut klicken, um aufzunehmen und auf dem Server zu transkribieren",
     attachImageHint: "Hänge ein Bild an, das sich der Assistent ansehen soll",
     removeAttachment: "{{name}} entfernen",
     removeImage: "Bild entfernen",

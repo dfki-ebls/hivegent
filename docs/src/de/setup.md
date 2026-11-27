@@ -76,7 +76,7 @@ service_client_id = "hivegent-bot"
   Ist es gesetzt, betitelt es auch neue Unterhaltungen und beschreibt die aus Dokumenten extrahierten Bilder automatisch, was sonst nur auf Anfrage geschieht.
   Alles, was dem Nutzer antwortet, darunter Unteragenten, Kompaktierung, Fallbasen und das `complete` der Sandbox, läuft auf dem Chat-Modell mit dem gewählten Denkaufwand.
   Standard ist `llm.default`.
-- `llm.stt`: ein Transkriptionsmodell wie `whisper-1` für Browser ohne Spracherkennung, aus, solange es nicht gesetzt ist.
+- `llm.stt`: ein Transkriptionsmodell wie `whisper-1` für Browser ohne lokale Spracherkennung, aus, solange es nicht gesetzt ist.
 - `llm.decision`: das Modell, das Ja/Nein-Fragen mit einer Wahrscheinlichkeit beantwortet, aus, solange es nicht gesetzt ist.
   Ist es gesetzt, steht der Chunker `markdown-coref` bereit, der Chunks mit dem vorherigen verbindet, wenn sie sich auf ihn beziehen.
   Jedes Modell des Katalogs kann urteilen, ein schnelles Chat-Modell ebenso wie ein Entscheidungsmodell eines `system-one`-Anbieters, das schneller und mit kalibrierten Wahrscheinlichkeiten antwortet, aber keine andere Rolle übernimmt und daher `chat = false` braucht.

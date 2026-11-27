@@ -11,13 +11,18 @@ import { LANGUAGE } from "@/i18n";
 interface SpeechRecognition extends EventTarget {
   continuous: boolean;
   lang: string;
+  processLocally: boolean;
   start(): void;
   stop(): void;
   addEventListener(type: "result", listener: (event: SpeechRecognitionEvent) => void): void;
   addEventListener(type: "end" | "error", listener: () => void): void;
 }
 
-type SpeechRecognitionConstructor = new () => SpeechRecognition;
+interface SpeechRecognitionConstructor {
+  new (): SpeechRecognition;
+  /** Missing where the browser cannot promise to keep the audio on the device. */
+  install?: (options: { langs: string[]; quality: "dictation" }) => Promise<boolean>;
+}
 
 declare global {
   interface Window {
@@ -28,6 +33,9 @@ declare global {
 
 const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
 
+/** The browser's speech recognition, only where it never streams audio to a vendor's service. */
+const OnDeviceRecognition = Recognition?.install ? Recognition : undefined;
+
 const canRecord = "MediaRecorder" in window && "mediaDevices" in navigator;
 
 interface DictateButtonProps {
@@ -37,24 +45,53 @@ interface DictateButtonProps {
 }
 
 /**
- * Dictates into the draft, with the browser's speech recognition or a recording,
+ * Dictates into the draft, with the browser's on-device speech recognition or a recording,
  * and renders nothing where neither can run.
  */
 export function DictateButton({ onText, transcribe }: DictateButtonProps) {
   const { t } = useTranslation();
   const [listening, setListening] = useState(false);
+  const canTranscribe = canRecord && transcribe !== undefined;
+  // Resolves at once for an installed language pack, a missing one downloads only on a click.
+  const installation = useMutation({
+    mutationFn: async (Constructor: SpeechRecognitionConstructor) => {
+      if (!(await Constructor.install?.({ langs: [LANGUAGE], quality: "dictation" }))) {
+        throw new Error(
+          canTranscribe
+            ? t(($) => $.chat.composer.dictationRecordInstead)
+            : t(($) => $.chat.composer.dictationUnavailable),
+        );
+      }
+
+      return Constructor;
+    },
+  });
   // A failed transcription raises the mutation toast, the draft stays as it was.
   const transcription = useMutation({
     mutationFn: async (audio: Blob) => (transcribe ? transcribe(audio) : ""),
     onSuccess: (text) => text && onText(text),
   });
   const stopRef = useRef<(() => void) | null>(null);
+  // Whether the composer is still mounted, so a microphone never opens after it left.
+  const mountedRef = useRef(false);
 
-  useEffect(() => () => stopRef.current?.(), []);
+  useEffect(() => {
+    mountedRef.current = true;
+
+    return () => {
+      mountedRef.current = false;
+      stopRef.current?.();
+    };
+  }, []);
+
+  // Once the language pack failed to install, a click records for the server to transcribe.
+  const onDevice = installation.isError && canTranscribe ? undefined : OnDeviceRecognition;
 
   const recognize = (Constructor: SpeechRecognitionConstructor) => {
+    setListening(true);
     const recognition = new Constructor();
     recognition.continuous = true;
+    recognition.processLocally = true;
     recognition.lang = LANGUAGE;
     recognition.addEventListener("result", (event) => {
       const final = Array.from(event.results)
@@ -76,6 +113,12 @@ export function DictateButton({ onText, transcribe }: DictateButtonProps) {
 
   const record = async () => {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+    if (!mountedRef.current) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+
     const recorder = new MediaRecorder(stream);
     const chunks: Blob[] = [];
     recorder.addEventListener("dataavailable", (event) => chunks.push(event.data));
@@ -95,12 +138,19 @@ export function DictateButton({ onText, transcribe }: DictateButtonProps) {
       return;
     }
 
+    if (onDevice) {
+      // A callback of `mutate` is dropped once the composer unmounted.
+      installation.mutate(onDevice, { onSuccess: recognize });
+      return;
+    }
+
     setListening(true);
-    if (Recognition) recognize(Recognition);
-    else if (transcribe) record().catch(() => setListening(false));
+    record().catch(() => setListening(false));
   };
 
-  if (!Recognition && !(canRecord && transcribe)) return null;
+  if (!onDevice && !canTranscribe) return null;
+
+  const pending = installation.isPending || transcription.isPending;
 
   return (
     <WithTooltip label={t(($) => $.chat.composer.dictate)}>
@@ -108,10 +158,10 @@ export function DictateButton({ onText, transcribe }: DictateButtonProps) {
         size="icon-sm"
         variant={listening ? "destructive" : "ghost"}
         aria-pressed={listening}
-        disabled={transcription.isPending}
+        disabled={pending}
         onClick={toggle}
       >
-        {transcription.isPending ? <Spinner /> : listening ? <SquareIcon /> : <MicIcon />}
+        {pending ? <Spinner /> : listening ? <SquareIcon /> : <MicIcon />}
       </InputGroupButton>
     </WithTooltip>
   );
