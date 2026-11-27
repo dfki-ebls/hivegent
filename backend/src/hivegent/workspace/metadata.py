@@ -145,6 +145,11 @@ async def current_entry_metadata(store: Workspace, reference: str) -> EntryMetad
     if row is not None:
         return row
 
+    return await _infer_entry_metadata(store, reference)
+
+
+async def _infer_entry_metadata(store: Workspace, reference: str) -> EntryMetadata:
+    """Infer an uploaded entry's metadata from disk when it has no row."""
     resolved = await asyncio.to_thread(resolve_entry_paths, store.path, reference)
 
     return _entry_metadata_from_disk(resolved, None, origin="upload")

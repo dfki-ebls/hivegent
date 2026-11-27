@@ -20,12 +20,13 @@
    shallowest first, and the writes and new directories follow.  Rows are only
    ever updated, never recreated, so a moved document keeps its id and its
    embeddings, and the temporary stem (:data:`_PARK_STEM`) exists only inside
-   that transaction.  The journal is logged to disk ahead of every step, so
-   the boot rolls back a commit a crash interrupted, and a rollback that
-   failed keeps the staging area for the boot to finish.
-5. Chunk and index what was written, one entry after another's assets but
-   the entries concurrently, still under the locks, so no other change sees an
-   entry without its chunks.
+   that transaction.  A replaced entry's kept rows take its new metadata in
+   that transaction too, so they never name files it no longer has.  The
+   journal is logged to disk ahead of every step, so the boot rolls back a
+   commit a crash interrupted, and a rollback that failed keeps the staging
+   area for the boot to finish.
+5. Index the final projections under the locks, keeping chunks for unchanged
+   text and chunkers.  Entries run concurrently, each after its assets.
 6. Release the locks, remove the staging area with the journal, and announce
    the commit once to every client following a workspace it changed, with
    those workspaces and the paths it moved and deleted.
@@ -71,9 +72,8 @@ from ...tools.entries import (
 )
 from ...workspace_events import announce_workspace_changed
 from ..documents import _decode_existing
-from ..indexing import chunk_and_index_document
+from ..indexing import _index_projection
 from ..locks import _locked
-from ..metadata import current_entry_metadata
 from ..operations import Item, Root, Upload, locations
 from ..paths import (
     _STAGE_PREFIX,
@@ -143,8 +143,6 @@ class _Converted:
     prepared: PreparedUpload
     original: tuple[str, bytes] | None
     """The original written beside the projection, if any."""
-    replacing: bool
-    """Whether it replaces an entry, whose stale asset rows then go."""
     modified_at: datetime | None = None
     """When the content last changed, now when unknown."""
 
@@ -186,14 +184,7 @@ async def _convert(item: tuple[Workspace, _Converting]) -> _Converted:
             ctx=upload.progress,
         )
 
-        return _Converted(
-            store,
-            effect,
-            prepared,
-            original,
-            effect.replacing,
-            upload.modified_at,
-        )
+        return _Converted(store, effect, prepared, original, upload.modified_at)
 
     path, data = effect.target.path, effect.data
     # A carried original keeps the rows it has until the move lands them here.
@@ -212,13 +203,7 @@ async def _convert(item: tuple[Workspace, _Converting]) -> _Converted:
         ctx=None,
     )
 
-    return _Converted(
-        store,
-        effect,
-        prepared,
-        (path, data),
-        effect.current is not None,
-    )
+    return _Converted(store, effect, prepared, (path, data))
 
 
 type RowChange = Callable[[AsyncSession], Awaitable[object]]
@@ -340,12 +325,17 @@ def _install_text(
 
 
 def _converted_rows(converted: _Converted) -> list[RowChange]:
-    """Drop the asset rows of a replaced entry, whose new projection supersedes them.
+    """Drop the rows of asset descriptions absent from the new projection, and restamp the rest.
 
     Its own row goes too when the new original has no description to keep it.
     """
-    if not converted.replacing:
-        return []
+    match converted.effect:
+        case (
+            _UploadEffect(replacing=False, superseded=None) | _TextEffect(current=None)
+        ):
+            return []
+        case _:
+            pass
 
     store, stem = converted.store, converted.stem_path
 
@@ -355,8 +345,24 @@ def _converted_rows(converted: _Converted) -> list[RowChange]:
         return [lambda s: _remove_entry_rows(s, store, entry)]
 
     assets = Part(stem, "assets").path
+    entries = tuple(entry.entry_metadata for entry in converted.prepared.entries)
+    keep = tuple(entry.stem_path for entry in entries)
 
-    return [lambda s: db_documents.delete_subtree(store, assets, s=s)]
+    return [
+        lambda s: db_documents.delete_subtree(store, assets, keep=keep, s=s),
+        lambda s: _restamp_rows(s, store, entries),
+    ]
+
+
+async def _restamp_rows(
+    s: AsyncSession, store: Workspace, entries: Iterable[EntryMetadata]
+) -> None:
+    """Stamp the kept rows with their new metadata, which a failed index then leaves right.
+
+    The stat goes, so a reconcile reads the file instead of trusting the old chunks.
+    """
+    for entry in entries:
+        await db_documents.update_entry(store, entry, None, s=s)
 
 
 def _move_rows(source: _Unit, destination: _Unit) -> list[RowChange]:
@@ -529,6 +535,13 @@ def _install_files(
 
     for index, effect in vacating:
         unit = effect.unit
+
+        if index in converted:
+            # A superseding upload drops the old files here,
+            # its rows follow the new projection in _converted_rows.
+            _remove_entry_files(journal, unit.root.path, unit.paths)
+            continue
+
         parks[index] = (
             staging / "park" / str(index),
             unit.at(unit.root, f"{token}/{index}"),
@@ -581,15 +594,16 @@ async def _index_entry(projections: Sequence[_Indexing]) -> Exception | None:
 
     for item in projections:
         try:
-            metadata = item.entry_metadata or await current_entry_metadata(
+            state = await db_documents.get_entry_state(
                 item.store, item.description_path
             )
-            await chunk_and_index_document(
+            await _index_projection(
                 item.store,
                 item.description_path,
                 item.markdown,
                 stat=item.stat,
-                entry_metadata=metadata,
+                state=state,
+                entry_metadata=item.entry_metadata,
             )
         except Exception as exc:
             logger.warning(

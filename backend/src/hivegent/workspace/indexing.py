@@ -4,7 +4,8 @@ The idempotent ingest that re-derives one entry's SQL state from its on-disk
 bytes.  It runs its chunk + embed + upsert step to completion under a cancel so
 the workspace markdown is never left without its SQL rows.
 
-Sibling modules import :func:`chunk_and_index_document` from here.
+Sibling modules import :func:`chunk_and_index_document` from here, and the
+changeset gateway :func:`_index_projection`, which keeps chunks still current.
 """
 
 import asyncio
@@ -33,7 +34,11 @@ from ..tools.entries import (
     resolve_entry_paths,
 )
 from .locks import root_lock
-from .metadata import _entry_metadata_from_disk, _refresh_unchanged_entry
+from .metadata import (
+    _entry_metadata_from_disk,
+    _infer_entry_metadata,
+    _refresh_unchanged_entry,
+)
 from .operations import Root
 
 __all__ = [
@@ -117,6 +122,37 @@ def _is_current(
     return state.metadata == entry and _chunked_currently(store, state, entry)
 
 
+async def _index_projection(
+    store: Workspace,
+    description: str,
+    content: str,
+    *,
+    stat: ContentStat | None,
+    state: db_documents.EntryState | None,
+    entry_metadata: EntryMetadata | None,
+) -> bool:
+    """Index the projection if its text or chunker changed, under the workspace lock."""
+    if entry_metadata is None:
+        entry_metadata = (
+            state.metadata
+            if state is not None
+            else await _infer_entry_metadata(store, description)
+        )
+
+    if (
+        state is not None
+        and state.content_digest == digest(content)
+        and _chunked_currently(store, state, entry_metadata)
+    ):
+        return await _refresh_unchanged_entry(store, state, entry_metadata, stat)
+
+    await chunk_and_index_document(
+        store, description, content, stat=stat, entry_metadata=entry_metadata
+    )
+
+    return True
+
+
 async def _sync_entry_from_disk_locked(
     store: Workspace,
     resolved: EntryPaths,
@@ -129,8 +165,8 @@ async def _sync_entry_from_disk_locked(
     original that has none; drop the row if the description is gone and cannot
     be derived; skip an untouched description via a cheap ``(mtime, size)``
     stat fast-path; re-stamp metadata/stat when only companion files or the stat
-    moved; chunk, embed, and upsert only when the content digest actually
-    changed.  An entry with no prior SQL row is stamped ``origin="imported"``
+    moved; chunk, embed, and upsert when the content digest or chunker changed.
+    An entry with no prior SQL row is stamped ``origin="imported"``
     since its provenance cannot be recovered from disk, an existing entry keeps
     its stored provenance.  Returns whether SQL changed.  Caller must hold the
     workspace lock.
@@ -151,14 +187,12 @@ async def _sync_entry_from_disk_locked(
     # Fast path: a stored stat equal to the file's stat means the digest cannot
     # have changed, so skip the read + hash and only reconcile companion-file
     # metadata, unless the chunks were made with another chunker.
-    current = (
-        state
-        if state is not None and _chunked_currently(store, state, entry_metadata)
-        else None
-    )
-
-    if current is not None and current.content_stat == stat:
-        return await _refresh_unchanged_entry(store, current, entry_metadata, stat)
+    if (
+        state is not None
+        and state.content_stat == stat
+        and _chunked_currently(store, state, entry_metadata)
+    ):
+        return await _refresh_unchanged_entry(store, state, entry_metadata, stat)
 
     # Offloaded: reconciliation walks every description in the workspace under
     # the store lock, and a legacy-encoded one costs a detection pass.
@@ -171,23 +205,16 @@ async def _sync_entry_from_disk_locked(
         logger.warning("Skipping %s: content %s", description, NOT_TEXT_REASON)
         return False
 
-    content = decoded.text
-    if current is not None and current.content_digest == digest(content):
-        # Content identical despite a moved stat (touch, checkout, restore):
-        # persist the fresh stat so the next boot hits the fast path, plus any
-        # companion-metadata drift.  No re-embed.
-        return await _refresh_unchanged_entry(store, current, entry_metadata, stat)
-
-    await shield_to_completion(
-        chunk_and_index_document(
+    return await shield_to_completion(
+        _index_projection(
             store,
             description,
-            content,
+            decoded.text,
             stat=stat,
+            state=state,
             entry_metadata=entry_metadata,
         )
     )
-    return True
 
 
 async def sync_entries_from_disk(

@@ -505,18 +505,21 @@ async def upsert_document(
 
 
 async def update_entry(
-    store: Workspace, entry: EntryMetadata, stat: ContentStat | None
+    store: Workspace,
+    entry: EntryMetadata,
+    stat: ContentStat | None,
+    *,
+    s: AsyncSession | None = None,
 ) -> bool:
     """Refresh a document's entry metadata + stat fast-path key, leaving chunks.
 
-    Called only when the content digest is unchanged, so the digest column is
-    left untouched; this re-stamps the metadata columns (companion originals
-    and assets can change without the markdown changing) and the stat so a
-    later boot hits the fast path.
+    The digest column is left untouched.  This re-stamps the metadata columns,
+    since companion originals and assets can change without the markdown changing,
+    and the stat, so a later boot hits the fast path, or reads the file for ``None``.
     """
     columns = _EntryColumns.from_entry(entry).as_values()
-    async with session() as s:
-        result = await s.execute(
+    async with session(s) as tx:
+        result = await tx.execute(
             update(Document)
             .where(_writable_filter(store), Document.stem_path == entry.stem_path)
             .values(**columns, **_stat_columns(stat), updated_at=func.now())
@@ -593,9 +596,13 @@ async def delete_documents(store: Workspace, references: Sequence[str]) -> int:
 
 
 async def delete_subtree(
-    store: Workspace, prefix: str, *, s: AsyncSession | None = None
+    store: Workspace,
+    prefix: str,
+    *,
+    keep: Sequence[str] = (),
+    s: AsyncSession | None = None,
 ) -> int:
-    """Delete every document whose stem lies strictly below ``prefix/``.
+    """Delete documents whose stems lie strictly below ``prefix/``, except *keep*.
 
     A same-named sibling document (stem equal to *prefix*) is left alone.
     Delete it explicitly via :func:`delete_document`.
@@ -603,10 +610,13 @@ async def delete_subtree(
     if not prefix:
         return 0
 
+    stmt = delete(Document).where(_writable_filter(store), stem_subtree_filter(prefix))
+
+    if keep:
+        stmt = stmt.where(Document.stem_path.not_in(keep))
+
     async with session(s) as tx:
-        result = await tx.execute(
-            delete(Document).where(_writable_filter(store), stem_subtree_filter(prefix))
-        )
+        result = await tx.execute(stmt)
 
     return affected_rows(result)
 

@@ -346,9 +346,15 @@ class FakeIndex:
         }
 
     async def update_entry(
-        self, store: Workspace, metadata: EntryMetadata, stat: ContentStat | None
+        self,
+        store: Workspace,
+        metadata: EntryMetadata,
+        stat: ContentStat | None,
+        *,
+        s: object | None = None,
     ) -> bool:
         """Refresh the metadata and stat of a row, whether it exists."""
+        _ = s
         row = self.rows.get((store.store_key, metadata.stem_path))
 
         if row is not None:
@@ -410,14 +416,22 @@ class FakeIndex:
         )
 
     async def delete_subtree(
-        self, store: Workspace, prefix: str, *, s: object | None = None
+        self,
+        store: Workspace,
+        prefix: str,
+        *,
+        keep: Sequence[str] = (),
+        s: object | None = None,
     ) -> int:
-        """Drop every row strictly below *prefix*, and count them."""
+        """Drop rows strictly below *prefix* except *keep*, and count them."""
         _ = s
         below = [
             key
             for key in self.rows
-            if prefix and key[0] == store.store_key and key[1].startswith(f"{prefix}/")
+            if prefix
+            and key[0] == store.store_key
+            and key[1].startswith(f"{prefix}/")
+            and key[1] not in keep
         ]
 
         for key in below:

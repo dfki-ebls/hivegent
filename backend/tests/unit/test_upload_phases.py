@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from cbrkit.io import COMPANION_SUFFIXES
@@ -18,9 +18,9 @@ from PIL.PngImagePlugin import PngInfo
 from hivegent import workspace
 from hivegent.store import Workspace
 from hivegent.tools.changes import ChangeRefused
-from hivegent.tools.entries import Part
-from hivegent.workspace import IndexingFailed, prepare
-from tests.helpers import FakeIndex, png_bytes
+from hivegent.tools.entries import ContentStat, Part
+from hivegent.workspace import IndexingFailed, indexing, prepare
+from tests.helpers import FakeIndex, entry, png_bytes
 
 
 def _png_with_metadata() -> bytes:
@@ -155,8 +155,8 @@ async def test_replace_restores_entry_when_staged_install_fails(
     assert (assets / "old.png").read_bytes() == b"old asset"
 
 
-async def test_replace_with_another_suffix_supersedes_the_original(
-    user_store: Workspace, workspace_dir: Path
+async def test_replacement_reuses_chunks_when_the_projection_is_current(
+    user_store: Workspace, workspace_dir: Path, index: FakeIndex
 ) -> None:
     await workspace.upload(user_store, "photo.png", png_bytes())
 
@@ -167,11 +167,71 @@ async def test_replace_with_another_suffix_supersedes_the_original(
     assert not (workspace_dir / "photo.png").exists()
     assert (workspace_dir / "photo.jpg").read_bytes() == b"new image"
     assert (workspace_dir / "photo.md").read_text() == "caption\n"
+    state = index.rows[user_store.store_key, "photo"].state
+    assert state.metadata.original_path == "photo.jpg"
+    assert state.content_stat == ContentStat.from_path(workspace_dir / "photo.md")
+    assert len(index.indexed) == 1
+
+
+async def test_a_failed_index_leaves_the_replaced_row_naming_the_new_files(
+    user_store: Workspace,
+    workspace_dir: Path,
+    index: FakeIndex,
+    caption: Caption,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await workspace.upload(user_store, "photo.png", png_bytes())
+    caption.text = "new caption\n"
+    monkeypatch.setattr(
+        indexing, "chunk_and_index_document", AsyncMock(side_effect=RuntimeError)
+    )
+
+    with pytest.raises(IndexingFailed):
+        await workspace.replace_original(
+            user_store, "photo.md", b"new image", new_filename="photo.jpg"
+        )
+
+    assert (workspace_dir / "photo.jpg").exists()
+    state = index.rows[user_store.store_key, "photo"].state
+    assert state.metadata.original_path == "photo.jpg"
+    assert state.content_stat is None
+
+
+async def test_reconversion_reuses_retained_asset_chunks_and_deletes_removed_rows(
+    user_store: Workspace, index: FakeIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asset = "report.assets/keep.png"
+    asset_entry = prepare._derived_entry(
+        asset, "Caption", entry_kind="image", generated_by="vision", origin="extracted"
+    )
+    prepared = prepare.PreparedUpload(
+        main=prepare._derived_entry(
+            "report.pdf",
+            "Report",
+            entry_kind="convertible",
+            generated_by="converter",
+            origin="upload",
+            assets_dir="report.assets",
+        ),
+        assets=(prepare._PreparedAsset(asset, b"image"),),
+        asset_entries=(asset_entry,),
+    )
+    monkeypatch.setattr(
+        prepare, "_prepare_convertible", AsyncMock(return_value=prepared)
+    )
+    await workspace.upload(user_store, "report.pdf", b"%PDF")
+    index.add(user_store, entry("report.assets/stale"))
+    index.indexed.clear()
+
+    await workspace.reconvert(user_store, "report.md")
+
+    assert index.stems(user_store) == ["report", "report.assets/keep"]
+    assert index.indexed == []
 
 
 @pytest.mark.parametrize(("name", "kept"), [("notes.txt", True), ("notes.ini", False)])
 async def test_an_upload_over_an_entry_keeps_or_takes_every_companion(
-    user_store: Workspace, workspace_dir: Path, name: str, kept: bool
+    user_store: Workspace, workspace_dir: Path, index: FakeIndex, name: str, kept: bool
 ) -> None:
     """Over its own original the cbrkit companions stay and the payload is converted afresh, over another suffix all go."""
     await workspace.upload(user_store, "notes.txt", b"old")
@@ -191,6 +251,7 @@ async def test_an_upload_over_an_entry_keeps_or_takes_every_companion(
         kept and Part.of(path).kind != "assets" for path in companions
     ]
     assert (workspace_dir / name).read_bytes() == b"new"
+    assert len(index.indexed) == 2
 
 
 async def test_reconvert_refuses_an_original_changed_meanwhile(
