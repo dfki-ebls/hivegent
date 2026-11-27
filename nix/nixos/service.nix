@@ -42,6 +42,9 @@ let
     # Hugging Face downloads and transformers' weight loading draw tqdm bars,
     # whose carriage returns journald shows as blob data.
     HF_HUB_DISABLE_PROGRESS_BARS = "1";
+    # Keeps the libraries that report usage, such as the Hugging Face hub, silent.
+    HF_HUB_DISABLE_TELEMETRY = "1";
+    DO_NOT_TRACK = "1";
     HIVEGENT_CONFIG_FILE = "${configFile}";
   }
   // lib.optionalAttrs (cfg.allowedAddresses != null) {
