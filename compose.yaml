@@ -141,7 +141,8 @@ services:
     # Secrets are files `hivegent.<NAME>` for the env var `HIVEGENT_<NAME>` they
     # replace, mounted under /run/secrets and readable by uid 65534. The demo
     # needs none, a hosted LLM would take its provider's key from the top-level
-    # `secrets` entry below:
+    # `secrets` entry below. The model fetcher reads only `hivegent.HF_TOKEN`,
+    # the Hugging Face token of gated models.
     # secrets:
     #   - hivegent.LLM__PROVIDERS__LOCAL__API_KEY
     # Loopback alone, a real deployment terminates TLS in front of it.

@@ -29,54 +29,59 @@ let
   searxPort = config.services.searx.settings.server.port or 8888;
   hivegent = lib.getExe' package "hivegent";
 
+  environment =
+    import ../environment.nix
+    // {
+      # Avoid tool caches under `/var/empty`.
+      HOME = "/var/lib/hivegent";
+      HF_HOME = "/var/cache/hivegent";
+      # Third-party caches stay off the backed-up state directory.
+      XDG_CACHE_HOME = "/var/cache/hivegent";
+      TIKTOKEN_CACHE_DIR = "/var/cache/hivegent/tiktoken";
+      HIVEGENT_CONFIG_FILE = "${configFile}";
+    }
+    // lib.optionalAttrs cfg.torchCompile {
+      TORCHINDUCTOR_CACHE_DIR = "/var/cache/hivegent/inductor";
+    };
+
   # The environment, identity, and sandbox of `hivegent serve`, built once and
   # shared by the service and `hivegent-manage`, so a host command sees exactly
-  # the service's files, database, credentials, and limits.
-  serviceEnvironment = {
-    # Avoid tool caches under `/var/empty`.
-    HOME = "/var/lib/hivegent";
-    HF_HOME = "/var/cache/hivegent";
-    # Third-party caches stay off the backed-up state directory.
-    XDG_CACHE_HOME = "/var/cache/hivegent";
-    PYTHONUNBUFFERED = "1";
-    # Hugging Face downloads and transformers' weight loading draw tqdm bars,
-    # whose carriage returns journald shows as blob data.
-    HF_HUB_DISABLE_PROGRESS_BARS = "1";
-    # Keeps the libraries that report usage, such as the Hugging Face hub, silent.
-    HF_HUB_DISABLE_TELEMETRY = "1";
-    DO_NOT_TRACK = "1";
-    HIVEGENT_CONFIG_FILE = "${configFile}";
-  }
-  // lib.optionalAttrs (cfg.allowedAddresses != null) {
-    # Third-party downloaders such as the Hugging Face hub fetch models
-    # through the egress proxy.
-    # Hivegent's own clients ignore these (`trust_env=False`).
-    # Lowercase, since curl and wget ignore the uppercase variants.
-    http_proxy = egressProxy.url;
-    https_proxy = egressProxy.url;
-    no_proxy = "localhost,127.0.0.1,::1";
-  }
-  // lib.optionalAttrs cfg.torchCompile {
-    TORCHINDUCTOR_CACHE_DIR = "/var/cache/hivegent/inductor";
-  }
-  // cfg.environment;
+  # the service's files, database, credentials, and limits.  It reads the
+  # models `hivegent-fetch` downloaded and never reaches the hub itself.
+  serviceEnvironment = environment // { HF_HUB_OFFLINE = "1"; } // cfg.environment;
+
+  # The user, cache, and sandbox the service and the fetcher share.
+  account = hardening // {
+    # Named, so the service, the fetcher, and every `hivegent-manage` run
+    # share one dynamic user.
+    DynamicUser = true;
+    User = "hivegent";
+    CacheDirectory = "hivegent";
+  };
 
   identity =
-    credentials.serviceConfig cfg.credentials
-    // hardening
+    account
+    // credentials.serviceConfig cfg.credentials
     // {
-      # Named, so the service and every `hivegent-manage` run share one dynamic user.
-      DynamicUser = true;
-      User = "hivegent";
       StateDirectory = "hivegent";
-      CacheDirectory = "hivegent";
       WorkingDirectory = "/var/lib/hivegent";
-
       EnvironmentFile = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
     }
     // lib.optionalAttrs (cfg.allowedAddresses != null) {
       IPAddressDeny = "any";
       IPAddressAllow = [ "localhost" ] ++ cfg.allowedAddresses;
+    };
+
+  # The fetcher reads only the model settings, so it gets no secret but the
+  # Hugging Face token it downloads with and those a plugin builds with, and
+  # it reaches neither the data nor the database, so the only unit that
+  # downloads holds nothing else to leak.
+  fetchIdentity =
+    account
+    // credentials.scopedServiceConfig [ "HF_TOKEN" "PLUGINS__" ] cfg.credentials
+    // {
+      WorkingDirectory = "/var/cache/hivegent";
+      InaccessiblePaths = [ "-/run/postgresql" ];
     };
 
   # `identity` as `systemd-run` properties, a list setting one per item.
@@ -169,11 +174,10 @@ in
 
         A list denies every other address, inbound included, so a non-loopback
         `host` needs its clients listed. Operator-configured endpoints such as
-        `auth.issuer`, an LLM provider's `base_url` or a TCP `db.url` must then be on
-        loopback, a unix socket, or this list. Third-party clients such as the
-        Hugging Face hub are pointed at the egress proxy instead, which also
-        covers FastMCP's OIDC clients, so an issuer resolving to loopback
-        needs its host appended to `environment.no_proxy`.
+        `auth.issuer`, an LLM provider's `base_url`, an MCP server with its
+        OAuth issuer, or a TCP `db.url` must then be on loopback, a unix
+        socket, or this list. `hivegent-fetch` downloads the models with the
+        host's network.
       '';
     };
 
@@ -271,7 +275,8 @@ in
       description = ''
         Plain environment variables set on the unit. Useful for non-secret
         `HIVEGENT_*` overrides of TOML values, or for unrelated vars like
-        `HF_TOKEN` and proxy settings.
+        proxy settings. The Hugging Face token of gated models is the
+        credential `HF_TOKEN`, which only `hivegent-fetch` receives.
       '';
     };
 
@@ -354,9 +359,9 @@ in
       default = null;
       example = "/etc/hivegent/hivegent.env";
       description = ''
-        Shortcut for the unit's `EnvironmentFile=`, a `KEY=VALUE` file read at
-        start that overrides `environment` and the TOML file.
-        Prefer `credentials` for secrets.
+        Shortcut for the service's `EnvironmentFile=`, a `KEY=VALUE` file read
+        at start that overrides `environment` and the TOML file, which
+        `hivegent-fetch` does not read. Prefer `credentials` for secrets.
       '';
     };
 
@@ -456,8 +461,12 @@ in
           after = [
             "network.target"
             "hivegent-egress-proxy.service"
+            "hivegent-fetch.service"
           ];
           requires = [ "hivegent-egress-proxy.service" ];
+          # A failed fetch leaves the models already cached, and one still
+          # missing fails where it is loaded, naming it.
+          wants = [ "hivegent-fetch.service" ];
 
           environment = serviceEnvironment;
           path = cfg.mcpPackages;
@@ -511,6 +520,26 @@ in
           unitConfig = {
             StartLimitBurst = 5;
             StartLimitIntervalSec = 600;
+          };
+        };
+        # Downloads the models the configured pipelines and local retrieval
+        # load, once per configuration, since it stays active until a rebuild
+        # changes it, or until `systemctl restart hivegent-fetch`.
+        systemd.services.hivegent-fetch = {
+          description = "Download the models of Hivegent";
+          wants = [ "network-online.target" ];
+          after = [ "network-online.target" ];
+
+          # The hub reads its token from the file, a missing one meaning none.
+          environment = environment // cfg.environment // { HF_TOKEN_PATH = "%d/hivegent.HF_TOKEN"; };
+
+          serviceConfig = fetchIdentity // {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = utils.escapeSystemdExecArgs [
+              hivegent
+              "fetch"
+            ];
           };
         };
       }

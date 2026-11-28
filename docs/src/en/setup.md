@@ -335,7 +335,13 @@ Changes staged for approval stay until they are answered or the conversation is 
 
 Every model-controlled web request passes through the bundled Smokescreen proxy, which rejects private and reserved addresses.
 Operator-configured URLs such as a provider's `base_url` connect directly, and no request can name another endpoint.
-The NixOS option `services.hivegent.allowedAddresses` additionally confines the backend to loopback and the listed addresses, so these must then be local, a unix socket, or listed, while model downloads go through the proxy.
+With the NixOS module, the backend never downloads a model itself but reads the model cache offline, which the unit `hivegent-fetch` fills with `hivegent fetch` before the first start and after every change to the configuration.
+It prepares every installed pipeline that runs on this host with your options, which loads the models it would download, and loads the local embedding and rerank models, so only the models these use are downloaded.
+A model still missing fails where it is loaded, naming it, and `systemctl restart hivegent-fetch` downloads it.
+The container image does the same, running `hivegent fetch` before the backend on every start, so a restart downloads a missing model.
+The NixOS option `services.hivegent.allowedAddresses` additionally confines the backend to loopback and the listed addresses, so these must then be local, a unix socket, or listed.
+`hivegent-fetch` keeps the host's network, since it reads only the model settings, gets no credential but those of the plugins and `HF_TOKEN`, the Hugging Face token of gated models, and reaches neither the data nor the database.
+The container image gives its fetch only the secret `hivegent.HF_TOKEN`, though under the backend's user.
 
 Web search needs a metasearch service, which Hivegent does not ship, the same way it leaves PostgreSQL to you.
 SearXNG is the default backend: `compose.yaml` runs its upstream image, and the NixOS option `services.hivegent.searxng.createLocally` wires in the host's `services.searx`.

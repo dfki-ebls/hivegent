@@ -108,22 +108,35 @@ let
   # `hivegent.LLM__PROVIDERS__LOCAL__API_KEY` or `hivegent-bridge.POSTGRES_URL`.
   credentialsDirectory = "/run/secrets";
 
+  # Shared by the backend and the fetcher.
   # HIVEGENT_CONFIG_FILE is an absolute path so it resolves regardless of cwd.
   # Bind-mount `${dataDir}/config.toml`, the backend refuses to start without it.
-  backendEnv = toEnvFile "backend.env" {
+  environment = import ./environment.nix // {
     HOME = dataDir;
     HF_HOME = "${dataDir}/huggingface";
     # Third-party caches stay in the container, off the backed-up volume.
     XDG_CACHE_HOME = cacheDir;
-    PYTHONUNBUFFERED = "1";
-    # Hugging Face downloads and transformers' weight loading draw tqdm bars,
-    # whose carriage returns a log shows as raw redraws.
-    HF_HUB_DISABLE_PROGRESS_BARS = "1";
-    HIVEGENT_DATA_DIR = dataDir;
     HIVEGENT_CONFIG_FILE = "${dataDir}/config.toml";
-    HIVEGENT_SECURITY__EGRESS_PROXY_URL = egressProxy.url;
-    CREDENTIALS_DIRECTORY = credentialsDirectory;
   };
+
+  # It reads the models `fetch` downloaded and never reaches the hub itself.
+  backendEnv = toEnvFile "backend.env" (
+    environment
+    // {
+      CREDENTIALS_DIRECTORY = credentialsDirectory;
+      HF_HUB_OFFLINE = "1";
+      HIVEGENT_DATA_DIR = dataDir;
+      HIVEGENT_SECURITY__EGRESS_PROXY_URL = egressProxy.url;
+    }
+  );
+
+  # The fetcher reads the model settings alone, the image has no plugin, so of
+  # the secrets it reads only the Hugging Face token of gated models, a missing
+  # one meaning none. It shares the backend's user, so the other files of
+  # /run/secrets stay readable to it.
+  fetchEnv = toEnvFile "fetch.env" (
+    environment // { HF_TOKEN_PATH = "${credentialsDirectory}/hivegent.HF_TOKEN"; }
+  );
 
   caddyEnv = toEnvFile "caddy.env" {
     HOME = "${dataDir}/caddy";
@@ -167,10 +180,25 @@ let
       # Soft, so a bridge that gave up stops alone instead of taking the web app down with it.
       waits-for = lib.optional enableBridge "bridge";
     };
+    # Downloads the models of the configured pipelines and local retrieval on
+    # every start, which a full cache answers by checking the hub for newer
+    # revisions only.
+    fetch = {
+      type = "scripted";
+      command = "${lib.getExe' backend "hivegent"} fetch";
+      env-file = fetchEnv;
+      working-dir = dataDir;
+      # A first download may take long.
+      start-timeout = 0;
+      options = [ "shares-console" ];
+    };
     backend = daemon // {
       command = "${lib.getExe' backend "hivegent"} serve --host 127.0.0.1 --port ${toString backendPort}";
       env-file = backendEnv;
       depends-on = [ "egress-proxy" ];
+      # Soft, so a failed fetch leaves the cached models, and one still missing
+      # fails where it is loaded, naming it.
+      waits-for = [ "fetch" ];
       start-timeout = 600;
       # Must exceed uvicorn's `timeout_graceful_shutdown` (30s), dinit's default is 10s.
       stop-timeout = 45;

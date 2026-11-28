@@ -3,7 +3,7 @@
 # `component` must match the prefix the service reads, and is read by the
 # service from `$CREDENTIALS_DIRECTORY`, so secrets never enter the Nix store or
 # the unit's environment, and only the unit's (dynamic) user can read them.
-lib: component: {
+lib: component: rec {
   option =
     example:
     lib.mkOption {
@@ -23,9 +23,15 @@ lib: component: {
       '';
     };
 
-  # The unit's credential directives, to merge into its `serviceConfig`.
-  serviceConfig = credentials: {
-    LoadCredential = lib.mapAttrsToList (name: path: "${component}.${name}:${path}") credentials;
-    ImportCredential = [ "${component}.*" ];
+  # The unit's directives for the credentials named with one of `scopes`, to
+  # merge into its `serviceConfig`.
+  scopedServiceConfig = scopes: credentials: {
+    LoadCredential = lib.mapAttrsToList (name: path: "${component}.${name}:${path}") (
+      lib.filterAttrs (name: _: lib.any (scope: lib.hasPrefix scope name) scopes) credentials
+    );
+    ImportCredential = map (scope: "${component}.${scope}*") scopes;
   };
+
+  # The unit's directives for every credential.
+  serviceConfig = scopedServiceConfig [ "" ];
 }
