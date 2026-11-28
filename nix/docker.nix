@@ -14,6 +14,7 @@
   callPackage,
   dockerTools,
   writeText,
+  formats,
   writeShellScript,
   runCommand,
   runtimeShell,
@@ -75,13 +76,14 @@ let
   seconds = n: n * 1000000000;
 
   # dinit env-files share the plain `KEY=VALUE` format of its `--env-file`.
-  toEnvFile = fileName: env: writeText fileName (lib.generators.toKeyValue { } env);
+  envFormat = formats.keyValue { };
+  toEnvFile = envFormat.generate;
 
-  # Render a dinit service description from an attrset. dinit treats `=` and `:`
-  # identically. By convention scalars use `name = value` (override properties)
-  # while additive ones (dependencies, `after`, `options`) repeat as `name: value`
-  # lines, which is exactly what list-valued attrs expand to here.
-  toService = lib.generators.toKeyValue {
+  # A dinit service description. dinit treats `=` and `:` identically. By
+  # convention scalars use `name = value` (override properties) while additive
+  # ones (dependencies, `after`, `options`) repeat as `name: value` lines, which
+  # is exactly what list-valued attrs expand to here.
+  serviceFormat = formats.keyValue {
     mkKeyValue =
       name: value:
       if lib.isList value then
@@ -246,7 +248,7 @@ let
   };
 
   serviceDir = linkFarm "hivegent-dinit.d" (
-    lib.mapAttrs (svcName: attrs: writeText svcName (toService attrs)) services
+    lib.mapAttrs serviceFormat.generate services
   );
 
   # Caddy names the space-separated CADDY_IDP_ORIGINS in the SPA's CSP verbatim,

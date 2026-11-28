@@ -8,7 +8,7 @@
   jq,
   linkFarm,
   runCommand,
-  writeText,
+  formats,
 }:
 {
   pname,
@@ -24,15 +24,13 @@ assert lib.assertMsg (
 let
   schemas = "${cyclonedx-spec}/schema";
   sbomqs = callPackage ./sbomqs.nix { };
-  profileFile = writeText "sbom-profile.json" (
-    lib.toJSON {
-      inherit creator;
-      product = {
-        inherit pname version license;
-        purl = "pkg:generic/${pname}@${version}";
-      };
-    }
-  );
+  profileFile = (formats.json { }).generate "sbom-profile.json" {
+    inherit creator;
+    product = {
+      inherit pname version license;
+      purl = "pkg:generic/${pname}@${version}";
+    };
+  };
 
   prepare =
     name: nativeBuildInputs: command:
