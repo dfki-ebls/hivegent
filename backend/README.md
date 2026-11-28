@@ -79,6 +79,13 @@ Multi-row sequences no constraint can guard are checked by a revision, as the co
 The primary keys, unique constraints, and `workspaces.parent` stay as the safety net.
 The one accepted exception is a best-effort last-write-wins update with no constraint to violate, such as a throttled activity timestamp.
 
+### Transactions are explicit
+
+`db.engine.session()` opens a transaction that commits on success and rolls back on error.
+A repository function that callers compose into a transaction takes their session as `s`, as every document row write does, so the caller decides what is atomic, while one only ever used alone opens its own, and a change to a workspace takes its session from `workspace.locks.locked_transaction`, inside the workspace locks.
+Slow work, converting, chunking, and embedding (cbrkit's `prepare`), happens before a lock or a transaction is taken, and cbrkit's storages write into the caller's transaction through `conn`.
+Only code behind an interface that passes no session, such as pydantic-ai's `ConversationStore`, joins one through `db.engine.transaction()`.
+
 ### Schema and migrations
 
 Alembic owns the schema, and the migration tree lives in the package at `src/hivegent/migrations/`, so revisions ship with the wheel.
@@ -202,7 +209,8 @@ It is exar's `extract_assets` host fact (`pipelines.HOST`), so off the converter
 The parsers, chunkers, media decoders, and worker executors are exar's (`exar.ingest`), and Hivegent keeps only the glue: the registries, the settings binding, the `Localized` labels, and the plugin registration.
 `pipelines.CONVERTERS` and `pipelines.CHUNKERS` map an id to a `shared.pipeline_registry.Pipeline`, the built-in ones wrapping exar's parsers and chunkers, the app's own (`llm` and `slumber`, which call the operator's models), and every enabled plugin's, refusing a taken or malformed id, so the id a document records names exactly one pipeline.
 `email` (`.eml`) and `json` (JSON and JSON Lines as tables) are explicit choices that declare no AUTO extensions, like `pandoc`, and `markdown-context` is exar's `MarkdownChunker` with `context`, whose chunks start with the headings of their sections while their spans stay those of their passages.
-A registration is static metadata and exar imports each backend on its first call, so listing and AUTO routing import none, and AUTO tries the converters declaring a suffix in registration order, wrapping docling in a host-side fallback with anydoc, each a task of its own so a crash, timeout, or error of the first still gives the second a worker, for Office files it refuses and `pdftotext` for PDFs it garbles, where a fallback that yields no text fails too, so docling's error stands and the file becomes a stub with its name, type, and size, and a recovery is logged as a warning.
+A registration is static metadata and exar imports each backend on its first call, so listing and AUTO routing import none, and AUTO tries the converters declaring a suffix in registration order, wrapping docling in host-side fallbacks after `exar.ingest.WithFallback` (`pipelines._RECOVERY`), each a task of its own so it gets an isolated worker, and each triggered only where it cannot drop content: anydoc, which reads an Office file in whole, for one docling fails on in any way, docling with its local OCR for a PDF its remote OCR cut short, where both are set up, and `pdftotext` for a PDF docling refuses or garbles, where a fallback that yields no text fails too, so docling's error stands and the file becomes a stub with its name, type, and size, and a recovery is logged as a warning.
+Any other conversion cut short (`exar.ingest.cut_short`: an `IncompleteConversion`, a crashed or timed out worker) fails for a retry with its reason, never a stub, and drops the description the entry converted to before with the chunks of it and its assets in one journaled change (`commit_change`), unless a newer change replaced it meanwhile, so none of its stale text is searchable or indexed again from disk, while the pending row beside its original is no deleted entry to the reconcile but one awaiting the conversion a sync or an upload retries.
 Every pipeline is built by `exar.ingest.configure` from the facts of the `exar.ingest.Host` it has a field for (`pipelines.HOST`: threads, batch size, OCR languages, pixel bound, device), then the operator's options, and the synchronous exar ones run `exar.ingest.Offloaded` in `pipelines.POOL`, an `exar.ingest.ProcessPool` that keeps their models warm in its workers and replaces a crashed, hung, or worn out worker, failing only its task (`compute.task_timeout_seconds` bounds a task, `compute.worker_max_tasks` the tasks of a worker).
 `pipelines.HOST` also tells docling the OCR model of `conversion.ocr.model` (`exar.ingest.RemoteOcr`) at its provider, of which only the preset and model count in the fingerprint.
 A task that outlives `compute.task_timeout_seconds` has its worker killed and replaced, and a worker is replaced after `compute.worker_max_tasks` tasks against leaks.
@@ -220,7 +228,10 @@ The operator owns every pipeline: a document is converted and chunked with `auto
 
 The tree under `data/workspace/<store_key>/` is authoritative for document content, and the `documents` and `chunks` rows are a derived index.
 `workspace.sync_entries_from_disk` is the one idempotent ingest path, which re-chunks only when the `content_digest` of the text or the `chunker` fingerprint of the options of its chunking pipeline (`pipelines.chunker_fingerprint`, after `exar.ingest.fingerprint`) changed, behind a `tools.entries.ContentStat` pre-filter that can cost a read but never misses a change.
-The digest, fingerprint, and stat are cleared together by `upsert_document` and stamped together by `set_content_state` once the chunks are durable, so a null digest means "not indexed yet".
+The digest, fingerprint, and stat are stamped by `set_content_state` in the transaction that writes the chunks, and an upsert of other content clears the digest, so none means "not indexed yet" in SQL alone.
+A move into another workspace drops the chunks of such pending rows in its transaction, so the destination's readers never find text the files no longer hold, and indexes them there once committed, the moved directories' entries included.
+Retrieval ranks no chunk of a pending row (`db.documents.accessible_chunks`), since a changeset commits the files and clears the digest in one transaction before the new chunks land, so text an edit removed, such as a redaction, is never served while the chunks catch up or after embedding them failed.
+The stat of unchanged content is stamped by the id of the row the indexer checked, never by its stem, which a move may have handed to another entry.
 The fingerprints cover options and the revisions of the components, so another update that chunks or embeds otherwise ships a revision clearing the stamps (see the migrations above), while `hivegent reindex [--workspace <key>]` clears them ad hoc, such as to recover one workspace.
 A converted entry or stub also stamps the fingerprint of the converter its original was routed to (`converter`, `pipelines.converter_fingerprint`), null where unknown, which nothing compares yet, since converting again belongs in a background job rather than the boot.
 The fingerprints leave out the options exar marks `RUNTIME`, such as threads and limits, so tuning the host converts and chunks nothing again.
@@ -229,7 +240,7 @@ A description with no prior row is stamped `origin = imported`.
 `hivegent fetch` prepares every installed pipeline but the `remote` ones, which run on the operator's models, and loads the local embedding and rerank models, which fills the model cache ahead of a server running with `HF_HUB_OFFLINE`, as the NixOS module and the container image do.
 Preparing is the component's own (`exar.ingest.AsyncParser.prepare`), such as Docling building its PDF pipeline or a chunker loading its tokenizer, so only the models the operator's options select are downloaded, and the component of a plugin's pipeline prepares its own.
 
-`reconcile.reconcile_store` runs at boot over every entry on disk and every row, and drops rows whose description vanished.
+`reconcile.reconcile_store` runs at boot over every entry on disk and every row, in the background while the server already serves, and drops rows whose description vanished.
 Its walk prunes the build and vendor directories a listing hides by default (`exar.tools.common.DEFAULT_EXCLUDE_DIRS`, such as `.git` and `node_modules`), so it never indexes what the tools do not show.
 It never deletes or renames workspace files, since a file without an entry is inert content rather than an orphan.
 A store whose root is missing, or any directory of which cannot be listed, fails its reconciliation and keeps its rows, since an unmounted or stale share must not read as empty, while an existing empty root still drops them.
@@ -256,7 +267,7 @@ Writes span the personal workspace, the writable groups, and for an admin the gl
 The global grant is the admin role, decided in `User` where every grant is, so no route or UI decides it.
 Every workspace is a `workspaces` row keyed by its scope's key, the global one included, which names the user, group, or source it belongs to, if any, and goes with it, so a document names its workspace by `documents.workspace_key` alone, unique by its stem there, and deleting an owner takes its documents along.
 A document write materialises that row and its parent first (`db.workspaces.ensure_workspace`), and the `workspaces.parent` check derives the key from the parent, so a row can neither claim another scope's key nor name two parents.
-A `Workspace` carries a `store.Grant`, `READ`, always for a source's mirror, or `WRITE`, and the workspace lock (`workspace.locks.root_lock`) and every document row write (`db.documents._writable_filter`) refuse anything short of `WRITE` with `AccessDenied` (403), the global workspace's included, which only an admin's `User` grants.
+A `Workspace` carries a `store.Grant`, `READ`, always for a source's mirror, or `WRITE`, and the workspace lock (`workspace.locks.locked`) and every document row write (`db.documents._writable_filter`) refuse anything short of `WRITE` with `AccessDenied` (403), the global workspace's included, which only an admin's `User` grants.
 A `Workspace` has no public constructor, and neither `dataclasses.replace` nor a copy changes its grant, so a grant comes only from a `User` or from a `store.HostGrant`, which only the CLI, the startup, a source's sync, and the admin reindex build and hand down (`reconcile.reconcile_all`, `sources.sync.sync_source`, `hivegent reset group`).
 Owned rows are named through one predicate per table (`_workspace_filter`, `_owned`), and the conversation and memory repositories take a `User` or an `OwnedConversation` rather than an id string.
 
@@ -865,7 +876,7 @@ Every server, database, and API is an `agents.integrations.Integration` of one r
 
 `sources.<id>` declares each source with its connector, URL (none for `local`), extra hosts, Basic credentials, connector options, groups, interval, deletion brake, and conversion and chunking pipelines, the password coming from the credential file `hivegent.SOURCES__<ID>__PASSWORD`, so no request, user, or group can add a source or reach its secrets.
 `sources.catalog.SOURCES` builds every connector at import, the built-in `webdav` and `local` and the ones enabled plugins contribute (`Plugin.connectors`, merged like pipelines), so an unknown connector, options it refuses or never reads, or a pipeline that is unknown or unavailable stops the boot.
-Its pipelines convert every download, and its chunking is the default `chunks.chunk_and_index_document` takes for the mirror, so a reindex chunks it the same way.
+Its pipelines convert every download, and its chunking is the default `workspace.indexing.chunking` picks for the mirror, so a reindex chunks it the same way.
 A connector only lists and reads, since sources are read-only by design, and completeness is its job: a listing that misses what the source refused names the refused paths in `Delta.refused`, which a complete delta cannot hold, and raises only when it cannot list the source at all.
 The WebDAV connector, as rclone does, names a folder, a response, or a file's properties the server refuses or never answers as refused rather than skipping them into a deletion, fails only when the root is refused or unreachable, completes a truncated (507) first `sync-collection` report by walking the collections, trusts only hrefs strictly below its root without dot segments, and lists each collection once, so a hostile server can neither escape the root nor make a sync loop, and it streams each file, refused once it passes its option `max_file_size_bytes`.
 The `local` connector mirrors a directory the operator mounted at the OS level (SMB, NFS, sshfs, rclone, a host folder), so a source without a URL takes no hosts or credentials and `SourceHost.url` raises for it, which stops the boot of a connector that needs one.
@@ -992,9 +1003,9 @@ Items apply at once, like a diff of two states: sources and bases name the works
 So a move onto an occupied path needs a delete of it in the same changeset, a destination naming a directory that stays means into it like `mv`, and a write follows the move that carries its file.
 It returns the `tools.changes.ChangesetSummary` an approval shows, built from the resolved effects.
 
-`apply_changeset` converts uploads and converter-backed originals without a lock, takes every involved root's lock in `store_key` order, resolves again under them, and installs files through one rename journal (`paths._Journal`) and rows in one transaction, so a failure restores both.
+`apply_changeset` converts uploads and converter-backed originals and stages their files without a lock, takes every involved root's lock in `store_key` order, resolves again under them, and installs files through one rename journal (`paths._Journal`) and rows in one transaction, the row of every projection to index among them, so a failure restores both.
 Moved units are parked under `.changeset-park/` inside the transaction, which lets a swap pass the `(owner, stem_path)` unique constraint, and rows are updated rather than recreated, so a moved document keeps its id and embeddings.
-Indexing runs before the locks are released, so no other change and no read sees an entry without its chunks, and a write to the same workspace waits for it, and the commit is announced once.
+Indexing runs once the locks are released, chunking and embedding without any lock, and each entry's chunks land with their stamp in one transaction under the lock only while the entry still holds the content they were made from, which its row, carried by a move, names (`workspace.indexing`), so a write to the same workspace never waits for another's indexing and stale chunks never land, and the commit is announced once.
 
 The journal names its staging area before anything is staged, appends the undo of every step to `<data_dir>/.journals/<stage>.jsonl` and flushes it before taking the step, flushes the directories of every rename, records every undo it made, and records the commit once those directories are flushed, and the staging area goes before the journal, so no staging area outlives a crash unnamed and the journal survives a power loss as it does a crash.
 The journal names the row transaction's id (`pg_current_xact_id`) from inside it before it commits, so a crash or a lost acknowledgement between the rows' commit and the journal's is settled by `pg_xact_status` (`db.changes`): the files are kept when the rows committed and rolled back otherwise, with no table of its own.
@@ -1005,8 +1016,10 @@ Its supervisor brings it back, since the systemd unit restarts it `always` and b
 The lock connections come from an unpooled engine of their own (`db.engine._get_lock_engine`), so they never take a slot of the pool that `db.pool_size`, `db.max_overflow`, and `db.pool_timeout_seconds` size.
 The source mirrors' pruning skips hidden names, so it never takes the staging area of a change, and the boot removes a staging area beside the data directory's roots that no journal names, which only a crash leaves.
 Every undo is idempotent and an undo whose record cannot be written is merely replayed, so a retry never fails on what an earlier attempt did.
-A rollback stops at the first step that fails and keeps the staging area and the journal, marking the journal kept and logging both, since the staging area holds the parked files, and an undo never replaces a path that changed since its step.
-While any change is kept or any journal cannot be read (`workspace.kept_changes`), reconciliation, at boot or by `POST /admin/reindex`, is refused with a `409`, since it would take the parked files for deleted and drop their rows.
+A rollback stops at the first step that fails and keeps the staging area and the journal, marking the journal kept under the change's locks and logging both, since the staging area holds the parked files, and an undo never replaces a path that changed since its step.
+While any change is kept or any journal cannot be read (`workspace.kept_changes`), reconciliation, at boot or by `POST /admin/reindex`, is refused with a `409`, since it would take the parked files for deleted and drop their rows, and it checks again under the lock before it drops a row.
+Wiping a workspace parks its folder in such a journal too (`workspace.delete_all`), so the folder returns when its row is not deleted.
+Both commit through `commit_change` (`workspace.changeset.apply`), which takes the journal, the locks, and the transaction together and runs to completion through a cancel, since a cancel stops no thread moving files, which a rollback would then miss.
 Every file the server keeps is written through `cbrkit.io.atomic_write`, a flushed sibling renamed over it, so neither a crash nor a power loss leaves a partial one: a file a change stages, a skill, and a staged program changeset.
 
 An upload is a `workspace.Upload` item only the host builds, so a stored `Changeset[str]` never carries bytes.
@@ -1015,14 +1028,14 @@ An `overwrite` replaces the entry at its stem under the gateway's locks and keep
 An upload's `modified_at` (the browser's `File.lastModified` on an upload or a replaced original, a source's last modification on sync, a ZIP member's date, or the original's own mtime on reconvert) dates every file the entry lands, so the mtime `list_documents` reports is the content's date, not the last conversion's, and a text edit dates the entry now.
 It must name its zone, which the routes enforce as `AwareDatetime`.
 A ZIP member's date is its extended timestamp (`shared.zips.member_mtime`), else its DOS date read as UTC, the zone the browser's JSZip writes, and the RAGold export writes the extended timestamp beside the DOS date in the server's local time.
-An index failure leaves the files with a null digest for reconciliation.
+An index failure leaves the files with a stale digest for reconciliation.
 
 An asset description `<stem>.assets/<name>.md` is a unit of its own that only the host writes or deletes, refused unless its asset stays, and `workspace.generate_asset_description` runs the vision model before the commit takes the lock.
 
 A `workspace.operations.Root` is a `SearchPath` with the rules its commit follows (`quota`, `store`, `on_commit`), so the planner and executor never ask which kind they hold, and a workspace's is `Root.of(store, filter)`, its filter refusing a directory move that carries hidden entries.
 A root without store, such as `/tmp` or a skill library, skips rows, projections, indexing, and announcements, and is left out of the summary and the `WorkspaceChanged`.
 Only the host (`Gateway.host`) may write what a root reserves or let its quota evict.
-Root locks come from one registry by `store_key` (`locks.root_lock`), and a commit stages beside every root it changes (`_staging_root`), so every step stays a rename.
+Root locks come from one registry by `store_key` (`locks.locked`, `locks.locked_transaction` with one transaction inside them), and a commit stages beside every root it changes (`_staging_root`), so every step stays a rename.
 
 `POST /api/v1/changes` applies a list of operations (`server.models.ChangesRequest`) as one changeset within the request, and the single-item routes (`POST /documents/move/{path}`, `DELETE /documents/{path}`, the `/directories` routes) build one such operation through the same `_apply`.
 A delete must name the kind it `expect`s, so a client never removes a folder by accident.

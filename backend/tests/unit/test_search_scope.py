@@ -3,14 +3,15 @@
 from collections.abc import Collection, Mapping
 from uuid import UUID
 
+import pytest
 import sqlalchemy as sa
-from cbrkit.indexable import Pgvector, Unscoped
+from cbrkit.indexable import Pgvector, Prepared, Unscoped
 from exar import ingest
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_engine
 
 from hivegent import retrieval
-from hivegent.db.documents import accessible_chunks
+from hivegent.db.documents import _chunks_of, accessible_chunks
 from hivegent.db.models import Chunk
 from hivegent.reach import Reach
 from hivegent.store import GlobalScope, GroupScope, User, UserScope
@@ -48,19 +49,37 @@ def test_scope_hiding_every_store_matches_nothing() -> None:
     reach = Reach(_USER, dict.fromkeys(scopes, everything))
     sql, _ = _compiled(accessible_chunks(reach))
 
-    assert sql.endswith("WHERE false OR false OR false)")
+    assert "WHERE (false OR false OR false) AND" in sql
 
 
-async def test_index_document_replaces_the_document_s_chunks_by_uuid() -> None:
-    calls: list[tuple[sa.ColumnElement[bool], Mapping[UUID, Chunk]]] = []
+def test_no_read_path_serves_the_chunks_of_a_pending_document() -> None:
+    """They hold text its files no longer do, such as redacted text."""
+    reach = Reach(_USER, {UserScope("u"): DocumentFilter(frozenset())})
+
+    for query in (accessible_chunks(reach), _chunks_of(_DOCUMENT)):
+        sql = str(query.compile(dialect=postgresql.dialect()))
+
+        assert "documents.content_digest IS NOT NULL" in sql
+
+
+async def test_index_document_replaces_the_document_s_chunks_by_uuid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[sa.ColumnElement[bool], Prepared, AsyncConnection | None]] = []
 
     class Storage(Pgvector[UUID, Chunk]):
         async def replace_where(
-            self, where: sa.ColumnElement[bool], data: Mapping[UUID, Chunk]
+            self,
+            where: sa.ColumnElement[bool],
+            data: Mapping[UUID, Chunk] | Prepared,
+            /,
+            *,
+            conn: AsyncConnection | None = None,
         ) -> Collection[UUID]:
-            calls.append((where, data))
+            assert isinstance(data, Prepared)
+            calls.append((where, data, conn))
 
-            return list(data)
+            return []
 
     storage = Storage(
         engine=create_async_engine("postgresql+psycopg://"),
@@ -70,16 +89,28 @@ async def test_index_document_replaces_the_document_s_chunks_by_uuid() -> None:
         tsvector_column=Chunk.tsv.key,
         scope=Unscoped.TABLE,
     )
-    await retrieval.index_document(
-        _DOCUMENT,
-        [ingest.Chunk(text="t", start=0, end=1, tokens=1)],
-        storage=storage,
+
+    async def indexer() -> Pgvector[UUID, Chunk]:
+        return storage
+
+    monkeypatch.setattr(retrieval, "_indexer", indexer)
+    prepared = await retrieval.prepare_chunks(
+        _DOCUMENT, [ingest.Chunk(text="t", start=0, end=1, tokens=1)]
     )
 
-    ((where, data),) = calls
+    joined = storage.engine.connect()
+
+    async def connection(_self: AsyncSession) -> AsyncConnection:
+        return joined
+
+    monkeypatch.setattr(AsyncSession, "connection", connection)
+    await retrieval.index_document(_DOCUMENT, prepared, s=AsyncSession())
+
+    ((where, data, conn),) = calls
 
     assert _compiled(where) == (
         "chunks.document_id = %(document_id_1)s::UUID",
         {"document_id_1": _DOCUMENT},
     )
-    assert all(isinstance(key, UUID) for key in data)
+    assert conn is joined
+    assert all(isinstance(row["id"], UUID) for row in data.rows)

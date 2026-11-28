@@ -8,12 +8,12 @@ a lock or writes anything, and :func:`rechunk` is the one public operation
 left here, since it changes the index and never the workspace.
 """
 
+import asyncio
 import difflib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from exar.helpers import shield_to_completion
 from exar.ingest import vision_media_type
 from exar.text import Decoded, decode, plural, replace_once
 
@@ -24,8 +24,8 @@ from ..store import Workspace
 from ..tools.changes import Basis, ChangeRefused, TextEdit, WriteMode
 from ..tools.entries import ContentStat, TreeStat
 from ..workspace_events import announce_workspace_changed
-from .indexing import chunk_and_index_document
-from .locks import root_lock
+from .indexing import _upsert_pending, chunk_and_index_document
+from .locks import locked_transaction
 from .metadata import current_entry_metadata
 from .operations import Root
 from .paths import already_exists, document_not_found, not_text
@@ -465,30 +465,32 @@ def derive_text(
 async def rechunk(store: Workspace, safe: str) -> None:
     """Re-chunk an existing markdown document with the operator's chunking pipeline.
 
-    The chunk + embed + SQL upsert runs to completion even on a cancel
-    (:func:`shield_to_completion`), so it finishes under the lock and cannot
-    tear the workspace markdown out of sync with SQL.
+    Only reading it and upserting its row hold the lock, see :mod:`hivegent.workspace.indexing`.
     """
-    async with root_lock(Root.of(store)):
-        workspace_dir = store.workspace_dir()
-        file_path = workspace_dir / safe
+    async with locked_transaction(Root.of(store)) as s:
+        file_path = store.workspace_dir() / safe
         shown = store.scope.render(safe)
-        decoded = _editable_text(file_path, shown)
+        decoded = await asyncio.to_thread(_editable_text, file_path, shown)
 
         if decoded is None:
             raise ChangeRefused(
                 status_code=404, detail=document_not_found(shown).current
             )
 
-        metadata = await current_entry_metadata(store, safe)
-        await shield_to_completion(
-            chunk_and_index_document(
-                store,
-                safe,
-                decoded.text,
-                stat=ContentStat.from_path(file_path),
-                entry_metadata=metadata,
-            )
+        pending = await _upsert_pending(
+            store,
+            await current_entry_metadata(store, safe, s=s),
+            decoded.text,
+            ContentStat.from_path(file_path),
+            s=s,
         )
+
+    _ = await chunk_and_index_document(
+        store,
+        pending.document_id,
+        pending.content,
+        stat=pending.stat,
+        entry=pending.state.metadata,
+    )
 
     announce_workspace_changed((store,))

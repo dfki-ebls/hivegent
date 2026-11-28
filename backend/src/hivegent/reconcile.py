@@ -45,7 +45,7 @@ from .tools.entries import (
     stem_path_from_reference,
 )
 from .workspace import Root, kept_changes, sync_entries_from_disk
-from .workspace.locks import root_lock
+from .workspace.locks import locked
 from .workspace_events import announce_workspace_changed
 
 __all__ = [
@@ -177,7 +177,7 @@ async def reconcile_store(store: Workspace) -> int:
     await _refuse_while_kept()
     workspace = store.path
 
-    async with root_lock(Root.of(store)):
+    async with locked(Root.of(store)):
         mirrored = (
             [item.path for item in await db_sources.load_items(store.scope.id)]
             if isinstance(store.scope, SourceScope)

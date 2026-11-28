@@ -123,12 +123,13 @@ def test_locate_refuses_a_symlink_out_of_the_workspace(data_dir: Path) -> None:
     assert _USER.home.locate("own.md") == workspace.resolve() / "own.md"
 
 
-def test_a_read_grant_is_refused_by_every_write_path() -> None:
+async def test_a_read_grant_is_refused_by_every_write_path() -> None:
     readers = _USER.workspace("@readers")
 
     for read_only in (readers, _USER.workspace("/srv")):
         with pytest.raises(AccessDenied):
-            locks.root_lock(Root.of(read_only))
+            async with locks.locked(Root.of(read_only)):
+                pass
 
     with pytest.raises(AccessDenied):
         db_documents._writable_filter(readers)
@@ -136,4 +137,5 @@ def test_a_read_grant_is_refused_by_every_write_path() -> None:
     with pytest.raises(AccessDenied):
         db_documents._writable_key(readers)
 
-    _ = locks.root_lock(Root.of(_USER.workspace("@team", writable=True)))
+    async with locks.locked(Root.of(_USER.workspace("@team", writable=True))):
+        pass

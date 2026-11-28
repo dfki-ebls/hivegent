@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 from stat import S_ISDIR
+from uuid import uuid4
 
 from .config import settings
 from .shared.tree import tree
@@ -20,12 +21,28 @@ __all__ = [
     "rmdir_if_empty",
     "touched_since",
     "transient",
+    "trash",
 ]
 
 
 def transient(*parts: str) -> Path:
     """A path below the folder of the data directory that holds every temporary file of the server, see :func:`reset_transient`."""
     return settings.data_dir.joinpath(".transient", *parts)
+
+
+def trash(path: Path) -> Path:
+    """Move *path* into the trash of the transient folder, which the boot empties, returning where it went.  Blocking.
+
+    A rename on the data directory's filesystem, so a caller removes it
+    (:func:`remove_path`) after releasing its lock.
+    """
+    trashed = transient("trash", uuid4().hex)
+    trashed.parent.mkdir(parents=True, exist_ok=True)
+
+    if path.exists():
+        path.rename(trashed)
+
+    return trashed
 
 
 def reset_transient() -> None:

@@ -16,7 +16,7 @@ and chunking takes `DEFAULT_CHUNKING`.
 import logging
 import re
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Executor, Future
 from dataclasses import dataclass, replace
 from functools import cache, partial
@@ -31,7 +31,6 @@ from exar.ingest import (
     Docling,
     Email,
     Host,
-    IncompleteConversion,
     Json,
     Kreuzberg,
     MarkdownChunker,
@@ -54,6 +53,8 @@ from exar.ingest import (
     TokenChunker,
     Whole,
     configure,
+    cut_short,
+    failed,
     fingerprint,
     garbled,
     limit_worker,
@@ -605,42 +606,67 @@ def resolve_auto_pipeline(filename: str) -> str:
     )
 
 
-_RECOVERY: Mapping[str, tuple[Parser, Callable[[Parsed], bool] | None]] = {
-    # Office files whose embedded parts docling loads too strictly, which anydoc reads leniently.
-    **dict.fromkeys(ANYDOC_EXTENSIONS & DOCLING_EXTENSIONS, (Anydoc(), None)),
-    # Legacy PDFs without a ToUnicode map, whose text poppler rebuilds from the glyph names.
-    ".pdf": (Pdftotext(), garbled),
-}
-"""The fallback of AUTO by extension, with what output of its first choice counts as degraded.
+type _Trigger = Callable[[Parsed | Exception], bool]
 
-A first choice that raises, crashes its worker, or times out falls back,
-unless its remote OCR left pages unread, which the fallback would only replace
-by less text (`exar.ingest.IncompleteConversion`).
+
+def _raised(outcome: Parsed | Exception) -> bool:
+    return isinstance(outcome, Exception)
+
+
+def _failed_or_garbled(outcome: Parsed | Exception) -> bool:
+    return failed(outcome) or garbled(outcome)
+
+
+def _local_ocr(parser: Parser) -> Parser | None:
+    """Docling reading with its local OCR in place of its remote one, None unless both are set up."""
+    if (
+        isinstance(parser, Docling)
+        and parser.remote_ocr is not None
+        and parser.ocr
+        and parser.ocr_languages
+    ):
+        return replace(parser, remote_ocr=None)
+
+    return None
+
+
+_RECOVERY: Mapping[
+    str, Sequence[tuple[Callable[[Parser], Parser | None], _Trigger]]
+] = {
+    # Office files docling refuses, crashes on, or times out on, which anydoc reads leniently and in whole.
+    **dict.fromkeys(
+        ANYDOC_EXTENSIONS & DOCLING_EXTENSIONS, ((lambda _: Anydoc(), _raised),)
+    ),
+    ".pdf": (
+        # Pages the remote OCR left unread, which the local OCR reads again in whole.
+        (_local_ocr, cut_short),
+        # Malformed PDFs, and legacy ones without a ToUnicode map, whose text poppler rebuilds from the glyph names.
+        (lambda _: Pdftotext(), _failed_or_garbled),
+    ),
+}
+"""The fallbacks of AUTO by extension, each built from the first choice, with what outcome before it triggers it.
+
+A fallback is only triggered where it cannot drop content, so pdftotext,
+which reads only the native text of a PDF, never replaces a conversion
+`exar.ingest.cut_short`, which fails for a retry instead.
 """
 
 
 @dataclass(frozen=True, slots=True)
 class _Recovering:
-    """*primary* with *fallback* when it fails or its output is *degraded*, each running as a task of its own.
+    """*primary* with *fallback* when its outcome *triggers* it, each running as a task of its own.
 
-    Unlike `exar.ingest.WithFallback` inside one worker task, a crash or timeout of the primary
-    worker is a failure here too, so the fallback still gets its isolated worker.
+    `exar.ingest.WithFallback` across worker tasks, so the fallback gets an isolated worker of its own.
     The primary outcome is kept if the fallback fails too or yields no text, so its error is raised.
     """
 
     primary: AsyncParser
     fallback: AsyncParser
-    degraded: Callable[[Parsed], bool] | None
+    triggers: Callable[[Parsed | Exception], bool]
 
     async def prepare(self) -> None:
         await self.primary.prepare()
         await self.fallback.prepare()
-
-    def _triggers(self, outcome: Parsed | Exception) -> bool:
-        if isinstance(outcome, Exception):
-            return not isinstance(outcome, IncompleteConversion)
-
-        return self.degraded is not None and self.degraded(outcome)
 
     async def __call__(self, source: Path, /) -> Parsed:
         outcome: Parsed | Exception
@@ -650,7 +676,7 @@ class _Recovering:
         except Exception as error:  # noqa: BLE001
             outcome = error
 
-        if self._triggers(outcome):
+        if self.triggers(outcome):
             try:
                 recovered = await self.fallback(source)
             except Exception as error:
@@ -674,18 +700,21 @@ class _Recovering:
 
 
 def _recovering(converter: AsyncParser, filename: str) -> AsyncParser:
-    """*converter* with the fallback of AUTO for *filename*, if any."""
-    recovery = _RECOVERY.get(PurePosixPath(filename).suffix.lower())
-
-    if recovery is None or not isinstance(converter, Offloaded):
+    """*converter* with the fallbacks of AUTO for *filename*, each wrapping the ones before."""
+    if not isinstance(converter, Offloaded):
         return converter
 
-    fallback, degraded = recovery
+    primary, recovering = converter.func, converter
 
-    if converter.func == fallback:
-        return converter
+    for build, triggers in _RECOVERY.get(PurePosixPath(filename).suffix.lower(), ()):
+        fallback = build(primary)
 
-    return _Recovering(converter, Offloaded(fallback, converter.executor), degraded)
+        if fallback is not None and fallback != primary:
+            recovering = _Recovering(
+                recovering, Offloaded(fallback, converter.executor), triggers
+            )
+
+    return recovering
 
 
 def get_converter(
@@ -734,9 +763,10 @@ def converter_fingerprint(converter: AsyncParser | Parser) -> str | None:
     None for a converter pydantic cannot dump, such as a plugin's of an arbitrary class.
     """
     try:
-        return fingerprint(
-            converter.primary if isinstance(converter, _Recovering) else converter
-        )
+        while isinstance(converter, _Recovering):
+            converter = converter.primary
+
+        return fingerprint(converter)
     except TypeError:
         logger.warning("%r has no fingerprint", converter, exc_info=True)
 

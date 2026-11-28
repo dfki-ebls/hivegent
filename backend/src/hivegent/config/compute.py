@@ -141,8 +141,9 @@ class JobSettings(Section):
     """Background-job manager tunables.
 
     ``max_concurrency`` caps how many documents every job (uploads,
-    collections, bulk ops) and source sync together convert at once, a slot
-    held through a document's conversion and the description of its images.
+    collections, bulk ops) and source sync together convert or index at once,
+    a slot held through a document's conversion and the description of its
+    images, and again through its chunking and embedding, the reconcile's too.
     Size it at or above :attr:`ComputeSettings.worker_processes`, so the
     worker pool stays busy while documents wait on remote models.
     ``retain_seconds`` is how long a finished job

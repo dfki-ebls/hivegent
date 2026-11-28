@@ -242,17 +242,20 @@ async def test_rechunk_infers_a_rowless_entry_from_disk(space: Space) -> None:
 
 
 @pytest.mark.parametrize(
-    ("companions", "fresh_stat", "chunker", "changed", "row", "indexed"),
+    ("companions", "fresh_stat", "indexed_digest", "chunker", "changed", "row", "indexed"),
     [
-        pytest.param(True, False, chunker_fingerprint(DEFAULT_CHUNKING), 1, ("doc.pdf", "doc.assets"), [], id="metadata only"),
-        pytest.param(False, True, chunker_fingerprint(DEFAULT_CHUNKING), 0, (None, None), [], id="nothing moved"),
-        pytest.param(False, True, "another chunker", 1, (None, None), ["doc.md"], id="another chunker"),
+        pytest.param(True, False, digest("body"), chunker_fingerprint(DEFAULT_CHUNKING), 1, ("doc.pdf", "doc.assets"), [], id="metadata only"),
+        pytest.param(False, True, digest("body"), chunker_fingerprint(DEFAULT_CHUNKING), 0, (None, None), [], id="nothing moved"),
+        pytest.param(False, True, digest("body"), "another chunker", 1, (None, None), ["doc.md"], id="another chunker"),
+        # A failed conversion unindexed the row, leaving its stat and chunker.
+        pytest.param(False, True, None, chunker_fingerprint(DEFAULT_CHUNKING), 1, (None, None), ["doc.md"], id="unindexed"),
     ],
 )  # fmt: skip
 async def test_sync_reads_and_indexes_only_what_moved(
     space: Space,
     companions: bool,
     fresh_stat: bool,
+    indexed_digest: str | None,
     chunker: str,
     changed: int,
     row: tuple[str | None, str | None],
@@ -269,7 +272,7 @@ async def test_sync_reads_and_indexes_only_what_moved(
         else ContentStat(mtime_ns=0, size=0, inode=0)
     )
     space.index.add(
-        space.store, entry("doc"), digest=digest("body"), chunker=chunker, stat=stat
+        space.store, entry("doc"), digest=indexed_digest, chunker=chunker, stat=stat
     )
 
     assert await workspace.sync_entries_from_disk(space.store, ["doc.md"]) == changed

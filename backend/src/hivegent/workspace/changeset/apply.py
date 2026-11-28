@@ -12,9 +12,10 @@
    and quota checked under the locks, and refuse with a 409 when what an item
    converted in step 1 replaces changed meanwhile.
 4. Install every file change through one rename journal in a worker thread,
-   staged beside every root it changes so each step stays a rename, and apply
-   every row change in one SQL transaction, so a failure in either restores
-   the files and rolls the transaction back.  Deleted and moved units, and the
+   staged beside every root it changes so each step stays a rename, the
+   converted files already ahead of the locks, and apply every row change in
+   one SQL transaction, the row of every projection to index among them, so a
+   failure in either restores the files and rolls the transaction back.  Deleted and moved units, and the
    files a quota evicts, leave first, deepest first, a moved one parked in the
    staging area with its rows on a temporary stem.  The moved ones then land,
    shallowest first, and the writes and new directories follow.  Rows are only
@@ -25,18 +26,22 @@
    journal is logged to disk ahead of every step, so the boot rolls back a
    commit a crash interrupted, and a rollback that failed keeps the staging
    area for the boot to finish.
-5. Index the final projections under the locks, keeping chunks for unchanged
-   text and chunkers.  Entries run concurrently, each after its assets.
-6. Release the locks, remove the staging area with the journal, and announce
+5. Release the locks, remove the staging area with the journal, and announce
    the commit once to every client following a workspace it changed, with
-   those workspaces and the paths it moved and deleted.
+   those workspaces and the paths it moved and deleted, while search catches
+   up with the next step.
+6. Index the final projections, keeping chunks for unchanged text and
+   chunkers, each landing under the locks only for its write and only while
+   its entry still holds what it indexed (:mod:`hivegent.workspace.indexing`).
+   Entries run concurrently, each after its assets.
 
 It returns one report per item next to a
 :class:`~hivegent.tools.changes.WorkspaceChanged` with those workspaces and paths,
 read off the resolved items under the locks, so the caller and the
 announcement hold the same record.  A failure in
-the last step leaves the new files in place without their chunks, which a null
-``content_digest`` marks for the startup reconcile, and raises :class:`IndexingFailed`.
+the last step leaves the new files in place without their chunks, which a
+``content_digest`` other than the content's marks for the startup reconcile,
+and raises :class:`IndexingFailed`.
 A caller's own row write (``record``) joins the transaction of step 4, whose id
 the journal names before it commits (:mod:`hivegent.db.changes`), so the files
 follow the rows whether a crash or a lost acknowledgement beat the journal's commit.
@@ -46,10 +51,19 @@ import asyncio
 import logging
 import os
 import shutil
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from typing import Self
 from uuid import uuid4
 
 from exar.helpers import bounded_gather, shield_to_completion
@@ -72,9 +86,16 @@ from ...tools.entries import (
 )
 from ...workspace_events import announce_workspace_changed
 from ..documents import _decode_existing
-from ..indexing import _index_projection
-from ..locks import _locked
-from ..operations import Item, Root, Upload, locations
+from ..indexing import (
+    _index_projection,
+    _Pending,
+    _upsert_pending,
+    description_stat,
+    sync_entries_from_disk,
+)
+from ..locks import locked
+from ..metadata import current_entry_metadata
+from ..operations import Item, Location, Root, Upload, locations
 from ..paths import (
     _STAGE_PREFIX,
     _Journal,
@@ -83,7 +104,7 @@ from ..paths import (
     _write_markdown_file,
     _write_workspace_file,
 )
-from ..prepare import PreparedUpload, prepare_upload
+from ..prepare import ConversionCutShort, PreparedUpload, prepare_upload
 from .model import (
     _depth,
     _MakeDir,
@@ -102,6 +123,7 @@ __all__ = [
     "IndexingFailed",
     "RowChange",
     "apply_changeset",
+    "commit_change",
     "logger",
 ]
 
@@ -169,10 +191,21 @@ async def _convert(item: tuple[Workspace, _Converting]) -> _Converted:
 
     A text original goes through the same pipeline as an upload of the edited
     file, so the projection left behind is byte for byte the one uploading it
-    would produce, and a failed conversion leaves the previous entry untouched.
+    would produce, and a failed conversion leaves the previous entry untouched,
+    but for one cut short, which drops its stale projection (:func:`_drop_stale`).
     """
     store, effect = item
+    stem = stem_path_from_reference(effect.target.path)
+    held = await description_stat(store, stem)
 
+    try:
+        return await _converted(store, effect)
+    except ConversionCutShort:
+        await _drop_stale(store, stem, held)
+        raise
+
+
+async def _converted(store: Workspace, effect: _Converting) -> _Converted:
     if isinstance(effect, _UploadEffect):
         upload, original = effect.upload, effect.original
         prepared = await prepare_upload(
@@ -189,11 +222,12 @@ async def _convert(item: tuple[Workspace, _Converting]) -> _Converted:
     path, data = effect.target.path, effect.data
     # A carried original keeps the rows it has until the move lands them here.
     origin = effect.origin
-    metadata = (
-        await db_documents.get_entry_metadata(holder, origin.path)
-        if origin is not None and (holder := origin.root.store) is not None
-        else None
-    )
+    metadata = None
+
+    if origin is not None and (holder := origin.root.store) is not None:
+        async with db_engine.session() as s:
+            metadata = await db_documents.get_entry_metadata(holder, origin.path, s=s)
+
     prepared = await prepare_upload(
         store,
         path,
@@ -213,7 +247,7 @@ type RowChange = Callable[[AsyncSession], Awaitable[object]]
 class IndexingFailed(Exception):
     """A changeset committed, but chunking or indexing what it wrote failed.
 
-    The files and rows stand, and a null ``content_digest`` marks what the
+    The files and rows stand, and a ``content_digest`` other than the content's marks what the
     startup reconcile indexes, so a caller must not retry the changeset.
     """
 
@@ -275,17 +309,37 @@ def _date_tree(path: Path, modified_at: datetime) -> None:
         os.utime(entry, (timestamp, timestamp))
 
 
+def _stage_all(
+    converted: Mapping[int, _Converted], journal: _Journal
+) -> dict[int, list[_WorkspaceChange]]:
+    """Stage every converted entry's files ahead of the locks, in the staging area the journal names first.
+
+    Blocking.
+    """
+    journal.begin()
+
+    return {
+        index: _stage_converted(_new_area(journal) / str(index), done)
+        for index, done in converted.items()
+    }
+
+
+def _new_area(journal: _Journal) -> Path:
+    """Where a commit stages the files it lands."""
+    return journal.staging / "new"
+
+
 def _install_converted(
-    converted: _Converted, journal: _Journal, staging: Path
+    converted: _Converted, staged: Iterable[_WorkspaceChange], journal: _Journal
 ) -> list[_Indexing]:
-    """Install a converted entry's files, returning its projections in index order.
+    """Install a converted entry's staged files, returning its projections in index order.
 
     Assets come first and the entry last, so the markdown that references the
     assets is only indexed once their own entries are.
     """
     workspace = converted.store.path
 
-    for change in _stage_converted(staging, converted):
+    for change in staged:
         journal.apply(workspace, change)
 
     prepared = converted.prepared
@@ -345,24 +399,32 @@ def _converted_rows(converted: _Converted) -> list[RowChange]:
         return [lambda s: _remove_entry_rows(s, store, entry)]
 
     assets = Part(stem, "assets").path
-    entries = tuple(entry.entry_metadata for entry in converted.prepared.entries)
-    keep = tuple(entry.stem_path for entry in entries)
+    keep = tuple(entry.entry_metadata.stem_path for entry in converted.prepared.entries)
 
-    return [
-        lambda s: db_documents.delete_subtree(store, assets, keep=keep, s=s),
-        lambda s: _restamp_rows(s, store, entries),
-    ]
+    return [lambda s: db_documents.delete_subtree(store, assets, keep=keep, s=s)]
 
 
-async def _restamp_rows(
-    s: AsyncSession, store: Workspace, entries: Iterable[EntryMetadata]
-) -> None:
-    """Stamp the kept rows with their new metadata, which a failed index then leaves right.
+type _Pendings = dict[tuple[str, str], _Pending]
+"""The row of each projection to index, by store key and description path."""
 
-    The stat goes, so a reconcile reads the file instead of trusting the old chunks.
+
+def _upsert_rows(pending: Sequence[Sequence[_Indexing]], rows: _Pendings) -> RowChange:
+    """Upsert the row of every projection to index into *rows*, so a move before its chunks land carries it.
+
+    A text write takes the metadata of its row, else of its files.
     """
-    for entry in entries:
-        await db_documents.update_entry(store, entry, None, s=s)
+
+    async def upsert(s: AsyncSession) -> None:
+        for item in (item for group in pending for item in group):
+            store, path = item.store, item.description_path
+            entry = item.entry_metadata or await current_entry_metadata(
+                store, path, s=s
+            )
+            rows[store.store_key, path] = await _upsert_pending(
+                store, entry, item.markdown, item.stat, s=s
+            )
+
+    return upsert
 
 
 def _move_rows(source: _Unit, destination: _Unit) -> list[RowChange]:
@@ -456,6 +518,48 @@ def _remove(unit: _Unit, journal: _Journal) -> list[RowChange]:
     return [lambda s: db_documents.delete_subtree(owner, unit.path, s=s)]
 
 
+@dataclass(slots=True, frozen=True)
+class _Landed:
+    """Units a move landed in another workspace, the rows at *stems* and below *below*.
+
+    The rows still pending there lose their chunks with the move, so its
+    readers never find text the files no longer hold, and are indexed there
+    once it committed, since the indexing begun in the old workspace lets them go.
+    """
+
+    store: Workspace
+    stems: tuple[str, ...]
+    below: tuple[str, ...]
+
+    @classmethod
+    def of(cls, unit: _Unit, destination: _Unit) -> Self | None:
+        """What a move of *unit* to *destination* lands in another workspace, ``None`` within one or for plain files."""
+        origin, target = unit.root.store, destination.root.store
+
+        if origin is None or target is None or origin == target:
+            return None
+
+        if unit.entry is None:
+            return cls(target, (), (destination.path,))
+
+        assets = (destination.paths.path("assets"),) if unit.entry.assets_dir else ()
+
+        return cls(target, (destination.path,), assets)
+
+    async def drop(self, s: AsyncSession) -> None:
+        """Drop the chunks of the pending rows in the transaction of the move."""
+        await db_documents.drop_pending_chunks(self.store, self.stems, self.below, s=s)
+
+    async def index(self) -> None:
+        """Index the pending rows once the move committed, a failure logged per entry and left to the startup reconcile."""
+        stems = await db_documents.pending_stems(self.store, self.stems, self.below)
+
+        if stems:
+            _ = await sync_entries_from_disk(
+                self.store, [Part(stem, "description").path for stem in stems]
+            )
+
+
 def _land(
     unit: _Unit, destination: _Unit, journal: _Journal, park: _Park, staging: Path
 ) -> tuple[list[RowChange], list[_Indexing]]:
@@ -497,19 +601,28 @@ def _land(
     return _move_rows(stem, destination), reindex
 
 
+@dataclass(slots=True)
+class _Installed:
+    """What a commit installed: the projections to index, the row changes to make, and the units landed in another workspace."""
+
+    pending: list[list[_Indexing]] = field(default_factory=list[list[_Indexing]])
+    rows: list[RowChange] = field(default_factory=list[RowChange])
+    landed: list[_Landed] = field(default_factory=list[_Landed])
+
+
 def _install_files(
     resolved: Sequence[_Resolved],
     evicted: Iterable[_Unit],
     converted: Mapping[int, _Converted],
-    staging: Path,
+    staged: Mapping[int, Iterable[_WorkspaceChange]],
     journal: _Journal,
-) -> tuple[list[list[_Indexing]], list[RowChange]]:
+) -> _Installed:
     """Land every item's files, returning the projections to index and the row changes to make.
 
     Blocking, and the caller's journal restores the files on failure.  The
-    files a quota evicts leave with the deletes.
+    files a quota evicts leave with the deletes.  The journal is begun by :func:`_stage_all`.
     """
-    journal.begin()
+    staging = _new_area(journal)
     vacates = (
         *(
             (index, vacate)
@@ -530,8 +643,8 @@ def _install_files(
     # Rows wait on a stem no document has, so a swap never meets itself.
     token = f"{_PARK_STEM}/{uuid4().hex}"
     parks: dict[int, _Park] = {}
-    rows: list[RowChange] = []
-    pending: list[list[_Indexing]] = []
+    installed = _Installed()
+    rows, pending = installed.rows, installed.pending
 
     for index, effect in vacating:
         unit = effect.unit
@@ -557,11 +670,15 @@ def _install_files(
         if reindex:
             pending.append(reindex)
 
+        if (moved := _Landed.of(unit, destination)) is not None:
+            rows.append(moved.drop)
+            installed.landed.append(moved)
+
     for index, item in enumerate(resolved):
         match item.effect:
             case _TextEffect() | _UploadEffect() if index in converted:
                 pending.append(
-                    _install_converted(converted[index], journal, staging / str(index))
+                    _install_converted(converted[index], staged[index], journal)
                 )
                 rows += _converted_rows(converted[index])
             case _TextEffect() as effect:
@@ -571,53 +688,61 @@ def _install_files(
             case _Vacate():
                 pass
 
-    return pending, rows
+    return installed
 
 
-def _staging_root(roots: Iterable[Root]) -> Path:
-    """Where a commit stages and parks, beside every root it changes so each step stays a rename.
+@asynccontextmanager
+async def _journaled(roots: Iterable[Root]) -> AsyncGenerator[_Journal]:
+    """The journal of a change to *roots*, closed on leaving, see :func:`_commit_journaled`.
 
-    Named afresh per commit, and created by the first step that stages into it.
+    It stages and parks beside every root it changes, so each step stays a
+    rename, in an area named afresh per change and created by the first step
+    that stages into it.  Leaving removes that area, unless the change is kept.
     """
     parent = os.path.commonpath([root.path.parent for root in roots])
+    journal = _Journal(Path(parent, f"{_STAGE_PREFIX}{uuid4().hex}"))
 
-    return Path(parent, f"{_STAGE_PREFIX}{uuid4().hex}")
-
-
-async def _index_entry(projections: Sequence[_Indexing]) -> Exception | None:
-    """Chunk and index one entry's projections in order, its assets before itself.
-
-    Returns the first failure rather than raising it, so the other entries
-    indexing alongside are not cancelled.
-    """
-    failure: Exception | None = None
-
-    for item in projections:
-        try:
-            state = await db_documents.get_entry_state(
-                item.store, item.description_path
-            )
-            await _index_projection(
-                item.store,
-                item.description_path,
-                item.markdown,
-                stat=item.stat,
-                state=state,
-                entry_metadata=item.entry_metadata,
-            )
-        except Exception as exc:
-            logger.warning(
-                "Indexing %s/%s failed",
-                item.store.store_key,
-                item.description_path,
-                exc_info=True,
-            )
-            failure = failure or exc
-
-    return failure
+    try:
+        yield journal
+    finally:
+        _ = await asyncio.to_thread(journal.close)
 
 
-async def _index_all(pending: Sequence[Sequence[_Indexing]]) -> Exception | None:
+async def _index_one(item: _Indexing, rows: _Pendings) -> Exception | None:
+    """Index one projection, returning its failure rather than raising it, so the others go on."""
+    try:
+        await _index_projection(
+            item.store, rows[item.store.store_key, item.description_path]
+        )
+    except Exception as exc:
+        logger.warning(
+            "Indexing %s/%s failed",
+            item.store.store_key,
+            item.description_path,
+            exc_info=True,
+        )
+
+        return exc
+
+    return None
+
+
+async def _index_entry(
+    projections: Sequence[_Indexing], rows: _Pendings
+) -> Exception | None:
+    """Index one entry's projections, its assets concurrently before itself, returning the first failure."""
+    *assets, entry = projections
+    failures = [
+        *await asyncio.gather(*(_index_one(asset, rows) for asset in assets)),
+        await _index_one(entry, rows),
+    ]
+
+    return next((failure for failure in failures if failure is not None), None)
+
+
+async def _index_all(
+    pending: Sequence[Sequence[_Indexing]], rows: _Pendings
+) -> Exception | None:
     """Index each entry's final projections concurrently, returning the first failure.
 
     One failure does not strand the rest without chunks, since every projection has its turn.
@@ -631,7 +756,9 @@ async def _index_all(pending: Sequence[Sequence[_Indexing]]) -> Exception | None
         for group in pending
     )
     failures = await bounded_gather(
-        filter(None, groups), _index_entry, limit=settings.jobs.max_concurrency
+        filter(None, groups),
+        lambda group: _index_entry(group, rows),
+        limit=settings.jobs.max_concurrency,
     )
 
     return next((failure for failure in failures if failure is not None), None)
@@ -655,6 +782,128 @@ async def _rows_committed(journal: _Journal) -> bool | None:
         return None
 
 
+async def _commit_journaled[T](
+    journal: _Journal, install: Callable[[], Awaitable[tuple[T, Sequence[RowChange]]]]
+) -> T:
+    """Run *install*, which changes files through *journal* and returns the rows to change with them, and commit both.
+
+    The rows commit in one transaction the journal names before it commits,
+    so the files follow the rows whatever cuts it short.  A failure rolls the
+    files back unless the rows committed nonetheless, and leaves a change it
+    cannot settle kept, all under the caller's locks.
+
+    Returns:
+        What *install* returned beside the rows.
+    """
+    try:
+        result, rows = await install()
+
+        if rows:
+            async with db_engine.session() as s:
+                for change in rows:
+                    await change(s)
+
+                # Named before the commit, so the files can follow the rows whatever cuts it short.
+                await asyncio.to_thread(
+                    journal.prepare, await db_changes.transaction_id(s)
+                )
+
+    except BaseException:
+        match await _rows_committed(journal):
+            case True:
+                await asyncio.to_thread(journal.commit)
+            case False:
+                await asyncio.to_thread(journal.rollback)
+            case None:
+                # Kept as it is, for the next boot to settle once PostgreSQL answers.
+                logger.error(
+                    "Cannot tell whether the change staged in %s committed",
+                    journal.staging,
+                )
+
+        if not journal.settled:
+            await asyncio.to_thread(journal.keep)
+
+        raise
+
+    await asyncio.to_thread(journal.commit)
+
+    return result
+
+
+async def commit_change[S, T](
+    roots: Sequence[Root],
+    stage: Callable[[_Journal], S],
+    install: Callable[
+        [_Journal, S],
+        Awaitable[tuple[tuple[T, WorkspaceChanged | None], Sequence[RowChange]]],
+    ],
+) -> T:
+    """Commit a change to the files of *roots* and its rows through one journal, then announce it.
+
+    *stage* prepares files in a worker thread ahead of the locks of *roots*,
+    and *install*, given what *stage* returned, changes the files under the locks
+    and returns the rows to change with them and what changed to announce,
+    nothing if None, see :func:`_commit_journaled`.
+
+    Returns:
+        What *install* returned beside the rows and the change.
+    """
+
+    async def commit() -> T:
+        async with _journaled(roots) as journal:
+            staged = await asyncio.to_thread(stage, journal)
+
+            async with locked(*roots):
+                result, changed = await _commit_journaled(
+                    journal, lambda: install(journal, staged)
+                )
+
+        if changed is not None:
+            stores = {store for root in roots if (store := root.store) is not None}
+            announce_workspace_changed(stores, changed)
+
+        return result
+
+    # Shielded as one unit through the journal's cleanup, since a cancel stops
+    # no thread moving files, which a rollback would then miss.
+    return await shield_to_completion(commit())
+
+
+async def _drop_stale(store: Workspace, stem: str, held: ContentStat | None) -> None:
+    """Delete the description of the entry at *stem* of *store* with the chunks of it and its assets, while it is the one stated at *held*.
+
+    So none of a projection a conversion cut short failed to replace is
+    searchable or indexed again from disk, while a newer version committed
+    meanwhile is untouched, and the row, pending beside the original, awaits
+    the conversion a sync or an upload retries (:func:`~hivegent.workspace.indexing.sync_entries_from_disk`).
+    """
+    if held is None:
+        return
+
+    description = Part(stem, "description").path
+
+    async def drop(
+        journal: _Journal, _: None
+    ) -> tuple[tuple[None, WorkspaceChanged | None], list[RowChange]]:
+        if await description_stat(store, stem) != held:
+            return (None, None), []
+
+        await asyncio.to_thread(journal.remove, store.path / description)
+        changed = WorkspaceChanged(
+            (store.scope.prefix,),
+            deletes=(Location(Root.of(store), description).canonical,),
+        )
+
+        return (None, changed), [
+            lambda s: db_documents.unindex(
+                store, [stem], [Part(stem, "assets").path], s=s
+            )
+        ]
+
+    await commit_change([Root.of(store)], lambda _: None, drop)
+
+
 async def _commit(
     items: Sequence[Item],
     converted: Mapping[int, _Converted],
@@ -662,67 +911,46 @@ async def _commit(
     record: RowChange | None,
 ) -> AppliedChangeset:
     roots = [location.root for location in locations(items)]
-    journal = _Journal(_staging_root(roots))
+    rows_to_index: _Pendings = {}
 
-    try:
-        async with _locked(*roots):
-            resolved, plan, changed = await _resolve_all(items, host=host)
+    async def install(
+        journal: _Journal, staged: Mapping[int, Iterable[_WorkspaceChange]]
+    ) -> tuple[
+        tuple[tuple[AppliedChangeset, _Installed], WorkspaceChanged], list[RowChange]
+    ]:
+        resolved, plan, changed = await _resolve_all(items, host=host)
 
-            for index, done in converted.items():
-                if resolved[index].effect != done.effect:
-                    shown = done.effect.target.canonical
-                    raise ChangeRefused(
-                        status_code=409, detail=_changed_meanwhile(shown).current
-                    )
-
-            try:
-                pending, rows = await asyncio.to_thread(
-                    _install_files,
-                    resolved,
-                    plan.evicted,
-                    converted,
-                    journal.staging / "new",
-                    journal,
+        for index, done in converted.items():
+            if resolved[index].effect != done.effect:
+                shown = done.effect.target.canonical
+                raise ChangeRefused(
+                    status_code=409, detail=_changed_meanwhile(shown).current
                 )
-                if record is not None:
-                    rows.append(record)
 
-                if rows:
-                    async with db_engine.session() as s:
-                        for change in rows:
-                            await change(s)
+        installed = await asyncio.to_thread(
+            _install_files, resolved, plan.evicted, converted, staged, journal
+        )
+        rows = list(installed.rows)
 
-                        # Named before the commit, so the files can follow the rows whatever cuts it short.
-                        await asyncio.to_thread(
-                            journal.prepare, await db_changes.transaction_id(s)
-                        )
+        if any(installed.pending):
+            rows.append(_upsert_rows(installed.pending, rows_to_index))
 
-            except BaseException:
-                match await _rows_committed(journal):
-                    case True:
-                        await asyncio.to_thread(journal.commit)
-                    case False:
-                        await asyncio.to_thread(journal.rollback)
-                    case None:
-                        # Kept as it is, for the next boot to settle once PostgreSQL answers.
-                        logger.error(
-                            "Cannot tell whether the change staged in %s committed",
-                            journal.staging,
-                        )
+        if record is not None:
+            rows.append(record)
 
-                raise
+        applied = AppliedChangeset(tuple(item.report for item in resolved), changed)
 
-            await asyncio.to_thread(journal.commit)
+        return ((applied, installed), changed), rows
 
-            failure = await _index_all(pending)
-
-    finally:
-        _ = await asyncio.to_thread(journal.close)
-
-    applied = AppliedChangeset(tuple(item.report for item in resolved), changed)
-    announce_workspace_changed(
-        {store for root in roots if (store := root.store) is not None}, changed
+    applied, installed = await commit_change(
+        roots, lambda journal: _stage_all(converted, journal), install
     )
+
+    # Outside the locks, which each landing takes again only for its write.
+    failure = await _index_all(installed.pending, rows_to_index)
+
+    for moved in installed.landed:
+        await moved.index()
 
     if failure is not None:
         raise IndexingFailed(applied) from failure
@@ -779,8 +1007,8 @@ async def apply_changeset(
         )
         converted = dict(zip(converting, done, strict=True))
 
-    # Shielded as one unit, so a cancel can never settle between the file swap
-    # and the index and leave new markdown wearing its predecessor's rows.
+    # Indexing what committed runs to completion too, which the startup
+    # reconcile would only catch up on otherwise.
     return await shield_to_completion(_commit(items, converted, host, record))
 
 

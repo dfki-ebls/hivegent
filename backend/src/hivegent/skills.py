@@ -38,7 +38,7 @@ from exar.memory.mounts import render
 from fastapi import HTTPException
 
 from .config import sanitize_document_path, settings
-from .files import disk_size, remove_path, transient
+from .files import disk_size, remove_path, transient, trash
 from .plugins.loader import LoadedPlugin, merge
 from .shared.l10n import Localized, format_bytes
 from .shared.skills import SKILL_FILE, InvalidSkill, SkillDocument, parse_skill
@@ -53,7 +53,7 @@ from .store import (
 )
 from .tools.base import SearchPath, resolve_accessible_file
 from .tools.entries import ContentStat, is_ignorable_path
-from .workspace.locks import root_lock
+from .workspace.locks import locked
 from .workspace.operations import Quota, Root
 from .workspace_events import announce_skills_changed
 
@@ -653,7 +653,7 @@ async def _change[T](
     scope = _writable_scope(user, prefix)
     root = library(scope)
 
-    async with root_lock(root):
+    async with locked(root):
         result = await asyncio.to_thread(change, root)
 
     announce_skills_changed(scope)
@@ -743,15 +743,14 @@ async def delete_skill(user: User, prefix: str, name: str) -> None:
         HTTPException: For a library the user may not change, or no such skill.
     """
 
-    def remove(root: Root) -> None:
+    def trash_skill(root: Root) -> Path:
         if name not in {path.name for path in _folders(root.path)}:
             raise HTTPException(status_code=404, detail=_not_found(name).current)
 
-        staged = _staging()
-        (root.path / name).rename(staged / name)
-        remove_path(staged)
+        return trash(root.path / name)
 
-    _ = await _change(user, prefix, remove)
+    _, trashed = await _change(user, prefix, trash_skill)
+    await asyncio.to_thread(remove_path, trashed)
 
 
 async def remove_skills_root() -> None:

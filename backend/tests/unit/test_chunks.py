@@ -1,51 +1,85 @@
-"""Unit tests for document chunking coordination."""
+"""Unit tests for indexing an entry outside the workspace lock."""
+
+import asyncio
 
 import pytest
+from exar.ingest import Chunk
+from exar.memory import digest
 
-from hivegent import chunks
-from hivegent.metadata import EntryMetadata
+from hivegent import workspace
 from hivegent.store import Workspace
+from hivegent.tools.changes import Move
+from hivegent.workspace import Location, Root, indexing
 from tests.helpers import FakeIndex, entry
 
 ENTRY = entry("doc")
 
 
-async def _chunk_and_index(store: Workspace, metadata: EntryMetadata = ENTRY) -> None:
-    await chunks.chunk_and_index_document(
-        store, "doc.md", "body", stat=None, entry_metadata=metadata
+async def _index(store: Workspace, index: FakeIndex) -> bool:
+    async with index.session() as s:
+        document_id, _ = await index.upsert_document(
+            store, ENTRY, "markdown", 1, digest("body"), s=s
+        )
+
+    return await indexing.chunk_and_index_document(
+        store, document_id, "body", stat=None, entry=ENTRY
     )
 
 
-async def test_chunk_and_index_stamps_the_digest_last(
+async def test_chunks_land_with_their_stamp(
     user_store: Workspace, index: FakeIndex
 ) -> None:
-    await _chunk_and_index(user_store)
+    assert await _index(user_store, index)
 
     state = index.rows[user_store.store_key, "doc"].state
     assert state.content_digest is not None
     assert [e.stem_path for e in index.indexed] == ["doc"]
 
 
-async def test_chunk_and_index_does_not_stamp_digest_after_index_failure(
+async def test_a_failed_write_leaves_the_stamp(
     user_store: Workspace, index: FakeIndex
 ) -> None:
     index.failing = {"doc"}
 
     with pytest.raises(RuntimeError, match="chunks failed to write"):
-        await _chunk_and_index(user_store)
+        await _index(user_store, index)
 
     assert index.rows[user_store.store_key, "doc"].state.content_digest is None
 
 
-async def test_a_failing_chunker_leaves_the_document_row_untouched(
+async def test_chunks_of_content_the_entry_let_go_do_not_land(
+    user_store: Workspace, index: FakeIndex
+) -> None:
+    """A newer write changed the description since it was read, so its own indexing lands instead."""
+    user_store.workspace_dir().joinpath("doc.md").write_text("newer")
+
+    assert not await _index(user_store, index)
+    assert index.indexed == []
+
+
+async def test_indexing_lets_other_changes_in_and_follows_a_move(
     user_store: Workspace, index: FakeIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def chunk(text: str) -> list[object]:
-        raise RuntimeError(f"cannot chunk {text}")
+    """Chunks made while the workspace changed land on the entry, which a move carried."""
+    entered, release = asyncio.Event(), asyncio.Event()
 
-    monkeypatch.setattr(chunks, "get_chunker", lambda _pipeline: chunk)
+    async def chunk(text: str) -> list[Chunk]:
+        if text == "slow":
+            entered.set()
+            _ = await release.wait()
 
-    with pytest.raises(RuntimeError, match="cannot chunk"):
-        await _chunk_and_index(user_store)
+        return []
 
-    assert index.rows == {}
+    monkeypatch.setattr(indexing, "get_chunker", lambda _pipeline: chunk)
+    slow = asyncio.create_task(workspace.upload(user_store, "a.md", b"slow"))
+    _ = await entered.wait()
+    await workspace.upload(user_store, "b.md", b"fast")
+    root = Root.of(user_store)
+    _ = await workspace.apply_changeset(
+        [Move(Location(root, "a.md"), Location(root, "c.md"))]
+    )
+    release.set()
+    await slow
+
+    assert index.rows[user_store.store_key, "c"].state.content_digest == digest("slow")
+    assert index.rows[user_store.store_key, "b"].state.content_digest == digest("fast")

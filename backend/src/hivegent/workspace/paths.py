@@ -278,6 +278,7 @@ class _Journal:
     _parked: int = 0
     _dirty: set[Path] = field(default_factory=set[Path])
     _file: BinaryIO | None = None
+    _kept: bool = False
     committed: bool = False
     """Whether the change is kept for good, so neither a rollback nor a boot undoes it."""
     xid: str | None = None
@@ -480,26 +481,44 @@ class _Journal:
                     logger.warning("Recording an undo failed", exc_info=True)
                     recording = False
 
+    @property
+    def settled(self) -> bool:
+        """Whether the change is committed or undone in full, so no step is left to undo."""
+        return not self._steps
+
+    def keep(self) -> None:
+        """Leave a change that is not settled to the next boot, one of :func:`kept_changes` from now on.
+
+        Called under the locks of the change, so no reconciliation taking
+        them meets its parked files without seeing it kept.
+        """
+        if self._kept:
+            return
+
+        self._release()
+        logger.error(
+            "Kept %s with the journal %s, whose change is not settled: "
+            "the next boot settles it",
+            self.staging,
+            self.log,
+        )
+
+        _ = self.log.replace(self.kept)
+        sync_directory(self.log.parent)
+        self._kept = True
+
     def close(self) -> bool:
         """Remove the staging area and the log, unless steps are left to undo, as a stopped or undecided rollback leaves them.
 
-        Those keep both, since the staging area holds what they restore.
+        Those keep both (:meth:`keep`), since the staging area holds what they restore.
 
         Returns:
             Whether the change is settled, committed or undone in full.
         """
         self._release()
 
-        if self._steps:
-            logger.error(
-                "Kept %s with the journal %s, whose change is not settled: "
-                "the next boot settles it",
-                self.staging,
-                self.log,
-            )
-
-            _ = self.log.replace(self.kept)
-            sync_directory(self.log.parent)
+        if not self.settled:
+            self.keep()
 
             return False
 

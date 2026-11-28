@@ -6,15 +6,14 @@ in :mod:`hivegent.db.models`, managed by Alembic, and cbrkit reads it via
 cbrkit's :meth:`storage.replace_where` with full row mappings
 (``id -> {text, document_id, idx, ...}``), cbrkit derives the
 ``embedding`` from the ``text`` column and Postgres fills ``tsv``, while
-hivegent stays in charge of the schema.  cbrkit embeds the batch before it
-opens the write transaction, so DELETE and INSERT are all a pooled connection
-is ever held for.
+hivegent stays in charge of the schema.  cbrkit embeds the batch ahead
+(``prepare``), so DELETE and INSERT are all a transaction is ever held for.
 
 Public surface:
 
-- :func:`index_document` chunk-indexes one document.  Calls cbrkit's
-  ``replace_where`` to atomically delete and re-insert that document's
-  chunk rows with fresh embeddings.
+- :func:`prepare_chunks` embeds a document's chunks ahead of their write,
+  and :func:`index_document` replaces its chunk rows with them in the
+  transaction of the caller through cbrkit's ``replace_where``.
 - :func:`document_memory` is the `exar.typing.Memory` of the chunks a
   caller may read, an `exar.cbrkit.IndexMemory` over the chunk index scoped
   to them (:func:`chunk_memory`), so the search tool, experience, and
@@ -34,13 +33,18 @@ from uuid import UUID
 
 import httpx2
 import sqlalchemy as sa
-from cbrkit.indexable import Pgvector, PgvectorRetriever, Search, Unscoped
+from cbrkit.indexable import (
+    Pgvector,
+    PgvectorRetriever,
+    Prepared,
+    Search,
+    Unscoped,
+)
 from cbrkit.retrieve.rerank import HTTP, Rerank
 from cbrkit.sim.embed import PydanticAI
 from cbrkit.typing import AsyncCbrFunc, EmbeddingFunc, NumpyArray, RerankFunc
 from exar import ingest
 from exar.cbrkit import IndexMemory
-from exar.helpers import shield_to_completion
 from exar.memory import GatedMemory
 from exar.policy import EffectPolicy
 from exar.typing import Hit
@@ -48,6 +52,7 @@ from openai import AsyncOpenAI
 from pydantic_ai.embeddings import Embedder
 from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
 from pydantic_ai.providers import Provider
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import model_settings, reveal
 from .config.llm import LlmProviderSettings
@@ -76,6 +81,7 @@ __all__ = [
     "document_memory",
     "embedding_func",
     "index_document",
+    "prepare_chunks",
     "reconcile_index_state",
     "warm_index",
 ]
@@ -240,28 +246,14 @@ async def warm_index() -> None:
     )
 
 
-async def index_document(
-    document_id: UUID,
-    chunks: Sequence[ingest.Chunk],
-    *,
-    storage: Pgvector[UUID, Chunk] | None = None,
-) -> None:
-    """Atomically replace *document_id*'s chunk rows with *chunks* in *storage*, the index's by default.
+async def prepare_chunks(document_id: UUID, chunks: Sequence[ingest.Chunk]) -> Prepared:
+    """The rows of *document_id*'s *chunks*, embedded ahead of :func:`index_document`, outside any lock or transaction.
 
-    Each chunk is passed to cbrkit as a :class:`Chunk` row keyed by its
-    generated id, cbrkit derives the ``embedding`` from the row's ``text``
-    before the write transaction opens, and Postgres generates ``tsv``.
-    The real chunk identity is the UNIQUE ``(document_id, idx)`` pair.
-
-    Empty *chunks* just deletes any existing rows for the document.
+    Each chunk is a :class:`Chunk` row keyed by a generated id, while its
+    identity is the UNIQUE ``(document_id, idx)`` pair, and Postgres
+    generates ``tsv``.  A chunk whose text the document still holds keeps its
+    embedding, so an edit embeds only what it changed.
     """
-    storage = storage or await _indexer()
-    where = Chunk.document_id == document_id
-
-    if not chunks:
-        _ = await storage.delete_where(where)
-        return
-
     rows = [
         Chunk(
             text=c.text,
@@ -276,8 +268,17 @@ async def index_document(
         for i, c in enumerate(chunks)
     ]
 
-    _ = await shield_to_completion(
-        storage.replace_where(where, {row.id: row for row in rows})
+    return await (await _indexer()).prepare(
+        {row.id: row for row in rows}, reuse=Chunk.document_id == document_id
+    )
+
+
+async def index_document(
+    document_id: UUID, prepared: Prepared, *, s: AsyncSession
+) -> None:
+    """Replace *document_id*'s chunk rows with *prepared* in the transaction of *s*, none for empty rows."""
+    _ = await (await _indexer()).replace_where(
+        Chunk.document_id == document_id, prepared, conn=await s.connection()
     )
 
 

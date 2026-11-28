@@ -10,7 +10,10 @@ import asyncio
 from collections.abc import Callable
 from pathlib import Path
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from ..db import documents as db_documents
+from ..db import engine as db_engine
 from ..metadata import EntryGeneratedBy, EntryKind, EntryMetadata, EntryOrigin
 from ..shared.formats import EntryProjection, projection_for
 from ..shared.l10n import Localized
@@ -82,11 +85,16 @@ def _entry_paths(
 
 async def resolve_entry(store: Workspace, reference: str) -> EntryPaths:
     """Resolve a logical entry's paths from disk, overlaid with its SQL row."""
+
+    async def row() -> EntryMetadata | None:
+        async with db_engine.session() as s:
+            return await db_documents.get_entry_metadata(store, reference, s=s)
+
     resolved, metadata = await asyncio.gather(
         asyncio.to_thread(
             lambda: resolve_entry_paths(store.workspace_dir(), reference)
         ),
-        db_documents.get_entry_metadata(store, reference),
+        row(),
     )
 
     return _merge_entry_paths(resolved, metadata)
@@ -135,12 +143,14 @@ async def find_source(store: Workspace, reference: str) -> Path:
     return await _find_file(store, reference, entry.source_path, document_not_found)
 
 
-async def current_entry_metadata(store: Workspace, reference: str) -> EntryMetadata:
+async def current_entry_metadata(
+    store: Workspace, reference: str, *, s: AsyncSession
+) -> EntryMetadata:
     """The metadata *reference*'s entry is indexed with: its row, else what its files say.
 
     An entry without a row takes the provenance of an upload.
     """
-    row = await db_documents.get_entry_metadata(store, reference)
+    row = await db_documents.get_entry_metadata(store, reference, s=s)
 
     if row is not None:
         return row
@@ -230,6 +240,8 @@ async def _refresh_unchanged_entry(
     state: db_documents.EntryState,
     current: EntryMetadata,
     stat: ContentStat | None,
+    *,
+    s: AsyncSession,
 ) -> bool:
     """Sync a digest-unchanged entry's metadata + stat key, skipping no-op writes.
 
@@ -239,4 +251,4 @@ async def _refresh_unchanged_entry(
     """
     if state.metadata == current and state.content_stat == stat:
         return False
-    return await db_documents.update_entry(store, current, stat)
+    return await db_documents.update_entry(store, current, stat, s=s)

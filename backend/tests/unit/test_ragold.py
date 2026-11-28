@@ -13,31 +13,22 @@ from fastapi import HTTPException
 from pydantic import HttpUrl
 
 from hivegent.config import settings
-from hivegent.db import documents as db_documents
-from hivegent.metadata import EntryMetadata
 from hivegent.ragold import RagoldRequest, load, plain_text
 from hivegent.server.routes.conversations.history import export_ragold_route
 from hivegent.shared.zips import member_mtime
-from hivegent.store import User, Workspace
+from hivegent.store import User
 
 from ..conftest import Configure
-from ..helpers import owned
+from ..helpers import FakeIndex, owned
 
 SCHEMA = Path(__file__).parents[3] / "schemas" / "ragold.json"
 
 
 @pytest.fixture(autouse=True)
-def _ragold(
-    monkeypatch: pytest.MonkeyPatch, data_dir: Path, configure: Configure
-) -> None:
+def _ragold(data_dir: Path, configure: Configure, index: FakeIndex) -> None:
     """Enable the export over a workspace that has no database rows."""
-
-    async def no_metadata(_store: Workspace, _reference: str) -> EntryMetadata | None:
-        return None
-
-    _ = data_dir
+    _ = data_dir, index
     configure(ragold={"url": HttpUrl("https://ragold.test")})
-    monkeypatch.setattr(db_documents, "get_entry_metadata", no_metadata)
 
 
 def _request(**changes: object) -> RagoldRequest:

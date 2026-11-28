@@ -194,7 +194,8 @@ async def test_a_failed_index_leaves_the_replaced_row_naming_the_new_files(
     assert (workspace_dir / "photo.jpg").exists()
     state = index.rows[user_store.store_key, "photo"].state
     assert state.metadata.original_path == "photo.jpg"
-    assert state.content_stat is None
+    # The stat of the replaced description, so a reconcile reads the new one.
+    assert state.content_stat != ContentStat.from_path(workspace_dir / "photo.md")
 
 
 async def test_reconversion_reuses_retained_asset_chunks_and_deletes_removed_rows(
@@ -227,6 +228,48 @@ async def test_reconversion_reuses_retained_asset_chunks_and_deletes_removed_row
 
     assert index.stems(user_store) == ["report", "report.assets/keep"]
     assert index.indexed == []
+
+
+async def test_a_conversion_cut_short_drops_the_stale_projection_until_a_retry_converts(
+    user_store: Workspace,
+    workspace_dir: Path,
+    index: FakeIndex,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither searchable nor indexed again from disk, while the entry stays for its retry."""
+    prepared = prepare.PreparedUpload(
+        main=prepare._derived_entry(
+            "report.pdf",
+            "Report",
+            entry_kind="convertible",
+            generated_by="converter",
+            origin="upload",
+        )
+    )
+    converted = AsyncMock(return_value=prepared)
+    monkeypatch.setattr(prepare, "_prepare_convertible", converted)
+    await workspace.upload(user_store, "report.pdf", b"%PDF")
+    cut_short = prepare.ConversionCutShort(status_code=500, detail="cut short")
+    monkeypatch.setattr(
+        prepare, "_prepare_convertible", AsyncMock(side_effect=cut_short)
+    )
+
+    with pytest.raises(prepare.ConversionCutShort):
+        await workspace.reconvert(user_store, "report.md")
+
+    assert not (workspace_dir / "report.md").exists()
+    assert index.rows[user_store.store_key, "report"].state.content_digest is None
+    index.indexed.clear()
+
+    assert await workspace.sync_entries_from_disk(user_store, ["report.md"]) == 0
+    assert index.stems(user_store) == ["report"]
+    assert index.indexed == []
+
+    monkeypatch.setattr(prepare, "_prepare_convertible", converted)
+    await workspace.reconvert(user_store, "report.pdf")
+
+    assert (workspace_dir / "report.md").read_text() == "Report"
+    assert [entry.stem_path for entry in index.indexed] == ["report"]
 
 
 @pytest.mark.parametrize(("name", "kept"), [("notes.txt", True), ("notes.ini", False)])

@@ -110,14 +110,14 @@ async def engine_lifespan() -> AsyncGenerator[None]:
 
 
 @asynccontextmanager
-async def session(joined: AsyncSession | None = None) -> AsyncGenerator[AsyncSession]:
-    """Yield an :class:`AsyncSession` that commits on success, rolls back on error.
+async def session() -> AsyncGenerator[AsyncSession]:
+    """Yield an :class:`AsyncSession` whose transaction commits on success and rolls back on error.
 
-    A caller passing *joined*, or running inside :func:`transaction`, runs in
-    that session's transaction instead, which its owner commits or rolls back,
-    so several writes land together.
+    Writes that land together take the caller's session as ``s``.  Only code
+    behind an interface that passes no session, such as a pydantic-ai
+    ``ConversationStore``, joins one through :func:`transaction`.
     """
-    if (joined := joined or _ambient.get()) is not None:
+    if (joined := _ambient.get()) is not None:
         yield joined
 
         return

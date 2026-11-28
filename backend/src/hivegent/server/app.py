@@ -63,6 +63,23 @@ async def _housekeep(interval: float) -> None:
         await asyncio.sleep(interval)
 
 
+async def _reconcile_workspaces() -> None:
+    """Bring every workspace's index back into agreement with its disk, logging how it went.
+
+    Refused, and logged, while a change a rollback could not finish is kept.
+    """
+    try:
+        reports = await reconcile_all(HostGrant())
+    except ChangeRefused:
+        return
+    except Exception:
+        logger.warning("Startup reconciliation failed", exc_info=True)
+        return
+
+    for key, synced in reports.items():
+        logger.info("Reconciled %s: %d entries synced", key, synced)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI, mcp: McpApp | None) -> AsyncGenerator[None]:
     """Open shared resources and delegate to MCP."""
@@ -106,16 +123,11 @@ async def lifespan(app: FastAPI, mcp: McpApp | None) -> AsyncGenerator[None]:
         await warm
         # Before the reconcile, which would otherwise index a mirror no source owns.
         await prune_sources()
-        # Refused, and logged, while a change a rollback could not finish is kept.
-        try:
-            reports = await reconcile_all(HostGrant())
-        except ChangeRefused:
-            pass
-        except Exception:
-            logger.warning("Startup reconciliation failed", exc_info=True)
-        else:
-            for key, synced in reports.items():
-                logger.info("Reconciled %s: %d entries synced", key, synced)
+        # Never awaited by the boot: a change meanwhile cannot race it, since
+        # chunks land only on the content they were made from.
+        await stack.enter_async_context(
+            background(asyncio.create_task(_reconcile_workspaces()))
+        )
         # Only once the index matches the embedding model, so no sync indexes
         # into a column the index reconcile is still rebuilding.
         await stack.enter_async_context(sources_lifespan())

@@ -17,8 +17,8 @@ from exar.helpers import bounded_gather
 from exar.ingest import (
     Asset,
     AsyncParser,
-    IncompleteConversion,
     Parsed,
+    cut_short,
     drop_assets,
     informative,
     perceptual_key,
@@ -52,7 +52,7 @@ from .describe import _build_image_description, _build_video_description
 from .metadata import _build_entry_metadata
 from .paths import not_text
 
-__all__ = ["PreparedUpload", "prepare_upload"]
+__all__ = ["ConversionCutShort", "PreparedUpload", "prepare_upload"]
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,10 @@ def _is_external_ref(ref: str) -> bool:
         return scheme not in _SERVABLE_SCHEMES
 
     return ref.startswith("/") or "\\" in ref
+
+
+class ConversionCutShort(ChangeRefused):
+    """A conversion `exar.ingest.cut_short`, which fails for a retry, leaving what the entry converted to before stale."""
 
 
 def _conversion_failed(reason: str) -> Localized[str]:
@@ -450,9 +454,9 @@ async def _convert_source(
 
 
 async def _prepare_convertible(
+    store: Workspace,
     filepath: str,
     content: bytes,
-    conversion_pipeline: str,
     *,
     origin: EntryOrigin,
     ctx: ProgressReporter | None,
@@ -463,11 +467,16 @@ async def _prepare_convertible(
     asset files and caption entries, all without the workspace lock and without
     touching the live workspace entry, so a long conversion never blocks the
     rest of the workspace and a failure mid-conversion leaves nothing behind.
+
+    Raises:
+        ConversionCutShort: When the conversion was `exar.ingest.cut_short`.
+        ChangeRefused: When an explicit pipeline failed.
     """
     if ctx is not None:
         ctx.set_stage(_STAGE_PROCESSING.current)
 
     basename = PurePosixPath(filepath).name
+    conversion_pipeline = conversion_of(store)
     is_auto = conversion_pipeline == AUTO
     if is_auto and resolve_auto_pipeline(basename) == PLAIN_TEXT:
         # Skip the converter's temp-file round trip: AUTO already falls back
@@ -491,9 +500,14 @@ async def _prepare_convertible(
             filepath, content, converter, conversion_pipeline
         )
     except Exception as exc:
-        # Pages remote OCR left unread are a failure to retry, never a stub
-        # that would replace what the entry held.
-        if not is_auto or isinstance(exc, IncompleteConversion):
+        # A conversion cut short may have left pages unread, so it is a failure
+        # to retry, never a stub.
+        if cut_short(exc):
+            raise ConversionCutShort(
+                status_code=500, detail=_conversion_failed(str(exc)).current
+            ) from exc
+
+        if not is_auto:
             raise ChangeRefused(
                 status_code=500, detail=_conversion_failed(str(exc)).current
             ) from exc
@@ -587,5 +601,5 @@ async def prepare_upload(
                 return await _prepare_video(filepath, content, origin=origin, ctx=ctx)
             case EntryProjection.CONVERTIBLE:
                 return await _prepare_convertible(
-                    filepath, content, conversion_of(store), origin=origin, ctx=ctx
+                    store, filepath, content, origin=origin, ctx=ctx
                 )

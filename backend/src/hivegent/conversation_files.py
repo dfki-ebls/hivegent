@@ -38,7 +38,7 @@ from .files import remove_path, rmdir_if_empty, touched_since
 from .runs import runs
 from .store import User
 from .tmp import TMP_FOLDER, tmp_root
-from .workspace.locks import root_lock
+from .workspace.locks import locked
 
 __all__ = [
     "delete_conversation",
@@ -178,7 +178,7 @@ async def sweep_conversations(now: float | None = None) -> int:
         if not await asyncio.to_thread(target.exists):
             continue
 
-        async with root_lock(tmp_root(folder / TMP_FOLDER)):
+        async with locked(tmp_root(folder / TMP_FOLDER)):
             removed += await asyncio.to_thread(_expire, target, cutoff)
 
     # A user without conversation folders leaves no empty one behind.

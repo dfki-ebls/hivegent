@@ -1,14 +1,13 @@
 """Document + chunk repository.
 
 A single ``chunks`` table holds chunk metadata, text, and vectors.
-``upsert_document`` writes the document row (returning a freshly-loaded
-:class:`DocumentMetadata`); the chunk rows are written via cbrkit in
-:func:`hivegent.retrieval.index_document` immediately after.  Chunks
-cascade-delete with their owning document, so deletes only need to
-touch ``documents``.
+Indexing writes the rows, see :mod:`hivegent.workspace.indexing`, and a function
+callers compose into a transaction takes their session ``s``.  Chunks
+cascade-delete with their owning document, so deletes only need to touch
+``documents``.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import PurePosixPath
 from typing import Any, Self, TypedDict
@@ -46,8 +45,8 @@ __all__ = [
     "accessible_documents",
     "clear_content_states",
     "delete_document",
-    "delete_documents",
     "delete_subtree",
+    "drop_pending_chunks",
     "get_document",
     "get_entries_metadata",
     "get_entry_metadata",
@@ -57,7 +56,10 @@ __all__ = [
     "list_document_paths",
     "move_document",
     "move_subtree",
+    "pending_stems",
+    "set_content_stat",
     "set_content_state",
+    "unindex",
     "update_entry",
     "upsert_document",
 ]
@@ -120,6 +122,15 @@ def _workspace_filter(store: Workspace) -> sa.ColumnElement[bool]:
     return Document.workspace_key == store.store_key
 
 
+def _pending() -> sa.ColumnElement[bool]:
+    """Match the documents not indexed yet, whose chunks may hold text their files no longer do.
+
+    Such as redacted text, since a change clears the digest with the files
+    (:func:`upsert_document`) before the new chunks land, so no reader is served them.
+    """
+    return Document.content_digest.is_(None)
+
+
 def _writable_filter(store: Workspace) -> sa.ColumnElement[bool]:
     """Match *store*'s documents for an update or delete, refusing a grant short of writing it.
 
@@ -177,9 +188,9 @@ def _document_from_row(
     )
 
 
-async def _load_chunks(s: AsyncSession, doc_id: UUID) -> list[ChunkData]:
-    """Load a document's chunks in idx order, reading text from ``chunks.text``."""
-    stmt = (
+def _chunks_of(doc_id: UUID) -> sa.Select[int, str, int, int, int, int, int]:
+    """Select a document's chunks in idx order, none while it is pending (:func:`_pending`)."""
+    return (
         select(
             Chunk.idx,
             Chunk.text,
@@ -189,10 +200,15 @@ async def _load_chunks(s: AsyncSession, doc_id: UUID) -> list[ChunkData]:
             Chunk.start_line,
             Chunk.end_line,
         )
-        .where(Chunk.document_id == doc_id)
+        .join(Document, Document.id == Chunk.document_id)
+        .where(Chunk.document_id == doc_id, sa.not_(_pending()))
         .order_by(Chunk.idx)
     )
-    rows = (await s.execute(stmt)).all()
+
+
+async def _load_chunks(s: AsyncSession, doc_id: UUID) -> list[ChunkData]:
+    """Load a document's chunks in idx order, reading text from ``chunks.text``."""
+    rows = (await s.execute(_chunks_of(doc_id))).all()
     return [
         ChunkData(
             text=text,
@@ -241,12 +257,28 @@ async def get_document(store: Workspace, reference: str) -> DocumentMetadata | N
         return _document_from_row(row, await _load_chunks(s, row.id))
 
 
-async def get_entry_metadata(store: Workspace, reference: str) -> EntryMetadata | None:
+async def get_entry_metadata(
+    store: Workspace, reference: str, *, s: AsyncSession
+) -> EntryMetadata | None:
     """Load an entry's persisted metadata without its chunks."""
     stem_path = stem_path_from_reference(reference)
-    async with session() as s:
-        row = await _find(s, store, stem_path)
-        return _entry_from_row(row) if row is not None else None
+    row = await _find(s, store, stem_path)
+    return _entry_from_row(row) if row is not None else None
+
+
+async def get_document_location(
+    document_id: UUID, *, s: AsyncSession
+) -> tuple[str, str] | None:
+    """The workspace key and stem a document has now, which a move changes, ``None`` once it is gone."""
+    row = (
+        await s.execute(
+            select(Document.workspace_key, Document.stem_path).where(
+                Document.id == document_id
+            )
+        )
+    ).one_or_none()
+
+    return None if row is None else (row.workspace_key, row.stem_path)
 
 
 async def get_entries_metadata(
@@ -282,19 +314,19 @@ async def get_entries_metadata(
     }
 
 
-async def get_entry_state(store: Workspace, reference: str) -> EntryState | None:
+async def get_entry_state(
+    store: Workspace, reference: str, *, s: AsyncSession
+) -> EntryState | None:
     """Return an entry's drift fingerprint and metadata, or ``None`` if absent.
 
     One row fetch for the reconcile/sync path, which needs the stored drift
     fingerprint, the stat fast-path key, and the persisted metadata without
-    loading chunks.  The digest and stat are ``None`` for a row whose content
-    was never indexed durably (see :func:`set_content_state`), which the caller
-    treats as "needs re-indexing".
+    loading chunks.  A digest other than that of the content, or none, marks
+    the entry for indexing.
     """
-    stem_path = stem_path_from_reference(reference)
-    async with session() as s:
-        row = await _find(s, store, stem_path)
-        return _state_from_row(row) if row is not None else None
+    row = await _find(s, store, stem_path_from_reference(reference))
+
+    return _state_from_row(row) if row is not None else None
 
 
 async def get_entry_states(store: Workspace) -> dict[str, EntryState]:
@@ -409,13 +441,13 @@ def accessible_documents(reach: Reach) -> sa.Select[UUID]:
 
 
 def accessible_chunks(reach: Reach) -> sa.ColumnElement[bool]:
-    """Match the chunks of the documents *reach* admits.
+    """Match the chunks of the documents *reach* admits, unless pending (:func:`_pending`).
 
     Scopes the vector search in one subquery on ``documents``
     (:func:`accessible_documents`), so the scan never ranks a chunk of another
     owner or one the conversation hides.
     """
-    return Chunk.document_id.in_(accessible_documents(reach))
+    return Chunk.document_id.in_(accessible_documents(reach).where(sa.not_(_pending())))
 
 
 # ─── Writes ────────────────────────────────────────────────────────────
@@ -459,49 +491,48 @@ async def upsert_document(
     entry: EntryMetadata,
     pipeline: str,
     line_count: int,
-) -> DocumentMetadata:
-    """Insert or replace the SQL row for a document before indexing chunks.
+    content_digest: str,
+    *,
+    s: AsyncSession,
+) -> tuple[UUID, EntryState]:
+    """Insert or update the row of an entry, whose content has *content_digest*, returning its id and state.
 
-    Chunk rows are written separately by
-    :func:`hivegent.retrieval.index_document` so the embedding +
-    INSERT happen inside cbrkit's transaction.  The returned
-    :class:`DocumentMetadata` carries an empty ``chunks`` list; the
-    orchestrator fills it after calling the indexer.
-
-    The row's ``content_digest``, ``chunker``, and stat columns are cleared here because the
-    replacement chunks are not durable yet.  :func:`set_content_state` stamps
-    them only after indexing succeeds, so a null digest always means "needs
-    re-indexing".  ``line_count`` is written eagerly instead.  It is a pure
-    function of the content this row represents, so it is correct regardless of
-    whether the chunks land.
+    The chunker and stat stay as they are, those of the chunks the row still
+    holds, and so does the digest while the content is the one they were made
+    from.  Otherwise the digest is cleared, which marks the row as pending
+    until :func:`set_content_state` stamps the new one with its chunks.
+    ``line_count`` is a pure function of the content, written at once.
 
     Concurrency-safe ``INSERT ... ON CONFLICT DO UPDATE`` keyed on the
-    ``(workspace_key, stem_path)`` unique constraint: two requests racing to
-    index the same stem cannot trip the constraint and roll back the
-    transaction (losing the document).
+    ``(workspace_key, stem_path)`` unique constraint.
     """
     mutable = {
         **_EntryColumns.from_entry(entry).as_values(),
         "pipeline": pipeline,
-        "content_digest": None,
-        "chunker": None,
         "line_count": line_count,
-        **_stat_columns(None),
     }
-    workspace_key = _writable_key(store)
 
-    async with session() as s:
-        await ensure_workspace(s, store.scope)
-        stmt = (
-            pg_insert(Document)
-            .values(workspace_key=workspace_key, stem_path=entry.stem_path, **mutable)
-            .on_conflict_do_update(
-                index_elements=[Document.workspace_key, Document.stem_path],
-                set_={**mutable, "updated_at": func.now()},
-            )
-            .returning(Document)
+    await ensure_workspace(s, store.scope)
+    stmt = (
+        pg_insert(Document)
+        .values(
+            workspace_key=_writable_key(store), stem_path=entry.stem_path, **mutable
         )
-        return _document_from_row((await s.scalars(stmt)).one(), [])
+        .on_conflict_do_update(
+            index_elements=[Document.workspace_key, Document.stem_path],
+            set_={
+                **mutable,
+                "content_digest": sa.case(
+                    (Document.content_digest == content_digest, Document.content_digest)
+                ),
+                "updated_at": func.now(),
+            },
+        )
+        .returning(Document)
+    )
+    row = (await s.scalars(stmt)).one()
+
+    return row.id, _state_from_row(row)
 
 
 async def update_entry(
@@ -509,7 +540,7 @@ async def update_entry(
     entry: EntryMetadata,
     stat: ContentStat | None,
     *,
-    s: AsyncSession | None = None,
+    s: AsyncSession,
 ) -> bool:
     """Refresh a document's entry metadata + stat fast-path key, leaving chunks.
 
@@ -518,28 +549,107 @@ async def update_entry(
     and the stat, so a later boot hits the fast path, or reads the file for ``None``.
     """
     columns = _EntryColumns.from_entry(entry).as_values()
-    async with session(s) as tx:
-        result = await tx.execute(
-            update(Document)
-            .where(_writable_filter(store), Document.stem_path == entry.stem_path)
-            .values(**columns, **_stat_columns(stat), updated_at=func.now())
-        )
+    result = await s.execute(
+        update(Document)
+        .where(_writable_filter(store), Document.stem_path == entry.stem_path)
+        .values(**columns, **_stat_columns(stat), updated_at=func.now())
+    )
     return affected_rows(result) > 0
 
 
 async def set_content_state(
-    document_id: UUID, content_digest: str, chunker: str, stat: ContentStat | None
+    document_id: UUID,
+    content_digest: str,
+    chunker: str,
+    stat: ContentStat | None,
+    *,
+    s: AsyncSession,
 ) -> None:
-    """Stamp a document's content digest, chunker fingerprint, and stat after chunks are durable."""
+    """Stamp a document's content digest, chunker fingerprint, and stat, in the transaction of its chunks."""
+    await s.execute(
+        update(Document)
+        .where(Document.id == document_id)
+        .values(
+            content_digest=content_digest,
+            chunker=chunker,
+            **_stat_columns(stat),
+            updated_at=func.now(),
+        )
+    )
+
+
+async def set_content_stat(
+    document_id: UUID, stat: ContentStat | None, *, s: AsyncSession
+) -> None:
+    """Stamp a document's stat alone, for content its chunks were already made from."""
+    await s.execute(
+        update(Document)
+        .where(Document.id == document_id)
+        .values(**_stat_columns(stat), updated_at=func.now())
+    )
+
+
+def _within_entries(
+    store: Workspace, stems: Iterable[str], below: Iterable[str]
+) -> sa.ColumnElement[bool]:
+    """The documents of *store* at *stems* or strictly below a prefix of *below*."""
+    return sa.and_(
+        _writable_filter(store),
+        sa.or_(
+            Document.stem_path.in_(list(stems)),
+            *(stem_subtree_filter(prefix) for prefix in below),
+        ),
+    )
+
+
+def _pending_within(
+    store: Workspace, stems: Iterable[str], below: Iterable[str]
+) -> sa.ColumnElement[bool]:
+    """The pending documents of *store* at *stems* or strictly below a prefix of *below*."""
+    return sa.and_(_within_entries(store, stems, below), _pending())
+
+
+async def unindex(
+    store: Workspace, stems: Collection[str], below: Collection[str], *, s: AsyncSession
+) -> None:
+    """Mark the documents of *store* at *stems* or below *below* pending and delete their chunks.
+
+    So no text of a projection a conversion failed to replace stays searchable,
+    while a sync takes them for unindexed and lands them again.
+    """
+    await s.execute(
+        update(Document)
+        .where(_within_entries(store, stems, below))
+        .values(content_digest=None)
+    )
+    await drop_pending_chunks(store, stems, below, s=s)
+
+
+async def drop_pending_chunks(
+    store: Workspace, stems: Iterable[str], below: Iterable[str], *, s: AsyncSession
+) -> None:
+    """Delete the chunks of the pending documents of *store* at *stems* or below *below*.
+
+    They hold text the files no longer do, which a move to another workspace
+    must not show its readers before the new chunks land (:func:`pending_stems`).
+    """
+    await s.execute(
+        delete(Chunk).where(
+            Chunk.document_id.in_(
+                select(Document.id).where(_pending_within(store, stems, below))
+            )
+        )
+    )
+
+
+async def pending_stems(
+    store: Workspace, stems: Iterable[str], below: Iterable[str]
+) -> list[str]:
+    """The stems of the pending documents of *store* at *stems* or below *below*."""
     async with session() as s:
-        await s.execute(
-            update(Document)
-            .where(Document.id == document_id)
-            .values(
-                content_digest=content_digest,
-                chunker=chunker,
-                **_stat_columns(stat),
-                updated_at=func.now(),
+        return list(
+            await s.scalars(
+                select(Document.stem_path).where(_pending_within(store, stems, below))
             )
         )
 
@@ -561,38 +671,15 @@ async def clear_content_states(workspace_key: str | None = None) -> int:
         return affected_rows(await s.execute(stmt))
 
 
-async def delete_document(
-    store: Workspace, reference: str, *, s: AsyncSession | None = None
-) -> bool:
+async def delete_document(store: Workspace, reference: str, *, s: AsyncSession) -> bool:
     """Delete a document and its chunks.  Returns ``True`` if one was removed."""
     stem_path = stem_path_from_reference(reference)
 
-    async with session(s) as tx:
-        result = await tx.execute(
-            delete(Document).where(
-                _writable_filter(store), Document.stem_path == stem_path
-            )
-        )
+    result = await s.execute(
+        delete(Document).where(_writable_filter(store), Document.stem_path == stem_path)
+    )
 
     return affected_rows(result) > 0
-
-
-async def delete_documents(store: Workspace, references: Sequence[str]) -> int:
-    """Delete every document in *references* in one statement.
-
-    Cascades to chunks.  Returns the number of rows removed; batching
-    avoids the N+1 of deleting one reference at a time.
-    """
-    stems = {stem_path_from_reference(ref) for ref in references}
-    if not stems:
-        return 0
-    async with session() as s:
-        result = await s.execute(
-            delete(Document).where(
-                _writable_filter(store), Document.stem_path.in_(stems)
-            )
-        )
-    return affected_rows(result)
 
 
 async def delete_subtree(
@@ -600,7 +687,7 @@ async def delete_subtree(
     prefix: str,
     *,
     keep: Sequence[str] = (),
-    s: AsyncSession | None = None,
+    s: AsyncSession,
 ) -> int:
     """Delete documents whose stems lie strictly below ``prefix/``, except *keep*.
 
@@ -615,8 +702,7 @@ async def delete_subtree(
     if keep:
         stmt = stmt.where(Document.stem_path.not_in(keep))
 
-    async with session(s) as tx:
-        result = await tx.execute(stmt)
+    result = await s.execute(stmt)
 
     return affected_rows(result)
 
@@ -627,7 +713,7 @@ async def move_document(
     dst_store: Workspace,
     dst_stem: str,
     *,
-    s: AsyncSession | None = None,
+    s: AsyncSession,
 ) -> bool:
     """Rename a document's ``stem_path``, re-owning it when the store changes.
 
@@ -645,15 +731,14 @@ async def move_document(
 
     workspace_key = _writable_key(dst_store)
 
-    async with session(s) as tx:
-        if cross_store:
-            await ensure_workspace(tx, dst_store.scope)
+    if cross_store:
+        await ensure_workspace(s, dst_store.scope)
 
-        result = await tx.execute(
-            update(Document)
-            .where(_writable_filter(src_store), Document.stem_path == src_stem)
-            .values(stem_path=dst_stem, workspace_key=workspace_key)
-        )
+    result = await s.execute(
+        update(Document)
+        .where(_writable_filter(src_store), Document.stem_path == src_stem)
+        .values(stem_path=dst_stem, workspace_key=workspace_key)
+    )
 
     return affected_rows(result) > 0
 
@@ -664,7 +749,7 @@ async def move_subtree(
     dst_store: Workspace,
     dst_prefix: str,
     *,
-    s: AsyncSession | None = None,
+    s: AsyncSession,
 ) -> None:
     """Move every document strictly below ``src_prefix/`` to ``dst_prefix/``.
 
@@ -681,17 +766,16 @@ async def move_subtree(
 
     workspace_key = _writable_key(dst_store)
 
-    async with session(s) as tx:
-        if cross_store:
-            await ensure_workspace(tx, dst_store.scope)
+    if cross_store:
+        await ensure_workspace(s, dst_store.scope)
 
-        await tx.execute(
-            update(Document)
-            .where(_writable_filter(src_store), stem_subtree_filter(src_prefix))
-            .values(
-                stem_path=func.concat(
-                    dst_prefix, func.substr(Document.stem_path, len(src_prefix) + 1)
-                ),
-                workspace_key=workspace_key,
-            )
+    await s.execute(
+        update(Document)
+        .where(_writable_filter(src_store), stem_subtree_filter(src_prefix))
+        .values(
+            stem_path=func.concat(
+                dst_prefix, func.substr(Document.stem_path, len(src_prefix) + 1)
+            ),
+            workspace_key=workspace_key,
         )
+    )

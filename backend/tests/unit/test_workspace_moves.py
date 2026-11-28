@@ -6,7 +6,10 @@ items of one changeset apply at once, and a failure anywhere restores every
 file and commits no row.  The SQL layer is the shared in-memory fake.
 """
 
+import asyncio
 import os
+import threading
+import time
 from collections.abc import Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -341,6 +344,76 @@ async def test_a_write_follows_the_move_that_carries_its_file(layout: Ws) -> Non
     ) == 1
     renamed = layout.index.rows[layout.store.store_key, "archive/renamed"]
     assert renamed.state.content_digest == digest("edited")
+
+
+async def test_pending_rows_landing_in_another_workspace_lose_their_chunks_and_index_there(
+    ws: Ws,
+) -> None:
+    """Their chunks hold text the files no longer do, which the destination's readers must never find."""
+    ws.put({"doc.md": "new", "shared/x.md": "x", "shared/done.md": "done"})
+    ws.index.add(ws.store, entry("shared/done"), digest=digest("done"))
+
+    await ws.apply(Move("~/doc.md", "@team/doc.md"), Move("~/shared", "@team/shared"))
+
+    assert sorted(ws.index.dropped) == ["doc", "shared/x"]
+    assert sorted(e.stem_path for e in ws.index.indexed) == ["doc", "shared/x"]
+
+
+async def test_a_wipe_whose_row_fails_to_delete_keeps_the_files(
+    ws: Ws, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hivegent.workspace import directories
+
+    ws.put({"doc.md": "body"})
+
+    async def refuse(store: Workspace, *, s: object) -> None:
+        _ = store, s
+        raise RuntimeError("row failed to delete")
+
+    monkeypatch.setattr(directories, "delete_workspace", refuse)
+
+    with pytest.raises(RuntimeError, match="row failed to delete"):
+        await directories.delete_all(ws.store)
+
+    assert ws.tree() == {"doc.md": "body"}
+
+
+async def test_a_cancelled_wipe_runs_to_completion(
+    ws: Ws, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel arriving while the folder is parked neither strands it nor orphans the row."""
+    from hivegent.workspace import directories, paths
+
+    ws.put({"doc.md": "body"})
+    parking, parked = threading.Event(), threading.Event()
+    deleted: list[Workspace] = []
+    remove = paths._Journal.remove
+
+    def slow_remove(self: paths._Journal, live: Path) -> None:
+        parking.set()
+        # Outlives the cancel, as a thread cannot be interrupted.
+        time.sleep(0.2)
+        remove(self, live)
+        parked.set()
+
+    async def delete(store: Workspace, *, s: object) -> None:
+        _ = s
+        deleted.append(store)
+
+    monkeypatch.setattr(paths._Journal, "remove", slow_remove)
+    monkeypatch.setattr(directories, "delete_workspace", delete)
+    task = asyncio.create_task(directories.delete_all(ws.store))
+    _ = await asyncio.to_thread(parking.wait)
+    _ = task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    _ = await asyncio.to_thread(parked.wait)
+
+    assert deleted == [ws.store]
+    assert ws.tree() == {}
+    assert not any(ws.root.parent.glob(".stage-*"))
 
 
 async def test_a_failed_row_change_restores_every_file(layout: Ws) -> None:

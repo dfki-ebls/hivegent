@@ -6,15 +6,15 @@ calls directly.
 
 import io
 import json
-from collections.abc import AsyncGenerator, Awaitable, Iterable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from cbrkit.indexable import Prepared
 from exar.agents import session
 from exar.ingest import Chunk
 from exar.tools import BatchData, ItemFailure
@@ -40,7 +40,7 @@ from hivegent.config.llm import LlmModelSettings, LlmProviderSettings, LlmSettin
 from hivegent.db.conversations import OwnedConversation
 from hivegent.db.conversations.models import _conversation
 from hivegent.db.documents import EntryState
-from hivegent.metadata import DocumentMetadata, EntryMetadata, EntryOrigin
+from hivegent.metadata import EntryMetadata, EntryOrigin
 from hivegent.security import OperatorUrl
 from hivegent.store import User, Workspace
 from hivegent.tools.entries import ContentStat, Part, stem_path_from_reference
@@ -214,7 +214,7 @@ class FakeIndex:
 
     It stands in for :mod:`hivegent.db.documents` and the writes of
     :func:`hivegent.retrieval.index_document`, so the indexing of
-    :func:`hivegent.chunks.chunk_and_index_document` runs for real and leaves
+    :func:`hivegent.workspace.indexing.chunk_and_index_document` runs for real and leaves
     its rows here, keyed by ``(store_key, stem_path)``.  Moves and deletes act on
     those rows, and a transaction records how it ended in :attr:`outcomes` and,
     by its id, in the status the journal asks for.
@@ -227,6 +227,7 @@ class FakeIndex:
         status: Whether each transaction committed, by its id.
         drops: Where a connection dies at the end of each transaction, after its
             commit or before it, with the caller left to wonder.
+        dropped: The stems of the pending rows whose chunks a move dropped.
     """
 
     status: dict[str, bool]
@@ -235,6 +236,7 @@ class FakeIndex:
     indexed: list[EntryMetadata] = field(default_factory=list)
     outcomes: list[str] = field(default_factory=list)
     drops: Literal["committed", "rolled back"] | None = None
+    dropped: list[str] = field(default_factory=list)
     _moves: list[tuple[str, str, str, str, str]] = field(
         init=False, default_factory=list
     )
@@ -282,11 +284,8 @@ class FakeIndex:
         return sorted((kind, src, dst) for kind, src, dst, *_stores in self.moves)
 
     @asynccontextmanager
-    async def session(
-        self, joined: object | None = None
-    ) -> AsyncGenerator[FakeSession]:
+    async def session(self) -> AsyncGenerator[FakeSession]:
         """A transaction, recording how it ended and failing as :attr:`drops` says."""
-        _ = joined
         transaction = FakeSession(str(next(self._xids)))
 
         try:
@@ -308,9 +307,10 @@ class FakeIndex:
         return s.xid
 
     async def get_entry_metadata(
-        self, store: Workspace, reference: str
+        self, store: Workspace, reference: str, *, s: FakeSession
     ) -> EntryMetadata | None:
         """The metadata of the row of *reference*, if it has one."""
+        _ = s
         row = self.rows.get((store.store_key, stem_path_from_reference(reference)))
 
         return row.state.metadata if row else None
@@ -330,9 +330,10 @@ class FakeIndex:
         return found
 
     async def get_entry_state(
-        self, store: Workspace, reference: str
+        self, store: Workspace, reference: str, *, s: FakeSession
     ) -> EntryState | None:
         """The state of the row of *reference*, if it has one."""
+        _ = s
         row = self.rows.get((store.store_key, stem_path_from_reference(reference)))
 
         return row.state if row else None
@@ -351,7 +352,7 @@ class FakeIndex:
         metadata: EntryMetadata,
         stat: ContentStat | None,
         *,
-        s: object | None = None,
+        s: FakeSession,
     ) -> bool:
         """Refresh the metadata and stat of a row, whether it exists."""
         _ = s
@@ -363,24 +364,53 @@ class FakeIndex:
         return row is not None
 
     async def upsert_document(
-        self, store: Workspace, metadata: EntryMetadata, pipeline: str, line_count: int
-    ) -> DocumentMetadata:
-        """Hold a row for *metadata* not yet indexed, keeping the id of one it replaces."""
-        _ = line_count
-        self.add(store, metadata)
-        row = self.rows[store.store_key, metadata.stem_path]
+        self,
+        store: Workspace,
+        metadata: EntryMetadata,
+        pipeline: str,
+        line_count: int,
+        content_digest: str,
+        *,
+        s: FakeSession,
+    ) -> tuple[UUID, EntryState]:
+        """Hold a row for *metadata*, keeping the id and stamp of one it updates, its digest only for the same content."""
+        _ = pipeline, line_count, s
+        key = store.store_key, metadata.stem_path
 
-        return DocumentMetadata(
-            **metadata.model_dump(),
-            id=row.id,
-            pipeline=pipeline,
-            created_at=datetime(2026, 1, 1, tzinfo=UTC),
-            chunks=[],
+        if (row := self.rows.get(key)) is None:
+            self.add(store, metadata)
+        else:
+            held = row.state.content_digest
+            row.state = replace(
+                row.state,
+                metadata=metadata,
+                content_digest=held if held == content_digest else None,
+            )
+
+        return self.rows[key].id, self.rows[key].state
+
+    async def get_document_location(
+        self, document_id: UUID, *, s: FakeSession
+    ) -> tuple[str, str] | None:
+        """The store key and stem of the row *document_id*, if it still exists."""
+        _ = s
+        return next(
+            (key for key, row in self.rows.items() if row.id == document_id), None
         )
 
-    async def index_document(self, document_id: UUID, chunks: Sequence[Chunk]) -> None:
+    async def prepare_chunks(
+        self, document_id: UUID, chunks: Sequence[Chunk]
+    ) -> Prepared:
+        """The chunks of a document, which need no embedding here."""
+        _ = document_id, chunks
+
+        return Prepared([])
+
+    async def index_document(
+        self, document_id: UUID, prepared: Prepared, *, s: FakeSession
+    ) -> None:
         """Write the chunks of a document, which fails for a stem of :attr:`failing`."""
-        _ = chunks
+        _ = prepared, s
         metadata = self._row(document_id).state.metadata
 
         if metadata.stem_path in self.failing:
@@ -394,8 +424,11 @@ class FakeIndex:
         content_digest: str,
         chunker: str,
         stat: ContentStat | None,
+        *,
+        s: FakeSession,
     ) -> None:
         """Stamp a document as indexed."""
+        _ = s
         row = self._row(document_id)
         row.state = replace(
             row.state,
@@ -404,8 +437,64 @@ class FakeIndex:
             content_stat=stat,
         )
 
+    async def set_content_stat(
+        self, document_id: UUID, stat: ContentStat | None, *, s: FakeSession
+    ) -> None:
+        """Stamp the stat of a document alone."""
+        _ = s
+        row = self._row(document_id)
+        row.state = replace(row.state, content_stat=stat)
+
+    def _pending_within(
+        self, store: Workspace, stems: Iterable[str], below: Iterable[str]
+    ) -> list[str]:
+        stems, below = set(stems), tuple(f"{prefix}/" for prefix in below)
+
+        return sorted(
+            stem
+            for (key, stem), row in self.rows.items()
+            if key == store.store_key
+            and row.state.content_digest is None
+            and (stem in stems or stem.startswith(below))
+        )
+
+    async def drop_pending_chunks(
+        self,
+        store: Workspace,
+        stems: Iterable[str],
+        below: Iterable[str],
+        *,
+        s: FakeSession,
+    ) -> None:
+        """Record the pending rows whose chunks a move dropped in :attr:`dropped`."""
+        _ = s
+        self.dropped.extend(self._pending_within(store, stems, below))
+
+    async def unindex(
+        self,
+        store: Workspace,
+        stems: Collection[str],
+        below: Collection[str],
+        *,
+        s: FakeSession,
+    ) -> None:
+        """Mark the rows at *stems* or below *below* pending, dropping their chunks."""
+        prefixes = tuple(f"{prefix}/" for prefix in below)
+
+        for (key, stem), row in self.rows.items():
+            if key == store.store_key and (stem in stems or stem.startswith(prefixes)):
+                row.state = replace(row.state, content_digest=None)
+
+        await self.drop_pending_chunks(store, stems, below, s=s)
+
+    async def pending_stems(
+        self, store: Workspace, stems: Iterable[str], below: Iterable[str]
+    ) -> list[str]:
+        """The stems of the pending rows of *store* at *stems* or below *below*."""
+        return self._pending_within(store, stems, below)
+
     async def delete_document(
-        self, store: Workspace, reference: str, *, s: object | None = None
+        self, store: Workspace, reference: str, *, s: FakeSession
     ) -> bool:
         """Drop the row of *reference*, whether it had one."""
         _ = s
@@ -421,7 +510,7 @@ class FakeIndex:
         prefix: str,
         *,
         keep: Sequence[str] = (),
-        s: object | None = None,
+        s: FakeSession,
     ) -> int:
         """Drop rows strictly below *prefix* except *keep*, and count them."""
         _ = s
@@ -446,7 +535,7 @@ class FakeIndex:
         dst_store: Workspace,
         dst: str,
         *,
-        s: object | None = None,
+        s: FakeSession,
     ) -> bool:
         """Re-key the row of *src*, which fails for a stem of :attr:`failing`."""
         _ = s
@@ -473,7 +562,7 @@ class FakeIndex:
         dst_store: Workspace,
         dst: str,
         *,
-        s: object | None = None,
+        s: FakeSession,
     ) -> None:
         """Re-key every row strictly below *src*."""
         _ = s

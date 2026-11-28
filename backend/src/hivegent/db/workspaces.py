@@ -53,13 +53,11 @@ async def delete_all_workspaces() -> None:
         await s.execute(delete(Workspace))
 
 
-async def delete_workspace(store: Store) -> None:
+async def delete_workspace(store: Store, *, s: AsyncSession) -> None:
     """Delete the row of *store*, which takes its documents and chunks along.
 
     Raises:
         AccessDenied: When *store* is not granted :attr:`~hivegent.store.Grant.WRITE`.
     """
     store.require_writable()
-
-    async with session() as s:
-        await s.execute(delete(Workspace).where(Workspace.key == store.store_key))
+    await s.execute(delete(Workspace).where(Workspace.key == store.store_key))

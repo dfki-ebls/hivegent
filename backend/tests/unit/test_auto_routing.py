@@ -1,6 +1,5 @@
 """Tests for AUTO conversion routing and the plain-text projection."""
 
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -14,8 +13,8 @@ from exar.ingest import (
     Parsed,
     Pdftotext,
     PlainText,
+    RemoteOcr,
     WorkerCrashed,
-    garbled,
 )
 
 from hivegent import pipelines
@@ -28,6 +27,7 @@ from hivegent.pipelines import (
     resolve_auto_pipeline,
 )
 from hivegent.shared import pipeline_registry
+from hivegent.store import Workspace
 from hivegent.workspace import prepare
 
 
@@ -120,31 +120,75 @@ class _Outcome:
         """Loads nothing."""
 
 
-@pytest.mark.parametrize("degraded", [None, garbled])
-async def test_auto_falls_back_when_the_worker_crashes(
-    tmp_path: Path, degraded: Callable[[Parsed], bool] | None
+_CRASH = WorkerCrashed("The worker exited with code -9")
+
+
+@pytest.mark.parametrize(
+    ("suffix", "error", "recovered"),
+    [
+        # anydoc reads an Office file in whole.
+        (".docx", _CRASH, True),
+        (".pdf", ValueError("not a PDF"), True),
+        # pdftotext reads only native text, so it never stands in for pages left unread.
+        (".pdf", _CRASH, False),
+        (".pdf", IncompleteConversion("page 2 timed out"), False),
+    ],
+    ids=["office crash", "malformed pdf", "pdf crash", "pdf pages unread"],
+)
+async def test_auto_falls_back_only_where_no_content_is_dropped(
+    tmp_path: Path, suffix: str, error: Exception, recovered: bool
 ) -> None:
+    _, triggers = pipelines._RECOVERY[suffix][-1]
     converter = _Recovering(
-        _Outcome(WorkerCrashed("The worker exited with code -9")),
-        _Outcome(Parsed(markdown="recovered")),
-        degraded,
+        _Outcome(error), _Outcome(Parsed(markdown="recovered")), triggers
     )
 
-    assert (await converter(tmp_path / "a.pdf")).markdown == "recovered"
+    if recovered:
+        assert (await converter(tmp_path / f"a{suffix}")).markdown == "recovered"
+    else:
+        with pytest.raises(type(error)):
+            _ = await converter(tmp_path / f"a{suffix}")
 
 
-async def test_auto_keeps_pages_remote_ocr_left_unread_a_failure(
-    tmp_path: Path,
+@pytest.mark.parametrize("ocr", [True, False], ids=["local ocr", "no local ocr"])
+async def test_a_pdf_the_remote_ocr_cut_short_falls_back_to_the_local_ocr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ocr: bool
 ) -> None:
-    """The fallback would only read less of them, so the conversion fails for a retry."""
-    converter = _Recovering(
-        _Outcome(IncompleteConversion("page 2 timed out")),
-        _Outcome(Parsed(markdown="native text only")),
-        garbled,
+    def parse(self: Docling, source: Path, /) -> Parsed:
+        _ = source
+
+        if self.remote_ocr is not None:
+            raise IncompleteConversion("page 2 timed out")
+
+        return Parsed(markdown="local")
+
+    monkeypatch.setattr(Docling, "__call__", parse)
+    remote = RemoteOcr(preset="lightonocr", base_url="http://ocr")
+    converter = pipelines._recovering(
+        Offloaded(Docling(ocr=ocr, remote_ocr=remote)), "scan.pdf"
     )
 
-    with pytest.raises(IncompleteConversion):
-        _ = await converter(tmp_path / "a.pdf")
+    if ocr:
+        assert (await converter(tmp_path / "scan.pdf")).markdown == "local"
+    else:
+        with pytest.raises(IncompleteConversion):
+            _ = await converter(tmp_path / "scan.pdf")
+
+
+async def test_a_conversion_cut_short_fails_rather_than_becoming_a_stub(
+    monkeypatch: pytest.MonkeyPatch, user_store: Workspace
+) -> None:
+    _installed(monkeypatch, "docling", True)
+    monkeypatch.setattr(
+        prepare, "_build_converter", lambda *_args, **_kwargs: _Outcome(_CRASH)
+    )
+
+    with pytest.raises(prepare.ConversionCutShort) as exc:
+        _ = await prepare._prepare_convertible(
+            user_store, "scan.pdf", b"%PDF", origin="upload", ctx=None
+        )
+
+    assert exc.value.status_code == 500
 
 
 def test_auto_accepts_undeclared_extension() -> None:
@@ -157,7 +201,7 @@ def test_auto_accepts_undeclared_extension() -> None:
 
 
 async def test_auto_plain_text_uses_plain_text_pipeline(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, user_store: Workspace
 ) -> None:
     monkeypatch.setattr(
         prepare,
@@ -166,9 +210,9 @@ async def test_auto_plain_text_uses_plain_text_pipeline(
     )
 
     prepared = await prepare._prepare_convertible(
+        user_store,
         "notes.txt",
         b"plain text",
-        AUTO,
         origin="upload",
         ctx=None,
     )

@@ -2,8 +2,8 @@
 
 Creating, moving, and deleting a directory are changeset items
 (:mod:`~hivegent.workspace.changeset`), so they commit atomically with whatever
-else a change does.  The store-wide wipe takes the lock with ``whole_store`` so
-it cannot race an entry still indexing or a bulk import.
+else a change does.  The store-wide wipe takes the lock so it cannot race a
+commit, while an entry still indexing finds its row gone and lands nothing.
 """
 
 import asyncio
@@ -12,9 +12,10 @@ from ..config import settings
 from ..db.workspaces import delete_workspace
 from ..files import remove_path
 from ..store import Workspace
-from ..workspace_events import announce_workspace_changed
-from .locks import root_lock
+from ..tools.changes import WorkspaceChanged
+from .changeset.apply import RowChange, commit_change
 from .operations import Root
+from .paths import _Journal
 
 __all__ = [
     "delete_all",
@@ -26,13 +27,20 @@ async def delete_all(store: Workspace) -> None:
     """Wipe every trace of a workspace: its files and its row.
 
     Its documents and their chunks cascade-delete with the row, which the next
-    document to land materialises again, so no reconcile finds a row without its folder.
+    document to land materialises again, so no reconcile finds a row without
+    its folder.  The folder is parked in the journal of the change, so it
+    returns when the row is not deleted, and goes with the staging area otherwise.
     """
-    async with root_lock(Root.of(store)):
-        await delete_workspace(store)
-        await asyncio.to_thread(remove_path, store.path)
 
-    announce_workspace_changed((store,))
+    async def wipe(
+        journal: _Journal, _: None
+    ) -> tuple[tuple[None, WorkspaceChanged], list[RowChange]]:
+        await asyncio.to_thread(journal.remove, store.path)
+        changed = WorkspaceChanged((store.scope.prefix,))
+
+        return (None, changed), [lambda s: delete_workspace(store, s=s)]
+
+    await commit_change([Root.of(store)], lambda _: None, wipe)
 
 
 async def delete_workspace_root() -> None:

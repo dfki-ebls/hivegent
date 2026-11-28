@@ -101,7 +101,12 @@ def index(
         "get_entry_states",
         "update_entry",
         "upsert_document",
+        "get_document_location",
         "set_content_state",
+        "set_content_stat",
+        "drop_pending_chunks",
+        "unindex",
+        "pending_stems",
         "delete_document",
         "delete_subtree",
         "move_document",
@@ -109,6 +114,7 @@ def index(
     ):
         monkeypatch.setattr(db_documents, name, getattr(fake, name))
 
+    monkeypatch.setattr(retrieval, "prepare_chunks", fake.prepare_chunks)
     monkeypatch.setattr(retrieval, "index_document", fake.index_document)
     monkeypatch.setattr(engine, "session", fake.session)
     monkeypatch.setattr(changes, "transaction_id", fake.transaction_id)

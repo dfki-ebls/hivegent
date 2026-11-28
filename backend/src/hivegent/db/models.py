@@ -452,9 +452,9 @@ class Document(Timestamped, Base):
 
     pipeline: Mapped[str]
     # The digest of the indexed text and the fingerprint of the chunker that
-    # made its chunks (`exar.ingest.fingerprint`), stamped together after the
-    # chunks are durable, so either differing from the current one marks the
-    # row for re-indexing.
+    # made its chunks (`exar.ingest.fingerprint`), stamped in the transaction
+    # of the chunks, so either differing from the current one marks the row for
+    # re-indexing.
     content_digest: Mapped[str | None]
     chunker: Mapped[str | None]
     # The fingerprint of the converter the original was routed to for the

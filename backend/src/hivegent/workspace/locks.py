@@ -1,7 +1,10 @@
-"""Serialisation of workspace mutations.
+"""Serialisation of workspace changes.
 
-Every mutation holds the lock of each root it changes for its whole commit,
-its indexing included, so no other mutation sees an entry without its chunks.
+Every change holds the lock of each root it changes, with one transaction
+inside them, and does its slow work before.  The locks live in memory, since
+one server writes a data directory (:func:`hivegent.db.engine.serving`), and
+are held while the file journal settles a commit, which a transaction-scoped
+database lock would already release.
 """
 
 import asyncio
@@ -9,9 +12,12 @@ from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from weakref import WeakValueDictionary
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..db import engine as db_engine
 from .operations import Root
 
-__all__ = ["root_lock"]
+__all__ = ["locked", "locked_transaction"]
 
 
 # Every root's lock, by its `store_key`, held only while a change holds or
@@ -20,10 +26,10 @@ __all__ = ["root_lock"]
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
-def root_lock(root: Root) -> asyncio.Lock:
+def _root_lock(root: Root) -> asyncio.Lock:
     """The lock guarding changes to *root*, whichever kind it is.
 
-    Every mutation takes it, so this is where a workspace granted short of
+    Every change takes it, so this is where a workspace granted short of
     writing is refused, whichever surface the change came from, a source's
     mirror always among them for a principal.
 
@@ -42,17 +48,27 @@ def root_lock(root: Root) -> asyncio.Lock:
 
 
 @asynccontextmanager
-async def _locked(*roots: Root) -> AsyncGenerator[None]:
+async def locked(*roots: Root) -> AsyncGenerator[None]:
     """Hold the locks of every root in *roots* for the block.
 
     Taken in a stable ``store_key`` order, so two changes spanning the same
     roots in opposite directions (a move from the personal workspace into
     a group and one back) can never deadlock.
+
+    Raises:
+        AccessDenied: When a root is a workspace not granted for writing.
     """
     unique = {root.store_key: root for root in roots}
 
     async with AsyncExitStack() as stack:
         for key in sorted(unique):
-            await stack.enter_async_context(root_lock(unique[key]))
+            await stack.enter_async_context(_root_lock(unique[key]))
 
         yield
+
+
+@asynccontextmanager
+async def locked_transaction(*roots: Root) -> AsyncGenerator[AsyncSession]:
+    """Hold the locks of *roots* with one transaction inside them, see :func:`locked`."""
+    async with locked(*roots), db_engine.session() as s:
+        yield s

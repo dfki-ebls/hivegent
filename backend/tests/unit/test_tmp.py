@@ -138,7 +138,7 @@ async def test_concurrent_spills_check_and_write_under_one_lock(
     monkeypatch.setattr(settings.tmp, "max_bytes", 6_000)
     folder = tmp_dir(data_dir, owned("c1"))
     write = changeset_apply._write_workspace_file
-    locked = changeset_apply._locked
+    locked = changeset_apply.locked
     arrived: list[Root] = []
     both = asyncio.Event()
     released = threading.Event()
@@ -160,7 +160,7 @@ async def test_concurrent_spills_check_and_write_under_one_lock(
 
         return write(staging, name, data, sync_folder=sync_folder)
 
-    monkeypatch.setattr(changeset_apply, "_locked", watched)
+    monkeypatch.setattr(changeset_apply, "locked", watched)
     monkeypatch.setattr(changeset_apply, "_write_workspace_file", held_write)
     spills = asyncio.gather(
         *(save_result(folder, f"result-{index}.txt", "x" * 4_000) for index in range(2))
@@ -401,7 +401,7 @@ async def test_the_sweep_keeps_a_folder_written_while_it_waits_on_the_lock(
             await super().__aenter__()
 
     monkeypatch.setattr(
-        "hivegent.conversation_files.root_lock", lambda _root: WriteFirst()
+        "hivegent.conversation_files.locked", lambda _root: WriteFirst()
     )
 
     assert await sweep_conversations(NOW) == 0
