@@ -136,6 +136,7 @@ def _reranker(
             client=client(provider.base_url),
             api_key=reveal(provider.api_key),
             instruction=cfg.instruction,
+            extra_body=cfg.request,
         )
 
     return Rerank(model=model, limit=cfg.top_n)

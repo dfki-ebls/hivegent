@@ -90,6 +90,7 @@ mkShell {
       endpoint = "vllm";
       model = "qwen3-reranker-4b";
       instruction = retrievalTask;
+      request.truncate_prompt_tokens = -1;
     };
     conversion.ocr.model = {
       endpoint = "vllm";

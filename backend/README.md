@@ -955,7 +955,7 @@ Nothing is probed from the provider.
 Queries and chunks are embedded behind `embedding.query_prefix` and `embedding.document_prefix` for either provider, as the `query` and `document` input types, so a local sentence-transformers model applies the prompts it ships with where a prefix is empty, while cbrkit's `PydanticAI` prepends the prefixes for an OpenAI-compatible server, which applies none.
 A `search` call records a `vector.search` span with its search type, limit, query count, and result count.
 The statement thus binds a parameter per store and filter entry, never one per document, and the scan never ranks a chunk the caller cannot see.
-Every connection sets `hnsw.iterative_scan=strict_order` (`db.engine`), since an HNSW scan otherwise filters only its `ef_search` nearest chunks and returns fewer than asked once the caller sees a small share of them.
+cbrkit's `PgvectorRetriever` scans HNSW iteratively in `relaxed_order` for every search, since a scan otherwise filters only its `ef_search` nearest chunks and returns fewer than asked once the caller sees a small share of them.
 
 A filter argument naming a directory no accessible root holds is refused (exar's `Ls` and `Grep` raise a `Retry` once `exar.memory.mounts.narrow` and `Mount.canonical` find no mount holding it) rather than answered empty, which would read as an empty workspace.
 The refusal names the caller's own spelling and the roots, without demanding a prefix.

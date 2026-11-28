@@ -135,6 +135,7 @@ def test_the_http_reranker_borrows_its_provider() -> None:
             model="rerank-x",
             top_n=3,
             instruction="Find answers",
+            request={"truncate_prompt_tokens": -1},
         ),
         {
             "local": LlmProviderSettings(
@@ -152,6 +153,7 @@ def test_the_http_reranker_borrows_its_provider() -> None:
             client=client,
             api_key="secret",
             instruction="Find answers",
+            extra_body={"truncate_prompt_tokens": -1},
         ),
         limit=3,
     )

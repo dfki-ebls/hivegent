@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import Annotated, Literal
 
-from pydantic import Discriminator, Field, PositiveInt, Tag
+from pydantic import Discriminator, Field, JsonValue, PositiveInt, Tag
 from pydantic_ai.embeddings import EmbeddingSettings as EmbeddingRequestSettings
 
 from .common import ProviderEndpoint, Section
@@ -24,7 +24,8 @@ class _EmbeddingSettings(Section):
     model: str
     dimension: PositiveInt
     """The vector size the ``chunks.embedding`` column and every Alembic
-    migration are built against, which must match ``model``.  A plain
+    migration are built against, which must match ``model``.  The column
+    stores half precision, whose HNSW index takes up to 4000.  A plain
     configured value, so importing the ORM never loads embedding weights.
     On a change, the boot resizes the live column and re-embeds every chunk."""
     query_prefix: str = ""
@@ -123,6 +124,10 @@ class RemoteRerankSettings(_RerankSettings, ProviderEndpoint):
     """The ``rerank`` route of a provider, e.g. vLLM's."""
 
     provider: Literal["http"]
+    request: dict[str, JsonValue] = {}
+    """Merged into every request body, such as ``{"truncate_prompt_tokens": -1}``
+    for vLLM, which truncates a chunk over the model's length rather than
+    refusing the whole search."""
 
 
 RerankSettings = Annotated[

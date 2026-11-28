@@ -23,7 +23,7 @@ from typing import Any, ClassVar, override
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
-from cbrkit.indexable import PGVECTOR, TSVECTOR, tsvector_computed
+from cbrkit.indexable import HALFVEC, TSVECTOR, tsvector_computed
 from pydantic import TypeAdapter
 from pydantic_ai.tools import DeferredToolRequests
 from pydantic_ai.usage import RunUsage
@@ -492,7 +492,7 @@ class Chunk(MappedAsDataclass, Base, kw_only=True):  # pyright: ignore[reportUns
     """Per-row chunk content + embedding + host metadata, one row each.
 
     The ``id`` PK and ``text`` column are the cbrkit query surface
-    (``value_column="text"``); ``embedding`` (:class:`PGVECTOR`) and
+    (``value_column="text"``); ``embedding`` (:class:`HALFVEC`) and
     ``tsv`` (:class:`TSVECTOR`, Postgres-generated from ``text``) are
     the dense/sparse index targets cbrkit populates on write, so they
     are ``init=False`` and excluded from the row dump.  All columns are
@@ -512,7 +512,7 @@ class Chunk(MappedAsDataclass, Base, kw_only=True):  # pyright: ignore[reportUns
             "ix_chunks_embedding",
             "embedding",
             postgresql_using="hnsw",
-            postgresql_ops={"embedding": "vector_cosine_ops"},
+            postgresql_ops={"embedding": "halfvec_cosine_ops"},
         ),
         Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
     )
@@ -531,7 +531,7 @@ class Chunk(MappedAsDataclass, Base, kw_only=True):  # pyright: ignore[reportUns
     start_line: Mapped[int]
     end_line: Mapped[int]
     embedding: Mapped[Any] = mapped_column(
-        PGVECTOR(_VECTOR_DIM), nullable=False, init=False, default=None
+        HALFVEC(_VECTOR_DIM), nullable=False, init=False, default=None
     )
     tsv: Mapped[Any] = mapped_column(
         TSVECTOR(),
