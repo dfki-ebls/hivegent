@@ -12,9 +12,9 @@ from hivegent.config import (
     sanitize_user_id,
 )
 from hivegent.config.llm import LlmSettings
+from hivegent.config.models import CONFIG_FILE_ENV_VAR
 from hivegent.config.observability import TransparencySettings
 from hivegent.config.retrieval import LocalEmbeddingSettings, RemoteEmbeddingSettings
-from hivegent.config.root import CONFIG_FILE_ENV_VAR
 from hivegent.config.security import AuthSettings
 
 LOCAL = "http://127.0.0.1:8000/v1"

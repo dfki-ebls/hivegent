@@ -1,49 +1,27 @@
-"""The root settings, layering init kwargs, env, credentials, TOML, and defaults."""
+"""The root settings, the model settings with every other section."""
 
 import os
 from pathlib import Path
 from typing import Self
 
 from pydantic import model_validator
-from pydantic_settings import (
-    BaseSettings,
-    NestedSecretsSettingsSource,
-    PydanticBaseSettingsSource,
-    SettingsConfigDict,
-    TomlConfigSettingsSource,
-)
+from pydantic_settings import SettingsConfigDict
 
-from .common import CatalogId, ProviderEndpoint, unknown_reference
-from .compute import (
-    ChunkingSettings,
-    ComputeSettings,
-    ConversionSettings,
-    IsolationSettings,
-    JobSettings,
-)
+from .common import CatalogId
+from .compute import IsolationSettings, JobSettings
 from .infra import DatabaseSettings, NetworkSettings
 from .integrations import (
     ApiSettings,
     McpServer,
     McpSettings,
-    PluginSettings,
     RagoldSettings,
     SourceSettings,
     SqlDatabaseSettings,
 )
-from .limits import LimitsSettings, RateLimitSettings
-from .llm import LlmSettings, MultimodalSettings, SubagentSettings
-from .observability import (
-    DebugSettings,
-    LogfireSettings,
-    LoggingSettings,
-    TransparencySettings,
-)
-from .retrieval import (
-    EmbeddingSettings,
-    LocalEmbeddingSettings,
-    RerankSettings,
-)
+from .limits import RateLimitSettings
+from .llm import SubagentSettings
+from .models import CONFIG_FILE_ENV_VAR, ENV_PREFIX, ModelSettings
+from .observability import DebugSettings, LogfireSettings, TransparencySettings
 from .security import AuthSettings, ClaimSettings, SecuritySettings
 from .tools import (
     ConversationSettings,
@@ -53,81 +31,21 @@ from .tools import (
     ToolsSettings,
 )
 
-__all__ = [
-    "CONFIG_FILE_ENV_VAR",
-    "DEFAULT_CONFIG_FILE",
-    "Settings",
-    "settings",
-]
-
-CONFIG_FILE_ENV_VAR = "HIVEGENT_CONFIG_FILE"
-
-DEFAULT_CONFIG_FILE = Path("config.toml")
-
-_ENV_PREFIX = "HIVEGENT_"
+__all__ = ["Settings"]
 
 
-class Settings(BaseSettings):
-    """Application settings resolved from init kwargs, env, credentials, TOML, defaults.
+class Settings(ModelSettings):
+    """Application settings, the model settings with every other section, from the same layered sources.
 
-    See :meth:`settings_customise_sources` for the layered source order.
+    Unlike the model settings, an unknown section is refused, in the TOML
+    file as in the environment.
     """
 
-    model_config = SettingsConfigDict(
-        env_prefix=_ENV_PREFIX,
-        env_nested_delimiter="__",
-    )
+    model_config = SettingsConfigDict(extra="forbid")
 
-    @classmethod
-    def settings_customise_sources(
-        cls,
-        settings_cls: type[BaseSettings],
-        init_settings: PydanticBaseSettingsSource,
-        env_settings: PydanticBaseSettingsSource,
-        dotenv_settings: PydanticBaseSettingsSource,
-        file_secret_settings: PydanticBaseSettingsSource,
-    ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """Layer credential files and a TOML config file underneath env vars.
-
-        No ``.env`` file is read, since the working directory is the writable
-        data directory in production, where a planted file would outrank the
-        operator's configuration.  The TOML path is read from ``HIVEGENT_CONFIG_FILE`` so deployments can
-        relocate it without code changes, and it must then exist, while a
-        missing ``config.toml`` in the working directory is empty.
-        Credential files come from ``$CREDENTIALS_DIRECTORY``, see the
-        backend README's "Secrets are credential files".
-
-        Raises:
-            FileNotFoundError: When ``HIVEGENT_CONFIG_FILE`` names no file.
-        """
-        if (configured := os.environ.get(CONFIG_FILE_ENV_VAR)) is None:
-            toml_path = DEFAULT_CONFIG_FILE
-        elif not (toml_path := Path(configured)).is_file():
-            raise FileNotFoundError(f"{CONFIG_FILE_ENV_VAR} names no file: {toml_path}")
-
-        credentials = NestedSecretsSettingsSource(
-            file_secret_settings,
-            secrets_dir=os.environ.get("CREDENTIALS_DIRECTORY"),
-            secrets_dir_missing="ok",
-            secrets_prefix="hivegent.",
-        )
-
-        return (
-            init_settings,
-            env_settings,
-            credentials,
-            TomlConfigSettingsSource(settings_cls, toml_file=toml_path),
-        )
-
-    llm: LlmSettings = LlmSettings()
     subagents: SubagentSettings = SubagentSettings()
-    multimodal: MultimodalSettings = MultimodalSettings()
-    embedding: EmbeddingSettings = LocalEmbeddingSettings()
-    rerank: RerankSettings | None = None
-    logging: LoggingSettings = LoggingSettings()
     logfire: LogfireSettings = LogfireSettings()
     debug: DebugSettings = DebugSettings()
-    plugins: PluginSettings = PluginSettings()
     transparency: TransparencySettings | None = None
     ragold: RagoldSettings = RagoldSettings()
     mcp: McpSettings = McpSettings()
@@ -146,10 +64,6 @@ class Settings(BaseSettings):
     conversations: ConversationSettings = ConversationSettings()
     tmp: TmpSettings = TmpSettings()
     skills: SkillSettings = SkillSettings()
-    compute: ComputeSettings = ComputeSettings()
-    conversion: ConversionSettings = ConversionSettings()
-    chunking: ChunkingSettings = ChunkingSettings()
-    limits: LimitsSettings = LimitsSettings()
     rate_limits: RateLimitSettings = RateLimitSettings()
     network: NetworkSettings = NetworkSettings()
     jobs: JobSettings = JobSettings()
@@ -170,9 +84,9 @@ class Settings(BaseSettings):
         unknown = sorted(
             name
             for name in os.environ
-            if name.startswith(_ENV_PREFIX)
+            if name.startswith(ENV_PREFIX)
             and name != CONFIG_FILE_ENV_VAR
-            and name.removeprefix(_ENV_PREFIX).split("__")[0].lower() not in fields
+            and name.removeprefix(ENV_PREFIX).split("__")[0].lower() not in fields
         )
 
         if unknown:
@@ -191,25 +105,3 @@ class Settings(BaseSettings):
             raise ValueError(f"Tool prefixes are used twice: {', '.join(taken)}")
 
         return self
-
-    @model_validator(mode="after")
-    def _check_endpoints(self) -> Self:
-        """Refuse a section naming an unknown catalog endpoint."""
-        for section in type(self).model_fields:
-            config = getattr(self, section)
-
-            if not isinstance(config, ProviderEndpoint):
-                continue
-
-            if config.endpoint not in self.llm.providers:
-                raise unknown_reference("Section", section, "provider")
-
-            if not self.llm.providers[config.endpoint].inference_provider.writes_text:
-                raise ValueError(
-                    f"Section {section!r} names a decision model provider, which serves no OpenAI API"
-                )
-
-        return self
-
-
-settings = Settings()

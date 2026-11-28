@@ -49,7 +49,7 @@ from sqlalchemy.orm import (
 )
 from sqlalchemy.types import DateTime, TypeDecorator, TypeEngine, Uuid
 
-from ..config import settings
+from ..config import model_settings
 
 __all__ = [
     "ApplicationSettings",
@@ -478,7 +478,7 @@ class Document(Timestamped, Base):
 # (never a model probe), so importing this module for Alembic
 # autogenerate, the server, or unit tests stays offline.
 # ``reconcile_index_state`` fits the live column to it at boot.
-_VECTOR_DIM = settings.embedding.dimension
+_VECTOR_DIM = model_settings.embedding.dimension
 
 
 # ``MappedAsDataclass`` makes ``Chunk`` its own row contract: it is the
@@ -535,7 +535,7 @@ class Chunk(MappedAsDataclass, Base, kw_only=True):  # pyright: ignore[reportUns
     )
     tsv: Mapped[Any] = mapped_column(
         TSVECTOR(),
-        tsvector_computed("text", settings.embedding.text_search_config),
+        tsvector_computed("text", model_settings.embedding.text_search_config),
         nullable=False,
         init=False,
         default=None,

@@ -69,7 +69,7 @@ from hivegent.agents.approval import (
     changes_digest,
 )
 from hivegent.agents.tools.ask import DISMISSED_QUESTIONS, ask_user
-from hivegent.config import settings
+from hivegent.config import model_settings
 from hivegent.db.conversations import (
     CHAT_ERROR_KEY,
     import_conversation,
@@ -948,7 +948,7 @@ async def test_an_import_is_held_to_the_caps_of_a_run(
 ) -> None:
     """A tool result is cut as a run cuts one, and no message carries more images than the gateway takes."""
     configure(multimodal={"max_images": 1})
-    cap = settings.llm.tool_output_max_chars
+    cap = model_settings.llm.tool_output_max_chars
     returned = ToolReturnPart("grep", "x" * (cap + 400), "c1")
     image = BinaryContent(b"png", media_type="image/png")
 

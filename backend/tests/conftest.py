@@ -215,16 +215,18 @@ def configure(monkeypatch: pytest.MonkeyPatch) -> Configure:
     """
     from pydantic import BaseModel
 
-    from hivegent.config import settings
+    from hivegent.config import ModelSettings, model_settings, settings
 
     def apply(**changes: object) -> None:
         for name, change in changes.items():
-            current = getattr(settings, name)
+            # The model sections are read from `model_settings` alone.
+            target = model_settings if name in ModelSettings.model_fields else settings
+            current = getattr(target, name)
 
             if isinstance(current, BaseModel) and isinstance(change, dict):
                 change = current.model_copy(update=change)
 
-            monkeypatch.setattr(settings, name, change)
+            monkeypatch.setattr(target, name, change)
 
     return apply
 

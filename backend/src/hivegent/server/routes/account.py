@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from starlette.responses import StreamingResponse
 
 from ...auth import CurrentUser
-from ...config import settings
+from ...config import model_settings
 from ...db.conversations import owned_conversations
 from ...db.memory import clear_memory, load_memory, memory_fits, save_memory
 from ...db.users import update_preferences
@@ -64,7 +64,7 @@ async def put_memory(page: MemoryPage, user: CurrentUser) -> MemoryPage:
 
     An oversized page may only shrink, so a lowered limit never locks it.
     """
-    limit = settings.limits.max_memory_chars
+    limit = model_settings.limits.max_memory_chars
 
     if not memory_fits(page.content, await load_memory(user) or "", limit):
         detail = Localized(

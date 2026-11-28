@@ -11,7 +11,7 @@ from pathlib import Path
 from exar.ingest import Media, Parsed, sanitize_image
 from pydantic_ai import BinaryContent
 
-from ..config import settings
+from ..config import model_settings
 from ..llm import complete
 from ..llm_config import LlmConfig, aux_llm
 from ..shared.formats import LLM_MEDIA_TYPES
@@ -83,7 +83,7 @@ class VisionParser:
             raise ValueError(f"Unsupported extension: {suffix!r}")
 
         # A whole document may take as long as one model request is allowed.
-        vision = Vision(config=aux, timeout=settings.llm.request_timeout_seconds)
+        vision = Vision(config=aux, timeout=model_settings.llm.request_timeout_seconds)
         data = sanitize_image(source.read_bytes(), media_type)
         markdown = await vision([self.prompt, Media(data=data, media_type=media_type)])
 

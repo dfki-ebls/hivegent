@@ -29,7 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 
-from ...config import settings
+from ...config import model_settings
 from ...shared.l10n import Localized
 from ...store import User
 from .._common import affected_rows
@@ -244,7 +244,7 @@ def _fts[T](
     """
     return reduce(
         lambda acc, term: acc.op("||")(term),
-        (build(cfg, value) for cfg in settings.embedding.text_search_config),
+        (build(cfg, value) for cfg in model_settings.embedding.text_search_config),
     )
 
 

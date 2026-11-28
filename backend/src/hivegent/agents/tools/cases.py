@@ -11,7 +11,7 @@ from functools import partial
 from pydantic_ai import RunContext
 
 from ...cases import CASE_BASES, bindings
-from ...config import settings
+from ...config import model_settings
 from ...tools.base import ToolFunc
 from ...tools.cases import Limits, maintain_case_base, retain_cases
 from ..common import AgentTools, UserDeps
@@ -24,7 +24,7 @@ def cases_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
     """The tools that change case bases, for one run."""
     writes = program_writes(ctx.deps)
     paths, commit = writes.paths, writes.commit
-    limits = Limits(max_bytes=settings.limits.max_file_size_bytes)
+    limits = Limits(max_bytes=model_settings.limits.max_file_size_bytes)
 
     return [
         retain_cases(

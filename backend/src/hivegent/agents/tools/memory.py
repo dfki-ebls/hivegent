@@ -27,7 +27,7 @@ from pydantic import Field
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelMessage
 
-from ...config import settings
+from ...config import model_settings
 from ...db.conversations import HIDDEN_KEY
 from ...db.memory import memory_fits, user_memory
 from ...store import User
@@ -122,7 +122,7 @@ def _change(content: str, old_text: str | None) -> partial[str]:
         edit_memory,
         content=content,
         old_text=old_text,
-        max_chars=settings.limits.max_memory_chars,
+        max_chars=model_settings.limits.max_memory_chars,
     )
 
 
@@ -156,7 +156,7 @@ async def write_memory(
 
     return (
         f"Memory saved, it holds {len(updated)} of "
-        f"{settings.limits.max_memory_chars} characters."
+        f"{model_settings.limits.max_memory_chars} characters."
     )
 
 

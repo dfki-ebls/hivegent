@@ -10,7 +10,7 @@ from PIL.PngImagePlugin import PngInfo
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 
-from hivegent.config import settings
+from hivegent.config import model_settings
 from hivegent.llm_config import LlmConfig
 from hivegent.server.routes.conversations.attachments import accept_attachments
 from tests.helpers import png_bytes
@@ -80,7 +80,7 @@ async def test_an_attachment_the_model_cannot_take_is_rejected(
 
 async def test_oversized_image_is_rejected() -> None:
     """The cap is checked before the bytes are parsed as an image."""
-    oversized = b"x" * (settings.limits.max_attachment_bytes + 1)
+    oversized = b"x" * (model_settings.limits.max_attachment_bytes + 1)
 
     with pytest.raises(HTTPException) as exc:
         await accept_attachments(

@@ -29,7 +29,7 @@ from pydantic_ai.models import Model
 from pydantic_monty import ResourceLimits
 
 from ... import llm
-from ...config import settings
+from ...config import model_settings, settings
 from ...llm_config import decision_llm, turn_llm
 from ...prompts import SANDBOX_TYPE_CHECK_INSTRUCTIONS, sandbox_api_instructions
 from ...sandbox import get_monty_pool
@@ -295,7 +295,7 @@ def _run_python(ctx: RunContext[UserDeps]) -> ToolFunc:
         surface=sandbox_surface(ctx),
         max_host_calls=settings.sandbox.max_host_calls,
         max_wall_seconds=settings.sandbox.max_wall_seconds,
-        max_document_chars=settings.limits.max_file_size_bytes,
+        max_document_chars=model_settings.limits.max_file_size_bytes,
         type_check=settings.sandbox.type_check,
         environ=_environ(deps),
         script_environ=_script_environ,

@@ -51,7 +51,7 @@ from pydantic_ai.embeddings import Embedder
 from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
 from pydantic_ai.providers import Provider
 
-from .config import reveal, settings
+from .config import model_settings, reveal, settings
 from .config.llm import LlmProviderSettings
 from .config.retrieval import (
     LocalEmbeddingSettings,
@@ -217,7 +217,9 @@ def _build_index() -> _Index:
     """Wire up the index.  Its table is Alembic's, so the storage creates nothing."""
     from .db.engine import get_engine
 
-    embed, embed_query = _embedders(settings.embedding, settings.llm.providers)
+    embed, embed_query = _embedders(
+        model_settings.embedding, model_settings.llm.providers
+    )
 
     return _Index(
         embed=embed,
@@ -230,10 +232,10 @@ def _build_index() -> _Index:
             value_column=Chunk.text.key,
             vector_column=Chunk.embedding.key,
             tsvector_column=Chunk.tsv.key,
-            tsvector_config=settings.embedding.text_search_config,
+            tsvector_config=model_settings.embedding.text_search_config,
             scope=Unscoped.TABLE,
         ),
-        reranker=_reranker(settings.rerank, settings.llm.providers),
+        reranker=_reranker(model_settings.rerank, model_settings.llm.providers),
     )
 
 
@@ -329,7 +331,7 @@ async def reconcile_index_state() -> None:
     re-embeds once.  The rebuild commits page by page, which is acceptable only
     because the lifespan awaits this before the server serves.
     """
-    cfg = settings.embedding
+    cfg = model_settings.embedding
     fingerprint = json.dumps(
         {
             "provider": cfg.provider,
@@ -410,7 +412,9 @@ async def document_memory(
         query_embedder=index.embed_query,
         reranker=index.reranker,
         candidate_multiplier=(
-            1 if settings.rerank is None else settings.rerank.candidate_multiplier
+            1
+            if model_settings.rerank is None
+            else model_settings.rerank.candidate_multiplier
         ),
     )
 

@@ -14,7 +14,7 @@ from pydantic_core import to_jsonable_python
 
 from ...auth import CurrentUser
 from ...cases import CASE_BASES, bindings
-from ...config import settings
+from ...config import model_settings
 from ...reach import Reach
 from ...store import User
 from ...tools.base import SearchPath
@@ -72,7 +72,7 @@ class CaseQueryResponse(BaseModel):
 
 
 def _limits() -> Limits:
-    return Limits(max_bytes=settings.limits.max_file_size_bytes)
+    return Limits(max_bytes=model_settings.limits.max_file_size_bytes)
 
 
 def _bad_request(exc: Retry) -> HTTPException:

@@ -10,7 +10,7 @@ from exar.ingest import Chunk, annotate
 from exar.ingest.chunkers import overlap
 from pydantic import BaseModel, Field
 
-from ..config import settings
+from ..config import model_settings
 from ..llm import complete
 from ..llm_config import LlmConfig, aux_llm
 
@@ -35,7 +35,7 @@ class _LoopGenie(BaseGenie):
             [prompt],
             self._config,
             output_type=str,
-            timeout=settings.llm.request_timeout_seconds,
+            timeout=model_settings.llm.request_timeout_seconds,
         )
 
     async def agenerate_json(
@@ -46,7 +46,7 @@ class _LoopGenie(BaseGenie):
             [prompt],
             self._config,
             output_type=schema,
-            timeout=settings.llm.request_timeout_seconds,
+            timeout=model_settings.llm.request_timeout_seconds,
         )
 
         return parsed.model_dump()

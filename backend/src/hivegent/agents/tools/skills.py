@@ -41,7 +41,7 @@ from pydantic_ai.messages import (
     post_compaction_window,
 )
 
-from ...config import settings
+from ...config import model_settings
 from ...db.conversations import (
     HIDDEN_KEY,
     is_user_request,
@@ -186,7 +186,9 @@ async def _render_skill(skill: Skill, arguments: str | None = None) -> str:
         if lines
         else "It holds no other files."
     )
-    budget = max(settings.llm.tool_output_max_chars - len(header) - len(listing), 0)
+    budget = max(
+        model_settings.llm.tool_output_max_chars - len(header) - len(listing), 0
+    )
 
     if len(body) > budget:
         body = (

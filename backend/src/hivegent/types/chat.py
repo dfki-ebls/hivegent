@@ -23,7 +23,7 @@ from pydantic_ai.ui.vercel_ai.request_types import (
 )
 from pydantic_ai_harness.sub_agents import DelegationOutcome
 
-from ..config import settings
+from ..config import model_settings
 from ..config.llm import DEFAULT_REASONING_EFFORT
 from ..db.conversations import ConversationSummary
 from ..db.conversations.messages import is_user_request
@@ -155,7 +155,7 @@ def _unknown_model(model_id: str) -> Localized[str]:
 
 def _check_model_id(model_id: str) -> str:
     """*model_id*, refused unless it names a chat model of the catalog."""
-    model = settings.llm.models.get(model_id)
+    model = model_settings.llm.models.get(model_id)
     if model is None or not model.chat:
         raise ValueError(_unknown_model(model_id).current)
 

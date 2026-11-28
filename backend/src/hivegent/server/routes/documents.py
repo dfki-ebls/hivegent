@@ -28,7 +28,7 @@ from starlette.responses import Response
 
 from ... import workspace
 from ...auth import CurrentUser
-from ...config import settings
+from ...config import model_settings, settings
 from ...db.conversations import OwnedConversation, owned_conversation
 from ...db.documents import get_document, get_line_counts
 from ...jobs import JobContext, JobManager, JobView, JobWork, manager
@@ -276,7 +276,7 @@ async def download_original(
 @router.put(
     "/documents/original/{filepath:path}",
     dependencies=[UPLOAD_LIMIT],
-    max_body_size=upload_body_limit(settings.limits.max_file_size_bytes),
+    max_body_size=upload_body_limit(model_settings.limits.max_file_size_bytes),
 )
 async def replace_original(
     filepath: str,
@@ -292,7 +292,10 @@ async def replace_original(
     store, safe = resolve_workspace_path(user, filepath, write=True)
     new_filename = file.filename
     async with _spooled(
-        file, user, limit=settings.limits.max_file_size_bytes, too_large=file_too_large
+        file,
+        user,
+        limit=model_settings.limits.max_file_size_bytes,
+        too_large=file_too_large,
     ) as spool:
 
         async def work(ctx: JobContext) -> None:
@@ -319,7 +322,7 @@ async def replace_original(
 @router.put(
     "/documents/{filepath:path}",
     dependencies=[UPLOAD_LIMIT],
-    max_body_size=upload_body_limit(settings.limits.max_file_size_bytes),
+    max_body_size=upload_body_limit(model_settings.limits.max_file_size_bytes),
 )
 async def upload_document(
     filepath: str,
@@ -349,7 +352,10 @@ async def upload_document(
         )
 
     async with _spooled(
-        file, user, limit=settings.limits.max_file_size_bytes, too_large=file_too_large
+        file,
+        user,
+        limit=model_settings.limits.max_file_size_bytes,
+        too_large=file_too_large,
     ) as spool:
 
         async def work(ctx: JobContext) -> None:
@@ -376,7 +382,7 @@ async def upload_document(
 @router.post(
     "/documents/collections/{target:path}",
     dependencies=[UPLOAD_LIMIT],
-    max_body_size=upload_body_limit(settings.limits.max_collection_size_bytes),
+    max_body_size=upload_body_limit(model_settings.limits.max_collection_size_bytes),
 )
 async def upload_collection(
     target: str,
@@ -395,7 +401,7 @@ async def upload_collection(
     async with _spooled(
         file,
         user,
-        limit=settings.limits.max_collection_size_bytes,
+        limit=model_settings.limits.max_collection_size_bytes,
         too_large=_collection_too_large,
     ) as spool:
         # Enforce every collection limit here, before the job is queued, so a

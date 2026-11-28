@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, UploadFile
 from starlette.requests import Request
 
 from ...auth import CurrentUser
-from ...config import settings
+from ...config import model_settings
 from ...llm import create_openai_client
 from ...llm_config import stt_llm
 from ...shared.l10n import Localized, format_bytes
@@ -39,7 +39,7 @@ def _too_large(limit: int) -> Localized[str]:
 @router.post(
     "/transcription",
     dependencies=[TRANSCRIPTION_LIMIT],
-    max_body_size=upload_body_limit(settings.limits.max_file_size_bytes),
+    max_body_size=upload_body_limit(model_settings.limits.max_file_size_bytes),
 )
 async def create_transcription(
     audio: UploadFile,
@@ -57,7 +57,7 @@ async def create_transcription(
         raise HTTPException(status_code=501, detail=_NO_MODEL.current)
 
     enforce_upload_size(
-        audio, limit=settings.limits.max_file_size_bytes, too_large=_too_large
+        audio, limit=model_settings.limits.max_file_size_bytes, too_large=_too_large
     )
 
     client = create_openai_client(stt.provider)

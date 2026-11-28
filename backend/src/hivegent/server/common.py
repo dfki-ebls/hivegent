@@ -11,7 +11,7 @@ from .. import workspace
 from ..agents import RunPrefix, UserDeps, build_capabilities
 from ..agents.integrations import integration_capabilities
 from ..agents.subagents import delegation
-from ..config import parse_uuid, sanitize_document_path, settings
+from ..config import model_settings, parse_uuid, sanitize_document_path
 from ..conversation_files import delete_conversations
 from ..db.conversations import OwnedConversation
 from ..db.users import delete_user, load_preferences
@@ -198,7 +198,7 @@ async def build_run_prefix(
         capabilities=build_capabilities(
             deps, extra=integration_capabilities(user, language)
         ),
-        instructions=compose_instructions(language, settings.llm.instructions),
+        instructions=compose_instructions(language, model_settings.llm.instructions),
         llm=llm,
         model=model_from_config(llm),
     )

@@ -44,7 +44,7 @@ from pydantic_ai_harness import DenyUnanswered
 from pydantic_ai_harness.sub_agents import SubAgent, SubAgents, TaskControl
 from pydantic_core import from_json
 
-from ..config import settings
+from ..config import model_settings, settings
 from ..llm import thinking_model_settings
 from ..prompts import (
     EXPLORE_INSTRUCTIONS,
@@ -257,7 +257,7 @@ class BoundedReport(AbstractCapability[UserDeps]):
         return await spill_text(
             None if tmp is None else tmp.path,
             output,
-            settings.llm.tool_output_max_chars,
+            model_settings.llm.tool_output_max_chars,
         )
 
 
@@ -341,7 +341,7 @@ class Subagent:
                     BoundedReport(),
                     compact_on_overflow(summary),
                 ],
-                model_settings=default_model_settings
+                request_settings=default_model_settings
                 | thinking_model_settings(prefix.llm),
             ),
             description=self.description,

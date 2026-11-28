@@ -29,7 +29,7 @@ from pydantic_ai import FunctionToolset
 from sqlalchemy import create_engine, make_url
 from sqlalchemy.exc import ArgumentError
 
-from ..config import reveal, settings
+from ..config import model_settings, reveal, settings
 from ..config.integrations import ApiSettings, SqlDatabaseSettings
 from ..http_client import create_trusted_http_client
 from ..shared.l10n import Localized
@@ -52,7 +52,7 @@ class DataSource:
     close: Callable[[], Awaitable[None]]
 
     def __post_init__(self) -> None:
-        self.toolset.timeout = settings.llm.tool_timeout_seconds
+        self.toolset.timeout = model_settings.llm.tool_timeout_seconds
 
     def integration(self) -> DataIntegration:
         """The source as the admin listing shows it, without any secret."""

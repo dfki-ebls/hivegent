@@ -4,7 +4,7 @@ Kept out of :mod:`hivegent.types` so :mod:`hivegent.llm` and the converters can
 describe a model without importing the API models, which reach back into the
 converter registry.  That import cycle is why this module exists.
 
-Every model comes from ``settings.llm`` alone, so no request can point a call
+Every model comes from ``model_settings.llm`` alone, so no request can point a call
 at another endpoint or spend the operator's key there.
 """
 
@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic_ai.settings import ThinkingEffort
 
-from .config import settings
+from .config import model_settings
 from .config.llm import (
     DEFAULT_REASONING_EFFORT,
     OPENAI_BASE_URL,
@@ -66,12 +66,12 @@ class LlmConfig:
 
 def model_max_images(model: LlmModelSettings) -> int | None:
     """The gateway's image cap of *model*, the one of ``multimodal`` where it sets none."""
-    return model.max_images or settings.multimodal.max_images
+    return model.max_images or model_settings.multimodal.max_images
 
 
 def run_max_images(llm: LlmConfig | None) -> int | None:
     """The image cap of a run's model, the one of ``multimodal`` without a model config."""
-    return settings.multimodal.max_images if llm is None else llm.max_images
+    return model_settings.multimodal.max_images if llm is None else llm.max_images
 
 
 def _resolve(
@@ -81,12 +81,12 @@ def _resolve(
     max_tokens: int | None = None,
 ) -> LlmConfig:
     """The catalog model *model_id* reasoning with *thinking*, its completion capped by *max_tokens* too."""
-    model = settings.llm.models[model_id]
+    model = model_settings.llm.models[model_id]
     caps = [cap for cap in (model.max_tokens, max_tokens) if cap is not None]
 
     return LlmConfig(
         model=model.model,
-        provider=settings.llm.providers[model.provider],
+        provider=model_settings.llm.providers[model.provider],
         family=model.family,
         context_window=model.context_window,
         max_tokens=min(caps, default=None),
@@ -106,7 +106,7 @@ def chat_llm(
     The model of everything that answers the user, so a turn, its subagents,
     its compaction, and the case base and ``complete`` work it triggers.
     """
-    model_id = model_id or settings.llm.default
+    model_id = model_id or model_settings.llm.default
 
     return None if model_id is None else _resolve(model_id, thinking=thinking)
 
@@ -122,12 +122,12 @@ def aux_llm() -> LlmConfig | None:
     Only for work beside answering the user, such as captioning an image and
     titling a conversation.
     """
-    model_id = settings.llm.aux or settings.llm.default
+    model_id = model_settings.llm.aux or model_settings.llm.default
 
     return (
         None
         if model_id is None
-        else _resolve(model_id, max_tokens=settings.llm.aux_max_tokens)
+        else _resolve(model_id, max_tokens=model_settings.llm.aux_max_tokens)
     )
 
 
@@ -138,7 +138,7 @@ def background_llm() -> LlmConfig | None:
     and describing the images a conversion extracts, which would otherwise
     spend the chat model.
     """
-    return None if settings.llm.aux is None else aux_llm()
+    return None if model_settings.llm.aux is None else aux_llm()
 
 
 def decision_llm() -> LlmConfig | None:
@@ -147,14 +147,14 @@ def decision_llm() -> LlmConfig | None:
     Setting ``llm.decision`` opts into the work that needs it, such as the
     ``markdown-coref`` chunker, on a chat model or a decision model alike.
     """
-    model_id = settings.llm.decision
+    model_id = model_settings.llm.decision
 
     return None if model_id is None else _resolve(model_id)
 
 
 def stt_llm() -> LlmConfig | None:
     """The transcription model, none while ``llm.stt`` is unset."""
-    model_id = settings.llm.stt
+    model_id = model_settings.llm.stt
 
     return None if model_id is None else _resolve(model_id)
 

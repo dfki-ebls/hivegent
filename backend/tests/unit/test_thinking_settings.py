@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from hivegent.config import settings
+from hivegent.config import model_settings
 from hivegent.config.llm import InferenceProvider, LlmProviderSettings
 from hivegent.llm import (
     SUMMARY_MAX_TOKENS,
@@ -41,7 +41,7 @@ OPENAI = LlmConfig(
 )
 
 
-BUDGETS = settings.llm.thinking_budget_tokens
+BUDGETS = model_settings.llm.thinking_budget_tokens
 SGLANG = replace(
     SELF_HOSTED,
     provider=SELF_HOSTED.provider.model_copy(

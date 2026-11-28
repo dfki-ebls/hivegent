@@ -25,7 +25,7 @@ from typing import Protocol, Self
 from exar.helpers import bounded_as_completed
 from exar.text import NOT_TEXT_REASON, decode
 
-from ..config import sanitize_document_path, settings
+from ..config import model_settings, sanitize_document_path, settings
 from ..metadata import EntryOrigin
 from ..shared.l10n import Localized, format_bytes
 from ..shared.zips import member_mtime
@@ -182,11 +182,11 @@ def _validate_zip_entries(archive: zipfile.ZipFile) -> None:
         if info.is_dir():
             continue
         file_count += 1
-        if file_count > settings.limits.max_collection_files:
+        if file_count > model_settings.limits.max_collection_files:
             raise ChangeRefused(
                 status_code=413,
                 detail=_too_many_files(
-                    file_count, settings.limits.max_collection_files
+                    file_count, model_settings.limits.max_collection_files
                 ).current,
             )
 
@@ -205,21 +205,21 @@ def _validate_zip_entries(archive: zipfile.ZipFile) -> None:
                 detail=_unsafe_path(info.filename, str(exc)).current,
             ) from exc
 
-        if info.file_size > settings.limits.max_file_size_bytes:
+        if info.file_size > model_settings.limits.max_file_size_bytes:
             raise ChangeRefused(
                 status_code=413,
                 detail=_member_too_large(
                     info.filename,
                     info.file_size,
-                    settings.limits.max_file_size_bytes,
+                    model_settings.limits.max_file_size_bytes,
                 ).current,
             )
         total_uncompressed += info.file_size
-        if total_uncompressed > settings.limits.max_collection_size_bytes:
+        if total_uncompressed > model_settings.limits.max_collection_size_bytes:
             raise ChangeRefused(
                 status_code=413,
                 detail=_collection_too_large(
-                    settings.limits.max_collection_size_bytes
+                    model_settings.limits.max_collection_size_bytes
                 ).current,
             )
 

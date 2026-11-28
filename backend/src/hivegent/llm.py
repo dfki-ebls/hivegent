@@ -45,7 +45,7 @@ from pydantic_ai.providers.vllm import VLLMProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RunUsage, UsageLimits
 
-from .config import reveal, settings
+from .config import model_settings, reveal
 from .config.llm import (
     FAMILY_PROVIDERS,
     InferenceProvider,
@@ -284,7 +284,7 @@ def decision_model(config: LlmConfig) -> tuple[Model, ModelSettings]:
     Either fills decisions, such as a probability or a pick, within
     ``llm.request_timeout_seconds``, the decision model calibrated and faster.
     """
-    timeout = ModelSettings(timeout=settings.llm.request_timeout_seconds)
+    timeout = ModelSettings(timeout=model_settings.llm.request_timeout_seconds)
 
     if config.provider.inference_provider.writes_text:
         return model_from_config(config), (
@@ -302,17 +302,17 @@ def decision_model(config: LlmConfig) -> tuple[Model, ModelSettings]:
 
 def judge_from_config(config: LlmConfig) -> Judge:
     """The judge of the ``decision`` model, answering with its probability of yes, see :func:`decision_model`."""
-    model, model_settings = decision_model(config)
+    model, request_settings = decision_model(config)
 
-    return judge(model, settings=model_settings, capabilities=[MODEL_RETRIES])
+    return judge(model, settings=request_settings, capabilities=[MODEL_RETRIES])
 
 
 def decide_from_config[T](config: LlmConfig, output_type: OutputSpec[T]) -> Decide[T]:
     """The ``decision`` model deciding *output_type*, such as one of named options, see :func:`decision_model`."""
-    model, model_settings = decision_model(config)
+    model, request_settings = decision_model(config)
 
     return decide(
-        model, output_type, settings=model_settings, capabilities=[MODEL_RETRIES]
+        model, output_type, settings=request_settings, capabilities=[MODEL_RETRIES]
     )
 
 
@@ -374,9 +374,9 @@ def thinking_model_settings(
     budget = (
         0
         if thinking is False or budget_field is None
-        else settings.llm.thinking_budget_tokens[thinking]
+        else model_settings.llm.thinking_budget_tokens[thinking]
     )
-    model_settings = ModelSettings(
+    request_settings = ModelSettings(
         thinking=False
         if thinking is False
         else config.reasoning_overrides.get(thinking, thinking)
@@ -391,7 +391,7 @@ def thinking_model_settings(
     ]
 
     if caps:
-        model_settings["max_tokens"] = min(caps)
+        request_settings["max_tokens"] = min(caps)
 
     if provider in _TEMPLATE_PROVIDERS:
         extra_body: dict[str, object] = {
@@ -401,9 +401,9 @@ def thinking_model_settings(
         if budget_field is not None and budget:
             extra_body[budget_field] = budget
 
-        model_settings["extra_body"] = extra_body
+        request_settings["extra_body"] = extra_body
 
-    return model_settings
+    return request_settings
 
 
 # Completion cap for a one-shot summary request: a ceiling that fits a
@@ -428,8 +428,8 @@ def summary_model_settings(config: LlmConfig) -> ModelSettings:
 # callers cap the images they send themselves.
 _completion_agent: Agent[None, str] = Agent(
     name="complete",
-    retries=settings.llm.retries,
-    model_settings=ModelSettings(timeout=settings.llm.request_timeout_seconds),
+    retries=model_settings.llm.retries,
+    model_settings=ModelSettings(timeout=model_settings.llm.request_timeout_seconds),
     capabilities=[MODEL_RETRIES],
 )
 

@@ -17,7 +17,7 @@ from pydantic_ai.messages import (
 )
 
 from ....agents.guards import cut_text
-from ....config import settings
+from ....config import model_settings
 from ....db.conversations import prompt_items, prompt_text
 from ....llm_config import LlmConfig, run_max_images
 from ....media import ISOLATED
@@ -104,7 +104,7 @@ async def _accept_attachment(item: UserContent) -> None:
             detail=_ONLY_IMAGES.current,
         )
 
-    limit = settings.limits.max_attachment_bytes
+    limit = model_settings.limits.max_attachment_bytes
     if len(item.data) > limit:
         raise HTTPException(
             status_code=400,
@@ -186,7 +186,7 @@ async def accept_imported(messages: Sequence[ModelMessage]) -> None:
         raise HTTPException(status_code=400, detail=_too_many_images(cap).current)
 
     await _accept_all(_attached_items(messages))
-    max_chars = settings.llm.tool_output_max_chars
+    max_chars = model_settings.llm.tool_output_max_chars
 
     for message in messages:
         for part in message.parts:

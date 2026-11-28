@@ -21,7 +21,7 @@ from pydantic_ai_harness import (
     ToolBudgets,
 )
 
-from ..config import settings
+from ..config import model_settings, settings
 from ..llm import MODEL_RETRIES
 from .common import UserDeps
 from .guards import (
@@ -49,7 +49,7 @@ __all__ = [
 ]
 
 default_model_settings = ModelSettings(
-    timeout=settings.llm.request_timeout_seconds,
+    timeout=model_settings.llm.request_timeout_seconds,
 )
 
 # Carried by the agents rather than composed per run: a run-level
@@ -62,7 +62,7 @@ guards = [
     EnglishToolCalls(),
     INCOMPLETE_TOOL_CALLS,
     PROMPT_IMAGE_LIMIT,
-    limit_notes(settings.llm.tool_output_max_chars),
+    limit_notes(model_settings.llm.tool_output_max_chars),
 ]
 
 # Every run over the user's deps, the summary included, sends only the history
@@ -77,8 +77,8 @@ _window = CompactionWindow()
 # `/tmp`.
 _spill = [
     ConversationSpill(
-        max_chars=settings.llm.tool_output_max_chars,
-        max_data_bytes=settings.llm.tool_data_max_bytes,
+        max_chars=model_settings.llm.tool_output_max_chars,
+        max_data_bytes=model_settings.llm.tool_data_max_bytes,
     ),
     DeclaredEffects(effects=dict.fromkeys(SPILL_TOOLS, "read")),
 ]
@@ -99,7 +99,7 @@ def user_agent[O](
     name: str,
     output_type: OutputSpec[O],
     capabilities: Sequence[AbstractCapability[UserDeps]] = (),
-    model_settings: ModelSettings = default_model_settings,
+    request_settings: ModelSettings = default_model_settings,
 ) -> Agent[UserDeps, O]:
     """An agent over the user's deps, named for the work it is spent on.
 
@@ -107,7 +107,7 @@ def user_agent[O](
     trace attributes a run's spend to, and every run is composed per call
     anyway, so the agents differ in nothing else but the *capabilities* that
     compose a subagent, since pydantic-ai-harness runs a delegate with what its
-    agent carries, its *model_settings* too, which reason as the turn does.
+    agent carries, its *request_settings* too, which reason as the turn does.
     Each tells its model when earlier turns came from another one, since a turn
     may pick another model of the catalog than the turns before it.
     """
@@ -115,8 +115,8 @@ def user_agent[O](
         name=name,
         deps_type=UserDeps,
         output_type=output_type,
-        retries=settings.llm.retries,
-        model_settings=model_settings,
+        retries=model_settings.llm.retries,
+        model_settings=request_settings,
         capabilities=[
             _window,
             *guards,
@@ -141,7 +141,7 @@ summary_agent = user_agent("summarize", str)
 
 title_agent: Agent[None, str] = Agent(
     name="title",
-    retries=settings.llm.retries,
+    retries=model_settings.llm.retries,
     model_settings=default_model_settings,
     capabilities=guards,
 )
@@ -154,7 +154,7 @@ title_agent: Agent[None, str] = Agent(
 # ``UsageLimits`` is read-only run config (pydantic-ai mutates ``usage``, never
 # ``limits``).
 turn_usage_limits = UsageLimits(
-    request_limit=settings.llm.request_limit,
-    tool_calls_limit=settings.llm.tool_calls_limit,
+    request_limit=model_settings.llm.request_limit,
+    tool_calls_limit=model_settings.llm.tool_calls_limit,
     cost_limit=settings.subagents.max_cost,
 )

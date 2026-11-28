@@ -38,7 +38,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 from spellchecker import SpellChecker
 
-from ..config import settings
+from ..config import model_settings
 from ..db.conversations import CHAT_ERROR_KEY, render_prompt
 from ..tmp import RESULTS_DIR
 from ..types import DebugReport, ToolSchema
@@ -547,7 +547,7 @@ def get_tool_schema(ctx: RunContext[DebugDeps], name: str) -> str:
 debug_agent = Agent(
     name="debug",
     deps_type=DebugDeps,
-    retries=settings.llm.retries,
+    retries=model_settings.llm.retries,
     model_settings=default_model_settings,
     capabilities=guards,
     toolsets=[debugger_toolset],
@@ -557,7 +557,7 @@ debug_agent = Agent(
 
 report_agent: Agent[None, str] = Agent(
     name="report",
-    retries=settings.llm.retries,
+    retries=model_settings.llm.retries,
     model_settings=default_model_settings,
     capabilities=guards,
     instructions=REPORT_INSTRUCTIONS,

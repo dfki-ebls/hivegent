@@ -9,7 +9,7 @@ from exar.typing import Changes, Update
 from fastapi import HTTPException
 
 from hivegent import conversation_files
-from hivegent.config import settings
+from hivegent.config import model_settings
 from hivegent.db import memory
 from hivegent.db.conversations import OwnedConversation
 from hivegent.delegations import TASKS_FOLDER
@@ -139,7 +139,7 @@ async def test_the_user_edits_their_memory_and_an_empty_page_clears_it(
 ) -> None:
     """The user writes their memory page whole, and shortens one over the limit."""
     user = User(id="owner")
-    limit = settings.limits.max_memory_chars
+    limit = model_settings.limits.max_memory_chars
     stored = "x" * (limit + 10)
     shorter = "y" * (limit + 5)
     written: list[Changes[str, str]] = []

@@ -8,7 +8,7 @@ from starlette.responses import PlainTextResponse
 from starlette.testclient import TestClient
 
 from hivegent import security
-from hivegent.config import settings
+from hivegent.config import model_settings
 from hivegent.config.llm import LlmModelSettings, LlmSettings
 from hivegent.llm_config import aux_llm, chat_llm
 from hivegent.security import (
@@ -77,7 +77,7 @@ async def test_operator_client_keeps_no_cookies() -> None:
 
 @pytest.fixture()
 def llm_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "llm", catalog())
+    monkeypatch.setattr(model_settings, "llm", catalog())
 
 
 @pytest.mark.usefixtures("llm_catalog")
@@ -90,7 +90,7 @@ def test_requests_name_catalog_models_only() -> None:
     # The aux role falls back to the default, capped by both limits.
     aux = aux_llm()
     assert aux is not None
-    assert aux.max_tokens == min(4096, settings.llm.aux_max_tokens or 4096)
+    assert aux.max_tokens == min(4096, model_settings.llm.aux_max_tokens or 4096)
 
     for unknown in ("whisper", "elsewhere"):
         with pytest.raises(ValidationError):

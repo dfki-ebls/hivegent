@@ -21,7 +21,7 @@ from cbrkit.io import atomic_write, durable_rename, is_partial, sync_directory
 from exar.text import NOT_TEXT_REASON
 from pydantic import Field, TypeAdapter, ValidationError
 
-from ..config import settings
+from ..config import model_settings, settings
 from ..db import changes as db_changes
 from ..files import remove_path, rmdir_if_empty
 from ..shared.l10n import Localized, format_bytes
@@ -688,7 +688,7 @@ def kept_changes() -> list[Path]:
 
 def _enforce_file_size(content: bytes) -> None:
     """Reject content exceeding the configured maximum upload size."""
-    limit = settings.limits.max_file_size_bytes
+    limit = model_settings.limits.max_file_size_bytes
     if len(content) > limit:
         raise ChangeRefused(
             status_code=413,

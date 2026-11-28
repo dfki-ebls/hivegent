@@ -7,7 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from ...config import settings
+from ...config import model_settings, settings
 from ...config.observability import TransparencySettings
 from ...shared.l10n import Localized
 from ...transparency import TransparencyUnavailable, detect_text
@@ -47,7 +47,7 @@ async def detect_watermark(
     """Verify a text watermark without logging or retaining submitted content."""
     try:
         return await detect_text(
-            config, settings.llm.providers[config.endpoint], request.text
+            config, model_settings.llm.providers[config.endpoint], request.text
         )
     except TransparencyUnavailable as exc:
         raise HTTPException(

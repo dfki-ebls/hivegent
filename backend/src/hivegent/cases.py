@@ -20,7 +20,7 @@ from exar.pydantic_ai import Generation
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 
-from .config import settings
+from .config import model_settings
 from .llm import (
     MODEL_RETRIES,
     decision_model,
@@ -60,11 +60,11 @@ class _CaseModel:
     async def __call__[T](
         self, prompts: Sequence[str], response_type: type[T], /
     ) -> Sequence[T]:
-        model, model_settings = self.build(self.config)
+        model, request_settings = self.build(self.config)
         generate = Generation(
             model=model,
-            settings=model_settings,
-            concurrency=settings.llm.case_concurrency,
+            settings=request_settings,
+            concurrency=model_settings.llm.case_concurrency,
             name="case-base",
             capabilities=[MODEL_RETRIES],
         )

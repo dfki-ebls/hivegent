@@ -18,7 +18,7 @@ such as a file name from rewriting the line around it.
 import logging
 import warnings
 
-from .config import settings
+from .config import model_settings
 
 __all__ = ["configure_logging"]
 
@@ -86,7 +86,7 @@ def configure_logging() -> None:
             "%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"
         )
     )
-    logging.basicConfig(handlers=[handler], level=settings.logging.level)
+    logging.basicConfig(handlers=[handler], level=model_settings.logging.level)
 
     for name, level in _LIBRARY_LEVELS.items():
         logging.getLogger(name).setLevel(level)

@@ -12,7 +12,7 @@ from hivegent.agents.capabilities import FEATURES
 from hivegent.agents.common import SELF_BOUNDED, AgentTools, UserDeps, probe_context
 from hivegent.agents.tools import explore_toolset, python_toolset
 from hivegent.auth import PROBE
-from hivegent.config import settings
+from hivegent.config import model_settings
 from hivegent.mcp.adapter import POLICY, agent_tools
 from hivegent.store import User
 from hivegent.tools.python import CodeArg, PythonScriptPathArg
@@ -116,6 +116,6 @@ def test_every_tool_call_is_bounded() -> None:
     assert {
         name
         for name, timeout in timeouts.items()
-        if timeout != settings.llm.tool_timeout_seconds
+        if timeout != model_settings.llm.tool_timeout_seconds
     } == {"run_python"}
     assert timeouts["run_python"] == SELF_BOUNDED

@@ -27,7 +27,7 @@ from exar.ingest import contexts as occurrences
 from exar.text import decode
 from pydantic import ValidationError
 
-from ..config import sanitize_document_path, settings
+from ..config import model_settings, sanitize_document_path
 from ..llm_config import background_llm
 from ..media import guess_image_media_type, source_on_disk
 from ..metadata import EntryGeneratedBy, EntryKind, EntryMetadata, EntryOrigin
@@ -408,7 +408,7 @@ async def _prepare_conversion_assets(
     # have dozens of distinct images, and one unbounded vision request per image
     # trips provider rate limits, so retries make it slower rather than faster.
     asset_entries = await bounded_gather(
-        groups.values(), _caption_group, limit=settings.llm.caption_concurrency
+        groups.values(), _caption_group, limit=model_settings.llm.caption_concurrency
     )
     return ref_mapping, assets, [entry for entry in asset_entries if entry is not None]
 
@@ -527,7 +527,7 @@ async def _prepare_convertible(
     asset_entries: tuple[_PreparedEntry, ...] = ()
 
     # A converter without exar's `extract_assets` fact may still extract or reference them.
-    if not settings.conversion.extract_assets:
+    if not model_settings.conversion.extract_assets:
         markdown = drop_assets(result).markdown
         has_assets = False
     else:

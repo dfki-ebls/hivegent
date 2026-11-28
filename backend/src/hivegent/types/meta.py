@@ -4,7 +4,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, Field
 
-from ..config import settings
+from ..config import model_settings
 from ..config.llm import REASONING_EFFORTS
 from ..llm_config import ReasoningEffort, model_max_images
 from ..store import (
@@ -186,7 +186,7 @@ class ModelInfo(BaseModel):
                 else model.reasoning,
                 context_window=model.context_window,
             )
-            for model_id, model in settings.llm.models.items()
+            for model_id, model in model_settings.llm.models.items()
             if model.chat
         ]
 

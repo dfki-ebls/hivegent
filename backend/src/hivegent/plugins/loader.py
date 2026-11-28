@@ -17,8 +17,7 @@ import httpx2
 from exar.helpers import get_name
 from pydantic import BaseModel, ValidationError
 
-from ..config import settings
-from ..http_client import get_web_http_client
+from ..config import model_settings
 from .api import Plugin
 
 __all__ = [
@@ -84,6 +83,9 @@ class _Host:
         return parse_options(model, self.options, f"plugins.config.{self.name}")
 
     def http_client(self) -> httpx2.AsyncClient:
+        # The pooled clients read the full settings, which loading needs not.
+        from ..http_client import get_web_http_client
+
         return get_web_http_client()
 
 
@@ -166,7 +168,7 @@ def load_plugins(
 @cache
 def plugins() -> tuple[LoadedPlugin, ...]:
     """The enabled plugins, in the order the operator listed them, built on first use."""
-    return load_plugins(settings.plugins.enabled, settings.plugins.config)
+    return load_plugins(model_settings.plugins.enabled, model_settings.plugins.config)
 
 
 def merge[T](

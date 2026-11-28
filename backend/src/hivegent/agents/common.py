@@ -26,7 +26,7 @@ from pydantic_ai.toolsets import DynamicToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from ..auth import PROBE
-from ..config import settings
+from ..config import model_settings, settings
 from ..db.conversations import OwnedConversation
 from ..llm_config import LlmConfig
 from ..prompts import format_document_scope
@@ -68,7 +68,7 @@ __all__ = [
 ASK_USER_TOOL = "ask_user"
 """The tool through which the model asks the user, whose answers are the user's own."""
 
-WINDOW_MAX_CHARS = settings.llm.tool_output_max_chars * 9 // 10
+WINDOW_MAX_CHARS = model_settings.llm.tool_output_max_chars * 9 // 10
 """The window ``read_document`` and ``web_fetch`` show of a text, which a call reads on from by offset.
 
 A whole window has to show rather than spill.  It is measured as rendered,
@@ -460,7 +460,7 @@ class AgentTools:
     people_only: bool = False
     seeing: frozenset[str] = frozenset()
     timeout: float | None = field(
-        default_factory=lambda: settings.llm.tool_timeout_seconds
+        default_factory=lambda: model_settings.llm.tool_timeout_seconds
     )
 
     def build(self, ctx: RunContext[UserDeps], /) -> FunctionToolset[UserDeps]:

@@ -12,7 +12,7 @@ from exar.tools.table import Table
 from pydantic_ai import RunContext
 
 from ...cases import CASE_BASES, bindings
-from ...config import settings
+from ...config import model_settings
 from ...media import ISOLATED
 from ...retrieval import build_search_tool
 from ...shared.formats import BINARY_SUFFIXES, BinaryContentMode
@@ -41,7 +41,7 @@ __all__ = [
     "shadowed",
 ]
 
-_MAX_DOCUMENT_CHARS = settings.limits.max_file_size_bytes
+_MAX_DOCUMENT_CHARS = model_settings.limits.max_file_size_bytes
 """The longest document a read decodes whole, every one the workspace accepts, as the sandbox reads."""
 
 VIEW = "read_binary_document"
@@ -192,14 +192,14 @@ _BUILDERS: Mapping[str, _Builder] = {
     ),
     VIEW: lambda ctx: read_binary_document(
         ctx.deps.mounts,
-        binary_content_mode=settings.multimodal.binary_content,
+        binary_content_mode=model_settings.multimodal.binary_content,
         max_images=max_images(ctx),
     ),
     "query_table": lambda ctx: query_table(ctx.deps.mounts),
     "jq": lambda ctx: jq(ctx.deps.mounts),
     "similar_cases": lambda ctx: similar_cases(
         ctx.deps.search_paths(),
-        limits=Limits(max_bytes=settings.limits.max_file_size_bytes),
+        limits=Limits(max_bytes=model_settings.limits.max_file_size_bytes),
         bind=partial(bindings, ctx.deps.llm),
         cache=CASE_BASES,
     ),

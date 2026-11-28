@@ -58,8 +58,7 @@ from exar.ingest import (
 )
 from pydantic import BaseModel
 
-from ..config import settings
-from ..llm_config import decision_llm
+from ..config import model_settings
 from ..plugins.loader import LoadedPlugin, merge
 from ..shared.formats import LLM_MEDIA_TYPES, match_file_extension
 from ..shared.l10n import Localized
@@ -74,7 +73,6 @@ from .formats import (
     PANDOC_FORMAT_OVERRIDES,
     PLAIN_TEXT_EXTENSIONS,
 )
-from .vision import VisionParser
 
 __all__ = [
     "AUTO",
@@ -137,13 +135,13 @@ class _Workers(Executor):
         with self._lock:
             if self._pool is None:
                 self._pool = ProcessPool(
-                    settings.compute.worker_processes,
-                    timeout=settings.compute.task_timeout_seconds,
-                    max_tasks=settings.compute.worker_max_tasks,
+                    model_settings.compute.worker_processes,
+                    timeout=model_settings.compute.task_timeout_seconds,
+                    max_tasks=model_settings.compute.worker_max_tasks,
                     initializer=partial(
                         limit_worker,
-                        settings.compute.threads_per_worker,
-                        settings.limits.max_image_pixels,
+                        model_settings.compute.threads_per_worker,
+                        model_settings.limits.max_image_pixels,
                     ),
                 )
 
@@ -167,13 +165,13 @@ A task that hangs or crashes takes its worker down, which the next task replaces
 
 HOST = Host(
     executor=POOL,
-    threads=settings.compute.threads_per_worker,
-    batch_size=settings.compute.batch_size,
-    max_image_pixels=settings.limits.max_image_pixels,
-    ocr_languages=tuple(settings.conversion.ocr.languages),
-    skip_ocr_with_text=settings.conversion.ocr.skip_native_text,
-    extract_assets=settings.conversion.extract_assets,
-    device=settings.compute.device,
+    threads=model_settings.compute.threads_per_worker,
+    batch_size=model_settings.compute.batch_size,
+    max_image_pixels=model_settings.limits.max_image_pixels,
+    ocr_languages=tuple(model_settings.conversion.ocr.languages),
+    skip_ocr_with_text=model_settings.conversion.ocr.skip_native_text,
+    extract_assets=model_settings.conversion.extract_assets,
+    device=model_settings.compute.device,
 )
 """What the server tells every pipeline it builds."""
 
@@ -198,8 +196,18 @@ def _registry[R: Pipeline[Any]](
     return registry
 
 
+# The LLM pipelines import the LLM clients on use, which read the full
+# settings that the registries leave out.
 def _vision(options: Mapping[str, Any], host: Host) -> AsyncParser:
+    from .vision import VisionParser
+
     return configure(VisionParser, options, host)
+
+
+def _decides() -> bool:
+    from ..llm_config import decision_llm
+
+    return decision_llm() is not None
 
 
 def _threaded[A, R](
@@ -419,7 +427,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
                 de="Wie Markdown, wobei Chunks, die sich auf den vorherigen beziehen, nach Urteil des Entscheidungsmodells verbunden werden",
             ),
             build=_coref,
-            requires=lambda: decision_llm() is not None,
+            requires=_decides,
         ),
         "semantic": Pipeline(
             label=Localized(en="Semantic", de="Semantisch"),
@@ -655,7 +663,9 @@ def get_converter(
                 ).current
             )
 
-    converter = registration.build(settings.conversion.pipelines.get(name, {}), host)
+    converter = registration.build(
+        model_settings.conversion.pipelines.get(name, {}), host
+    )
 
     return _recovering(converter, filename) if pipeline == AUTO else converter
 
@@ -677,7 +687,9 @@ def converter_fingerprint(converter: AsyncParser | Parser) -> str | None:
 
 def plain_text() -> PlainText:
     """The `PLAIN_TEXT` converter with the operator's options, for projecting text in process."""
-    return configure(PlainText, settings.conversion.pipelines.get(PLAIN_TEXT, {}), HOST)
+    return configure(
+        PlainText, model_settings.conversion.pipelines.get(PLAIN_TEXT, {}), HOST
+    )
 
 
 @cache
@@ -699,7 +711,7 @@ def get_chunker(pipeline: str) -> AsyncChunker:
     if not registration.available():
         raise ValueError(_not_available(_CHUNKING, name).current)
 
-    return registration.build(settings.chunking.pipelines.get(name, {}), HOST)
+    return registration.build(model_settings.chunking.pipelines.get(name, {}), HOST)
 
 
 def _check_options(
@@ -726,5 +738,5 @@ def check_pipelines() -> None:
         ValueError: For options to a pipeline that is unknown, unavailable, or takes none.
         ValidationError: For options a pipeline refuses.
     """
-    _check_options("conversion", CONVERTERS, settings.conversion.pipelines)
-    _check_options("chunking", CHUNKERS, settings.chunking.pipelines)
+    _check_options("conversion", CONVERTERS, model_settings.conversion.pipelines)
+    _check_options("chunking", CHUNKERS, model_settings.chunking.pipelines)
