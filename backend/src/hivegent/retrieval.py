@@ -288,17 +288,23 @@ async def reconcile_index_state() -> None:
     cbrkit's ``Pgvector.reconcile`` swaps an embedding column of another
     dimension, recreates a ``tsv`` column of other configurations, and re-embeds
     every row in place once the fingerprint of the stored vectors changed.
-    The fingerprint names what defines them, not where the model is served nor
-    the query prefix, which no stored vector holds, and changing its format
-    re-embeds once.  The rebuild commits page by page, which is acceptable only
+    The fingerprint names what defines them, a remote model's request options
+    included, not where the model is served, its headers, nor the query
+    prefix, which no stored vector holds, and changing its format re-embeds once.  The rebuild commits page by page, which is acceptable only
     because the lifespan awaits this before the server serves.
     """
     cfg = model_settings.embedding
+    request = (
+        {key: value for key, value in cfg.request.items() if key != "extra_headers"}
+        if isinstance(cfg, RemoteEmbeddingSettings)
+        else {}
+    )
     fingerprint = json.dumps(
         {
             "provider": cfg.provider,
             "model": cfg.model,
             "document_prefix": cfg.document_prefix,
+            "request": request,
         },
         sort_keys=True,
     )

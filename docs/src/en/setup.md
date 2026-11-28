@@ -90,7 +90,7 @@ service_client_id = "hivegent-bot"
   `embedding.query_prefix` and `embedding.document_prefix` prepend what the model expects, such as `"query: "` and `"passage: "` for e5 models, or an instruction such as `"Instruct: Given a question, retrieve passages that answer it\nQuery:"` before the queries of Qwen3-Embedding models.
   A remote model needs them, since an OpenAI-compatible server applies no prompts of its own, while a local model applies the prompts it ships with where they are empty.
   `embedding.request` is passed to every request, such as `extra_body = { truncate_prompt_tokens = -1 }`, with which vLLM truncates over-long texts itself.
-  Changing it does not re-embed the stored chunks, so run `hivegent reindex` when the change alters the vectors, as `truncate` and `extra_body` can.
+  Changing it re-embeds every chunk at the next start, unless only `extra_headers` changed.
   Only OpenAI's own models are cut to their 8192 tokens client-side, since only their tokenizer is known, so another server must truncate over-long texts itself or refuses them.
 - `conversion.ocr.model`: a vision-language OCR model, such as LightOnOCR, which reads the images and the PDF pages needing OCR one by one in place of Tesseract, which then reads only the other formats Docling renders as pages.
   The provider receives only those pages as images, but every page of a PDF that pdf-inspector rates as scanned or cannot classify, and every page while `conversion.ocr.skip_native_text` is off.
