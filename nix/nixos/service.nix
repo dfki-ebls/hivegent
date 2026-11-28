@@ -25,7 +25,6 @@ let
     lib.optionalAttrs cfg.torchCompile { enableTorchCompile = true; }
     // lib.optionalAttrs (cfg.plugins != [ ]) { inherit (cfg) plugins; };
   package = if packageOverrides == { } then cfg.package else cfg.package.override packageOverrides;
-  egressProxy = cfg.egressProxy.package.onLoopback cfg.egressProxy.port;
   searxPort = config.services.searx.settings.server.port or 8888;
   hivegent = lib.getExe' package "hivegent";
 
@@ -145,23 +144,6 @@ in
         Port `hivegent serve` listens on. Mirrored into the systemd
         `SocketBindAllow`.
       '';
-    };
-
-    egressProxy = {
-      package = lib.mkPackageOption pkgs "smokescreen" {
-        default = null;
-        extraDescription = ''
-          Defaults to the Smokescreen package built by the hivegent flake.
-        '';
-      };
-
-      port = lib.mkOption {
-        type = lib.types.port;
-        default = cfg.egressProxy.package.passthru.defaultPort;
-        description = ''
-          Loopback port for the SSRF-safe outbound HTTP CONNECT proxy.
-        '';
-      };
     };
 
     allowedAddresses = lib.mkOption {
@@ -444,7 +426,9 @@ in
         environment.systemPackages = [ manage ];
 
         services.hivegent.settings.data_dir = lib.mkDefault "/var/lib/hivegent";
-        services.hivegent.settings.security.egress_proxy_url = lib.mkDefault egressProxy.url;
+        services.hivegent.settings.security.egress_proxy_url = lib.mkDefault config.services.smokescreen.url;
+
+        services.smokescreen.enable = true;
 
         # The upload limits are the single source of truth: feed them to the
         # backend enforcer here (mkDefault, so a direct `settings.limits`
@@ -460,10 +444,10 @@ in
           wantedBy = [ "multi-user.target" ];
           after = [
             "network.target"
-            "hivegent-egress-proxy.service"
+            "smokescreen.service"
             "hivegent-fetch.service"
           ];
-          requires = [ "hivegent-egress-proxy.service" ];
+          requires = [ "smokescreen.service" ];
           # A failed fetch leaves the models already cached, and one still
           # missing fails where it is loaded, naming it.
           wants = [ "hivegent-fetch.service" ];
@@ -503,25 +487,6 @@ in
           };
         };
 
-        systemd.services.hivegent-egress-proxy = {
-          description = "Hivegent SSRF-safe outbound proxy";
-          wantedBy = [ "multi-user.target" ];
-          after = [ "network.target" ];
-
-          serviceConfig = hardening // {
-            Type = "exec";
-            DynamicUser = true;
-            Restart = "on-failure";
-            RestartSec = 5;
-            ExecStart = lib.getExe egressProxy.package;
-            SocketBindAllow = "tcp:${toString cfg.egressProxy.port}";
-          };
-
-          unitConfig = {
-            StartLimitBurst = 5;
-            StartLimitIntervalSec = 600;
-          };
-        };
         # Downloads the models the configured pipelines and local retrieval
         # load, once per configuration, since it stays active until a rebuild
         # changes it, or until `systemctl restart hivegent-fetch`.

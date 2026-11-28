@@ -64,10 +64,10 @@ let
     });
 
   # bombon's Go producer leaves license detection off, since resolving a
-  # license means fetching the module and Go serves neither its graph nor its
-  # licenses out of a `vendor/` tree. The package's `goModuleCache` is that
-  # fetch, offline. Detected licenses land under `evidence`, where a license
-  # matched by its text rather than read from a declaration belongs.
+  # license means fetching the module. The package's module proxy cache
+  # (`goModules`) is that fetch, offline. Detected licenses land under
+  # `evidence`, where a license matched by its text rather than read from a
+  # declaration belongs.
   goSbom =
     package:
     withVendoredSbom package
@@ -77,7 +77,7 @@ let
           package.go
         ];
         GOFLAGS = "-mod=mod";
-        GOPROXY = "file://${package.goModuleCache}";
+        GOPROXY = "file://${package.goModules}";
         GOSUMDB = "off";
       }
       ''

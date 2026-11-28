@@ -6,5 +6,6 @@
     ./service.nix
     ./caddy.nix
     ./bridge.nix
+    ./smokescreen.nix
   ];
 }

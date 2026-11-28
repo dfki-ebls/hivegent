@@ -40,8 +40,6 @@
   httpPort ? 8080,
   # Backend bind port, loopback-only, never exposed. Caddy is the only ingress.
   backendPort ? 8000,
-  # Loopback-only Smokescreen port used by untrusted outbound HTTP clients.
-  egressProxyPort ? smokescreen.passthru.defaultPort,
   # Run the chat bridge (Vercel Chat SDK) as a third supervised service and route
   # `/api/webhooks/*` to it. Requires the `bridge` package. Its config comes from
   # a mounted `${dataDir}/bridge-config.json` plus `hivegent-bridge.*` secrets.
@@ -56,7 +54,8 @@ let
   # `docsPath` is the single source of truth: the vhost routes on it, while the
   # book's `site-url` is slash-terminated.
   handbook = if docs == null then null else docs.override { sitePath = "${docsPath}/"; };
-  egressProxy = smokescreen.onLoopback egressProxyPort;
+  # Smokescreen's own port, on loopback alone.
+  egressProxyPort = 4750;
 
   # Rebuilt with the container, like /tmp, which stays in its writable layer
   # rather than a tmpfs, since an upload or an extracted archive may outgrow memory.
@@ -126,7 +125,7 @@ let
       CREDENTIALS_DIRECTORY = credentialsDirectory;
       HF_HUB_OFFLINE = "1";
       HIVEGENT_DATA_DIR = dataDir;
-      HIVEGENT_SECURITY__EGRESS_PROXY_URL = egressProxy.url;
+      HIVEGENT_SECURITY__EGRESS_PROXY_URL = "http://127.0.0.1:${toString egressProxyPort}";
     }
   );
 
@@ -211,7 +210,7 @@ let
       restart-limit-count = 60;
     };
     egress-proxy = daemon // {
-      command = lib.getExe egressProxy.package;
+      command = "${lib.getExe smokescreen} --listen-ip 127.0.0.1 --listen-port ${toString egressProxyPort}";
     };
     caddy = daemon // {
       command = "${caddyStart}";

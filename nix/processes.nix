@@ -5,8 +5,8 @@
   perSystem =
     { pkgs, config, ... }:
     let
-      smokescreen = config.packages.smokescreen;
-      egressProxy = smokescreen.onLoopback smokescreen.defaultPort;
+      # Smokescreen's own port, on loopback alone.
+      egressProxyPort = 4750;
       searxngPort = 8888;
     in
     {
@@ -57,7 +57,7 @@
             # The dev stack owns the proxy port, so it also states the URL
             # rather than relying on the backend's compiled-in default.
             environment = [
-              "HIVEGENT_SECURITY__EGRESS_PROXY_URL=${egressProxy.url}"
+              "HIVEGENT_SECURITY__EGRESS_PROXY_URL=http://127.0.0.1:${toString egressProxyPort}"
               "HIVEGENT_TOOLS__SEARCH_URL=http://127.0.0.1:${toString searxngPort}"
               ''HIVEGENT_SECURITY__WEB_URLS__ALLOW_HOSTS=["*"]''
             ];
@@ -80,7 +80,7 @@
               failure_threshold = 60;
             };
           };
-          egress-proxy.command = "exec ${lib.getExe egressProxy.package}";
+          egress-proxy.command = "exec ${lib.getExe config.packages.smokescreen} --listen-ip 127.0.0.1 --listen-port ${toString egressProxyPort}";
           # Gate the dev server on a ready backend so the SPA's startup fetches
           # never hit a booting backend and flood the proxy with ECONNREFUSED.
           frontend = {

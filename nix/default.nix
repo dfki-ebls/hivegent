@@ -24,10 +24,10 @@
       services.hivegent = {
         package = lib.mkDefault perSystem.config.packages.backend;
         bridge.package = lib.mkDefault perSystem.config.packages.bridge;
-        egressProxy.package = lib.mkDefault perSystem.config.packages.smokescreen;
         caddy.frontend = lib.mkDefault perSystem.config.packages.frontend;
         caddy.docs = lib.mkDefault (perSystem.config.packages.docs.override { sitePath = docsSite; });
       };
+      services.smokescreen.package = lib.mkDefault perSystem.config.packages.smokescreen;
     }
   );
 
