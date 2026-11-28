@@ -37,26 +37,16 @@ def _main() -> None:
 
 
 @app.command()
-def migrate(
-    revision: Annotated[
-        str,
-        typer.Argument(
-            help="Revision to upgrade to; defaults to 'head'. Pass a specific "
-            "hash to stop at that point."
-        ),
-    ] = "head",
-) -> None:
-    """Upgrade the configured database with Alembic's migrations.
+def migrate() -> None:
+    """Upgrade the configured database to the latest revision, such as in a maintenance window.
 
-    The API server upgrades the database automatically on startup, so this
-    command is only needed for ad-hoc operator use, such as applying
-    migrations in a maintenance window.  It never downgrades.
+    Every start upgrades it too, and so does every command that runs alone,
+    so this is for ad-hoc use only.  Like those, it first settles the
+    workspace changes a crashed server left, verifies the schema after, never
+    downgrades, and refuses while a server runs on the database.
     """
-    from alembic import command
-
-    from .db.migrations import build_alembic_config
-
-    command.upgrade(build_alembic_config(), revision)
+    _on_host(_nothing)
+    typer.echo("The database is at the latest revision.")
 
 
 @app.command()
@@ -81,24 +71,38 @@ def fetch() -> None:
     asyncio.run(run())
 
 
-def _on_host[T](run: Callable[[], Awaitable[T]], *, exclusive: bool = True) -> T:
-    """Run *run* on the configured database, while no server runs on it when *exclusive*, ending the command on a refusal."""
-    from contextlib import nullcontext
+async def _nothing() -> None:
+    """Do nothing beyond what every command running alone does first."""
 
+
+def _on_host[T](run: Callable[[], Awaitable[T]], *, exclusive: bool = True) -> T:
+    """Run *run* on the configured database, ending the command with exit status 1 on a refusal.
+
+    An *exclusive* command runs only while no server does, after preparing
+    the data as a start does (:func:`~hivegent.preparation.prepare_data`).
+    """
     from .db import engine_lifespan
     from .db.engine import ServerRunning, no_server_running
+    from .preparation import prepare_data
+    from .tools.changes import ChangeRefused
 
     async def hosted() -> T:
-        async with (
-            engine_lifespan(),
-            no_server_running() if exclusive else nullcontext(),
-        ):
-            return await run()
+        async with engine_lifespan():
+            if not exclusive:
+                return await run()
+
+            async with no_server_running():
+                await prepare_data()
+
+                return await run()
 
     try:
         return asyncio.run(hosted())
     except (ServerRunning, ValueError) as exc:
         typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    except ChangeRefused as exc:
+        typer.echo(exc.detail, err=True)
         raise typer.Exit(1) from exc
 
 
@@ -111,18 +115,40 @@ def reindex(
         ),
     ] = None,
 ) -> None:
-    """Chunk and embed the documents again at the next start, such as to recover a workspace.
+    """Chunk and embed the documents afresh, reusing no vector, such as to recover a workspace.
 
     The index follows the options of its chunkers and its embedding model by
     itself, and an update whose code chunks or embeds otherwise ships a
     migration that clears the stamps, so this is for ad-hoc use only.  It
-    clears the stamps of the documents, which the next start indexes again,
-    and refuses while a server runs on the database.
+    refuses while a server runs on the database, which then starts with the
+    index complete, and exits with status 1 when a document could not be
+    indexed, whose error the log names.
     """
-    from .db.documents import clear_content_states
+    failed = _on_host(lambda: _reindex(workspace))
 
-    count = _on_host(lambda: clear_content_states(workspace))
-    typer.echo(f"Marked {count} documents to index again at the next start.")
+    if failed:
+        typer.echo(f"{failed} documents could not be indexed, see the log.", err=True)
+        raise typer.Exit(1)
+
+    typer.echo("Reindexed every document.")
+
+
+async def _reindex(workspace: str | None) -> int:
+    """Reindex *workspace*, or every one, as a start would reconcile it, returning the documents left unindexed."""
+    from .pipelines import shutdown_pools
+    from .reconcile import reindex
+    from .retrieval import reconcile_index_state
+    from .sources.sync import prune_sources
+    from .store import HostGrant
+
+    try:
+        # As a start does, so the index fits the embedding model and no mirror without its source is indexed.
+        await reconcile_index_state()
+        await prune_sources()
+
+        return await reindex(HostGrant(), workspace)
+    finally:
+        shutdown_pools()
 
 
 async def _export(owner: str, output: Path) -> None:
@@ -268,9 +294,9 @@ def reset(
 ) -> None:
     """Wipe data on this host that no HTTP route wipes for anyone but its owner.
 
-    Runs against the configured data directory and database directly, and
-    refuses while a server runs on that database, whose caches and open
-    streams would outlive the wipe.
+    Runs against the configured data directory and database directly, after
+    preparing them as a start does, and refuses while a server runs on that
+    database, whose caches and open streams would outlive the wipe.
     'database' deletes every workspace row, which takes every document and
     chunk along, and cascades from users and groups to memory and
     conversations, but leaves the workspace files, which reconciliation then

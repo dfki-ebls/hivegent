@@ -43,7 +43,8 @@ __all__ = [
     "EntryState",
     "accessible_chunks",
     "accessible_documents",
-    "clear_content_states",
+    "clear_index",
+    "count_pending",
     "delete_document",
     "delete_subtree",
     "drop_pending_chunks",
@@ -654,21 +655,46 @@ async def pending_stems(
         )
 
 
-async def clear_content_states(workspace_key: str | None = None) -> int:
-    """Clear the stamps of the documents of a workspace, or of every one, so the next reconcile indexes them again.
+def _within(workspace_key: str | None) -> sa.ColumnElement[bool]:
+    """The documents of the workspace *workspace_key*, or of every one."""
+    return (
+        sa.true() if workspace_key is None else Document.workspace_key == workspace_key
+    )
+
+
+async def clear_index(workspace_key: str | None = None) -> int:
+    """Drop the chunks and stamps of the documents of a workspace, or of every one, so the next reconciliation chunks and embeds them afresh.
 
     Returns:
         The number of documents.
     """
-    stmt = update(Document).values(
-        content_digest=None, chunker=None, **_stat_columns(None)
-    )
-
-    if workspace_key is not None:
-        stmt = stmt.where(Document.workspace_key == workspace_key)
+    scope = _within(workspace_key)
 
     async with session() as s:
-        return affected_rows(await s.execute(stmt))
+        await s.execute(
+            delete(Chunk).where(Chunk.document_id.in_(select(Document.id).where(scope)))
+        )
+
+        return affected_rows(
+            await s.execute(
+                update(Document)
+                .where(scope)
+                .values(content_digest=None, chunker=None, **_stat_columns(None))
+            )
+        )
+
+
+async def count_pending(workspace_key: str | None = None) -> int:
+    """The number of documents of a workspace, or of every one, whose indexing is pending."""
+    async with session() as s:
+        return (
+            await s.scalar(
+                select(func.count())
+                .select_from(Document)
+                .where(_within(workspace_key), _pending())
+            )
+            or 0
+        )
 
 
 async def delete_document(store: Workspace, reference: str, *, s: AsyncSession) -> bool:

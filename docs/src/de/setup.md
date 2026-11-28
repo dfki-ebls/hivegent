@@ -404,7 +404,10 @@ Der Zugriff richtet sich nach den Token-Claims, die Ihr Anbieter in das Access-T
   Löschungen des gesamten Deployments laufen auf dem Host mit `hivegent reset workspace`, `database` oder `factory` und verweigern sich, solange ein Server auf der Datenbank läuft.
   `hivegent reset user <id>` und `hivegent reset group <id>` löschen, was einer Person oder Gruppe gehört, während Benutzer ihre eigenen Daten unter Einstellungen, Account löschen.
   `hivegent export <id> <datei.zip>` schreibt alles, was einer Person gehört, in ein ZIP-Archiv, auch neben einem laufenden Server, während Benutzer ihre eigenen Daten, alle oder einzelne Teile, unter Einstellungen, Account herunterladen.
-  `hivegent-manage` führt jeden `hivegent`-Befehl genau so aus, wie der Dienst läuft, mit seiner Umgebung, seinen Zugangsdaten und Daten, und stoppt den Server für ein `reset` und startet ihn danach wieder.
+  `hivegent reindex [--workspace <key>]` zerlegt und bettet die Dokumente aller Arbeitsbereiche oder eines einzigen neu ein, ohne einen Vektor wiederzuverwenden, und endet mit Status 1, wenn ein Dokument nicht indexiert werden konnte.
+  `hivegent migrate` aktualisiert die Datenbank, was auch jeder Start tut.
+  Diese drei Befehle laufen allein, nachdem sie wie ein Start abgeschlossen haben, was ein abgestürzter Server hinterließ, und die Datenbank aktualisiert haben, daher verweigern sie sich, solange ein Server auf der Datenbank läuft.
+  `hivegent-manage` führt jeden `hivegent`-Befehl genau so aus, wie der Dienst läuft, mit seiner Umgebung, seinen Zugangsdaten und Daten, und stoppt den Server für `reset`, `reindex` und `migrate` und startet ihn danach wieder.
   Im Container läuft es im laufenden Container:
 
   ```sh
@@ -417,7 +420,7 @@ Der Zugriff richtet sich nach den Token-Claims, die Ihr Anbieter in das Access-T
   sudo hivegent-manage reset group engineering
   ```
 
-  `reset` verweigert sich, solange der Server auf derselben Datenbank läuft, da er dort eine Sperre hält, stoppen Sie ihn also zuerst.
+  Ohne `hivegent-manage` verweigern sich `reset`, `reindex` und `migrate`, solange der Server auf derselben Datenbank läuft, da er dort eine Sperre hält, stoppen Sie ihn also zuerst.
   Pro Datenbank und Datenverzeichnis läuft ein Server, ein zweiter verweigert den Start.
 
   Eine aus der Konfiguration entfernte Quelle wird beim nächsten Start mit ihrem Spiegel gelöscht, außer sie hält Dateien, die ihre Quelle verloren hat und deren einzige Kopie der Spiegel ist.

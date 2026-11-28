@@ -404,7 +404,10 @@ Access is driven by the token claims, which your provider must include in the ac
   Deployment-wide wipes run on the host with `hivegent reset workspace`, `database`, or `factory`, and refuse while a server runs on the database.
   `hivegent reset user <id>` and `hivegent reset group <id>` wipe what one user or group owns, while users wipe their own data under Settings, Account.
   `hivegent export <id> <file.zip>` writes everything one user owns to a ZIP archive beside a running server, while users download their own data, all of it or one part, under Settings, Account.
-  `hivegent-manage` runs any `hivegent` command exactly as the service runs, with its environment, credentials, and data, and stops the server around a `reset` and starts it again.
+  `hivegent reindex [--workspace <key>]` chunks and embeds the documents of every workspace, or of one, afresh, reusing no vector, and exits with status 1 if a document could not be indexed.
+  `hivegent migrate` upgrades the database, which every start does too.
+  These three commands run alone, after settling what a crashed server left and upgrading the database as a start does, so they refuse while a server runs on the database.
+  `hivegent-manage` runs any `hivegent` command exactly as the service runs, with its environment, credentials, and data, and stops the server around `reset`, `reindex`, and `migrate` and starts it again.
   In the container, it runs inside the running one:
 
   ```sh
@@ -417,7 +420,7 @@ Access is driven by the token claims, which your provider must include in the ac
   sudo hivegent-manage reset group engineering
   ```
 
-  `reset` refuses while the server runs on the same database, since it holds a lock in it, so stop it first.
+  Run without `hivegent-manage`, `reset`, `reindex`, and `migrate` refuse while the server runs on the same database, since it holds a lock in it, so stop it first.
   One server runs per database and data directory, and a second one refuses to start.
 
   A source removed from the configuration is dropped with its mirror at the next start, unless it holds files its source lost, whose only copy is the mirror.

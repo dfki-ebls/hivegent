@@ -1,7 +1,8 @@
 # `hivegent-manage`, the one host command running the `hivegent` CLI exactly as
 # the service runs it, shared by the NixOS module and the container image.
-# Commands that refuse while a server runs on the database, `reset`, stop the
-# backend around them and start it again if it ran.
+# Commands that refuse while a server runs on the database, `migrate`,
+# `reindex`, and `reset`, stop the backend around them and start it again if
+# it ran.
 # The supervisor is the caller's: shell snippets saying how to run the CLI
 # with the service's identity and how to query, stop, and start the backend.
 { lib, writeShellApplication }:
@@ -23,7 +24,7 @@ writeShellApplication {
     ${prelude}
 
     case "''${1-}" in
-      reset) ;;
+      migrate | reindex | reset) ;;
       *) exec ${run} "$@" ;;
     esac
 

@@ -51,6 +51,7 @@ from .workspace_events import announce_workspace_changed
 __all__ = [
     "reconcile_all",
     "reconcile_store",
+    "reindex",
 ]
 
 logger = logging.getLogger(__name__)
@@ -206,17 +207,47 @@ def _disk_store_keys() -> set[str]:
     return {child.name for child in root.iterdir() if child.is_dir()}
 
 
-async def _known_stores(host: HostGrant) -> list[Workspace]:
-    """Every workspace known to SQL or present on disk, granted for writing by the *host*."""
+async def _known_stores(
+    host: HostGrant, workspace_key: str | None = None
+) -> list[Workspace]:
+    """Every workspace known to SQL or present on disk, or the one of *workspace_key*, granted for writing by the *host*.
+
+    Raises:
+        ValueError: For a *workspace_key* known to neither.
+    """
     stores: list[Workspace] = []
 
     for key in sorted(await list_workspace_keys() | _disk_store_keys()):
+        if workspace_key not in (None, key):
+            continue
+
         try:
             stores.append(host.workspace(parse_scope(key)))
         except ValueError:
             logger.warning("Ignoring unrecognised workspace directory: %s", key)
 
+    if workspace_key is not None and not stores:
+        raise ValueError(f"Unknown workspace: {workspace_key!r}")
+
     return stores
+
+
+async def _reconcile_stores(stores: Collection[Workspace]) -> Mapping[str, int]:
+    """Reconcile *stores* concurrently, each holding its own lock, see :func:`reconcile_all`."""
+
+    async def _reconcile_safe(store: Workspace) -> int | None:
+        try:
+            return await reconcile_store(store)
+        except Exception:
+            logger.exception("Reconciliation failed for %s", store.store_key)
+            return None
+
+    reports = await asyncio.gather(*(_reconcile_safe(store) for store in stores))
+    return {
+        store.store_key: report
+        for store, report in zip(stores, reports, strict=True)
+        if report is not None
+    }
 
 
 async def reconcile_all(host: HostGrant) -> Mapping[str, int]:
@@ -233,18 +264,26 @@ async def reconcile_all(host: HostGrant) -> Mapping[str, int]:
         ChangeRefused: While a change is kept, see :func:`_refuse_while_kept`.
     """
     await _refuse_while_kept()
-    stores = await _known_stores(host)
 
-    async def _reconcile_safe(store: Workspace) -> int | None:
-        try:
-            return await reconcile_store(store)
-        except Exception:
-            logger.exception("Reconciliation failed for %s", store.store_key)
-            return None
+    return await _reconcile_stores(await _known_stores(host))
 
-    reports = await asyncio.gather(*(_reconcile_safe(store) for store in stores))
-    return {
-        store.store_key: report
-        for store, report in zip(stores, reports, strict=True)
-        if report is not None
-    }
+
+async def reindex(host: HostGrant, workspace_key: str | None = None) -> int:
+    """Drop the index of every workspace, or of the one of *workspace_key*, and chunk and embed it afresh, as the *host*.
+
+    A reconciliation then indexes every document again, reusing no vector.
+    It runs only while no server does, whose searches would miss the documents meanwhile.
+
+    Returns:
+        The number of documents left unindexed, whose failure is logged.
+
+    Raises:
+        ChangeRefused: While a change is kept, see :func:`_refuse_while_kept`.
+        ValueError: For an unknown *workspace_key*.
+    """
+    await _refuse_while_kept()
+    stores = await _known_stores(host, workspace_key)
+    await db_documents.clear_index(workspace_key)
+    _ = await _reconcile_stores(stores)
+
+    return await db_documents.count_pending(workspace_key)

@@ -114,7 +114,8 @@ def upgrade() -> None:
 
 The boot migrates before it reconciles the index, so the next start chunks and embeds every document again, and operators run nothing.
 
-`hivegent migrate [<revision>]` and the standard `alembic` subcommands work for ad-hoc use.
+`hivegent migrate` upgrades to the latest revision for ad-hoc use, such as in a maintenance window, and the standard `alembic` subcommands work in development.
+Every host command that runs alone (`migrate`, `reindex`, `reset`) first prepares the data as a start does (`preparation.prepare_data`): it settles the changes a crashed server left, migrates, and verifies the schema, and `hivegent-manage` stops the server around it.
 In production the systemd unit from [`nixosModules.default`](../nix/nixos/service.nix) migrates during startup, and a failed migration exits non-zero, which the unit restarts (`Restart = "always"`).
 
 ### cbrkit and exar come from their dev branches for now
@@ -232,7 +233,7 @@ The digest, fingerprint, and stat are stamped by `set_content_state` in the tran
 A move into another workspace drops the chunks of such pending rows in its transaction, so the destination's readers never find text the files no longer hold, and indexes them there once committed, the moved directories' entries included.
 Retrieval ranks no chunk of a pending row (`db.documents.accessible_chunks`), since a changeset commits the files and clears the digest in one transaction before the new chunks land, so text an edit removed, such as a redaction, is never served while the chunks catch up or after embedding them failed.
 The stat of unchanged content is stamped by the id of the row the indexer checked, never by its stem, which a move may have handed to another entry.
-The fingerprints cover options and the revisions of the components, so another update that chunks or embeds otherwise ships a revision clearing the stamps (see the migrations above), while `hivegent reindex [--workspace <key>]` clears them ad hoc, such as to recover one workspace.
+The fingerprints cover options and the revisions of the components, so another update that chunks or embeds otherwise ships a revision clearing the stamps (see the migrations above), while `hivegent reindex [--workspace <key>]` drops the chunks and stamps ad hoc, such as to recover one workspace, and indexes the documents again at once, reusing no vector, so the server starts with the index complete.
 A converted entry or stub also stamps the fingerprint of the converter its original was routed to (`converter`, `pipelines.converter_fingerprint`), null where unknown, which nothing compares yet, since converting again belongs in a background job rather than the boot.
 The fingerprints leave out the options exar marks `RUNTIME`, such as threads and limits, so tuning the host converts and chunks nothing again.
 A description with no prior row is stamped `origin = imported`.

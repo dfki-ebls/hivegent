@@ -1,8 +1,9 @@
 """Programmatic Alembic driver for runtime schema upgrades and checks.
 
-Exposes :func:`apply_migrations`, called from the FastAPI lifespan and
-the ``hivegent migrate`` CLI, and :func:`verify_schema`, which the lifespan
-calls next so a database whose schema drifted from the models never serves.
+Exposes :func:`apply_migrations` and :func:`verify_schema`, which every
+start and every host command running alone call in turn
+(:func:`hivegent.preparation.prepare_data`), so a database whose schema
+drifted from the models is never used.
 Builds an Alembic ``Config`` in code so no external ``alembic.ini`` is
 required at runtime, and the same ``env.py`` shipped inside the package
 handles both CLI revisions and runtime upgrades, and
@@ -51,18 +52,13 @@ def build_alembic_config() -> Config:
     return cfg
 
 
-def _upgrade_sync(revision: str) -> None:
-    command.upgrade(build_alembic_config(), revision)
+async def apply_migrations() -> None:
+    """Upgrade the database to the latest revision, never downgrading.
 
-
-async def apply_migrations(revision: str = "head") -> None:
-    """Upgrade the database to *revision* (default: ``head``).
-
-    Runs in a worker thread because Alembic's command API is synchronous
-    and the FastAPI lifespan executes inside the event loop.
+    Runs in a worker thread because Alembic's command API is synchronous.
     """
-    logger.info("Applying database migrations to %s", revision)
-    await asyncio.to_thread(_upgrade_sync, revision)
+    logger.info("Applying database migrations")
+    await asyncio.to_thread(command.upgrade, build_alembic_config(), "head")
 
 
 _RECONCILED = frozenset({Chunk.embedding.key, Chunk.tsv.key})

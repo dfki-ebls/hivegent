@@ -14,7 +14,7 @@ from ..agents.integrations import integrations_lifespan
 from ..auth import dev_user, get_current_principal
 from ..config import API_PREFIX, API_VERSION, settings
 from ..conversation_files import sweep_conversations
-from ..db import apply_migrations, engine_lifespan, verify_schema
+from ..db import engine_lifespan
 from ..db.engine import serving
 from ..delegations import delegations
 from ..files import reset_transient
@@ -23,6 +23,7 @@ from ..logging_config import configure_logging
 from ..mcp import McpApp, build_mcp_app
 from ..observability import configure_observability
 from ..pipelines import check_pipelines, shutdown_pools
+from ..preparation import prepare_data
 from ..reconcile import reconcile_all
 from ..retrieval import reconcile_index_state, warm_index
 from ..runs import runs
@@ -32,7 +33,7 @@ from ..sources.sync import prune_sources, sources_lifespan
 from ..store import HostGrant
 from ..tools.changes import ChangeRefused
 from ..tools.entries import folds_case
-from ..workspace import recover_changesets, sweep_partials
+from ..workspace import sweep_partials
 from .access_log import install_probe_access_filter
 from .language import LanguageMiddleware
 from .maintenance import load_persisted_state
@@ -103,9 +104,7 @@ async def lifespan(app: FastAPI, mcp: McpApp | None) -> AsyncGenerator[None]:
         warm = asyncio.create_task(warm_index())
         await stack.enter_async_context(background(warm))
         # Before any commit, sweep, or reconciliation sees a half-made change.
-        await recover_changesets()
-        await apply_migrations()
-        await verify_schema()
+        await prepare_data()
         # Never awaited by the boot: the first pass walks every conversation's
         # folder and the whole data directory, which the requests the app
         # starts serving meanwhile do not wait on.
