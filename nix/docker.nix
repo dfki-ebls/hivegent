@@ -247,9 +247,7 @@ let
     };
   };
 
-  serviceDir = linkFarm "hivegent-dinit.d" (
-    lib.mapAttrs serviceFormat.generate services
-  );
+  serviceDir = linkFarm "hivegent-dinit.d" (lib.mapAttrs serviceFormat.generate services);
 
   # Caddy names the space-separated CADDY_IDP_ORIGINS in the SPA's CSP verbatim,
   # and would silently name none without them, so a Caddy whose sign-in the

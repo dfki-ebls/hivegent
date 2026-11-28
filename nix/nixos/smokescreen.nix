@@ -70,7 +70,9 @@ in
         DynamicUser = true;
         Restart = "on-failure";
         RestartSec = 5;
-        ExecStart = "${lib.getExe cfg.package} --config-file ${pkgs.callPackage ../smokescreen-config.nix { } { inherit (cfg) port settings acl; }}";
+        ExecStart = "${lib.getExe cfg.package} --config-file ${
+          pkgs.callPackage ../smokescreen-config.nix { } { inherit (cfg) port settings acl; }
+        }";
         SocketBindAllow = "tcp:${toString cfg.port}";
       };
 
