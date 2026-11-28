@@ -9,6 +9,7 @@ import pytest
 from exar.ingest import (
     Anydoc,
     Docling,
+    IncompleteConversion,
     Offloaded,
     Parsed,
     Pdftotext,
@@ -130,6 +131,20 @@ async def test_auto_falls_back_when_the_worker_crashes(
     )
 
     assert (await converter(tmp_path / "a.pdf")).markdown == "recovered"
+
+
+async def test_auto_keeps_pages_remote_ocr_left_unread_a_failure(
+    tmp_path: Path,
+) -> None:
+    """The fallback would only read less of them, so the conversion fails for a retry."""
+    converter = _Recovering(
+        _Outcome(IncompleteConversion("page 2 timed out")),
+        _Outcome(Parsed(markdown="native text only")),
+        garbled,
+    )
+
+    with pytest.raises(IncompleteConversion):
+        _ = await converter(tmp_path / "a.pdf")
 
 
 def test_auto_accepts_undeclared_extension() -> None:

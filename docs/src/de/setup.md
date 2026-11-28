@@ -90,6 +90,12 @@ service_client_id = "hivegent-bot"
   `embedding.request` geht an jede Anfrage, etwa `extra_body = { truncate_prompt_tokens = -1 }`, womit vLLM zu lange Texte selbst kürzt.
   Eine Änderung bettet die gespeicherten Chunks nicht neu ein, führen Sie also `hivegent reindex` aus, wenn sie die Vektoren verändert, wie es `truncate` und `extra_body` können.
   Nur OpenAIs eigene Modelle werden clientseitig auf ihre 8192 Tokens gekürzt, da nur ihr Tokenizer bekannt ist, daher muss jeder andere Server zu lange Texte selbst kürzen oder lehnt sie ab.
+- `conversion.ocr.model`: ein Vision-Language-OCR-Modell wie LightOnOCR, das die Bilder und die PDF-Seiten, die OCR brauchen, einzeln anstelle von Tesseract liest, das dann nur noch die übrigen Formate liest, die Docling als Seiten rendert.
+  Der Anbieter erhält nur diese Seiten als Bilder, aber jede Seite eines PDFs, das pdf-inspector als gescannt einstuft oder nicht einstufen kann, und jede Seite, solange `conversion.ocr.skip_native_text` aus ist.
+  Er wird wie jeder Anbieter erreicht, über seinen Unix-Socket aus `network.unix_sockets`, falls zugeordnet, und ohne Weiterleitungen zu folgen.
+  Eine Seite, die er nicht liest, lässt die Konvertierung scheitern, die die vorige Fassung des Dokuments behält, und die Synchronisierung einer Quelle versucht sie erneut.
+  `endpoint` nennt seinen Anbieter, mit dessen Schlüssel, `preset` Doclings Preset dafür, etwa `lightonocr3_4b`, und `model` den Namen, unter dem der Anbieter es bereitstellt, falls er von dem des Presets abweicht, während `concurrency` die gleichzeitig laufenden Seiten eines Dokuments begrenzt (standardmäßig 4).
+  Bereits konvertierte Dokumente bleiben, wie sie sind.
 - `db.url`: die PostgreSQL-Verbindungszeichenfolge.
   Die mitgelieferte Datenbank hat pgvector bereits aktiviert.
 - `db.pool_size`, `db.max_overflow` und `db.pool_timeout_seconds`: die Verbindungen, die ein Server offen hält (Standard 10), die, die er unter Last zusätzlich öffnet (Standard 10), und wie lange eine Anfrage auf eine wartet, bevor sie scheitert (Standard 30 Sekunden).

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import httpx2
 from pydantic_ai.models import DEFAULT_HTTP_TIMEOUT, get_user_agent
 
-from .config import settings
+from .config import model_settings, settings
 from .lifespan import LifespanResource
 from .security import (
     OperatorUrl,
@@ -47,7 +47,7 @@ class _Clients:
 @asynccontextmanager
 async def _open_clients() -> AsyncGenerator[_Clients]:
     """Open the web client now and close every client at the end."""
-    network = settings.network
+    network = model_settings.network
     timeout = httpx2.Timeout(
         timeout=DEFAULT_HTTP_TIMEOUT,
         connect=network.connect_timeout_seconds,
@@ -112,7 +112,8 @@ def create_trusted_http_client(
         timeout=timeout,
         headers={"User-Agent": get_user_agent()},
         unix_sockets={
-            host: str(path) for host, path in settings.network.unix_sockets.items()
+            host: str(path)
+            for host, path in model_settings.network.unix_sockets.items()
         },
         discovered=discovered,
     )

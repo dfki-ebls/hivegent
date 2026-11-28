@@ -90,6 +90,12 @@ service_client_id = "hivegent-bot"
   `embedding.request` is passed to every request, such as `extra_body = { truncate_prompt_tokens = -1 }`, with which vLLM truncates over-long texts itself.
   Changing it does not re-embed the stored chunks, so run `hivegent reindex` when the change alters the vectors, as `truncate` and `extra_body` can.
   Only OpenAI's own models are cut to their 8192 tokens client-side, since only their tokenizer is known, so another server must truncate over-long texts itself or refuses them.
+- `conversion.ocr.model`: a vision-language OCR model, such as LightOnOCR, which reads the images and the PDF pages needing OCR one by one in place of Tesseract, which then reads only the other formats Docling renders as pages.
+  The provider receives only those pages as images, but every page of a PDF that pdf-inspector rates as scanned or cannot classify, and every page while `conversion.ocr.skip_native_text` is off.
+  It is reached like any provider, over its unix socket of `network.unix_sockets` if mapped, and following no redirect.
+  A page it fails to read fails the conversion, which keeps the previous version of the document, and a source's sync retries it.
+  `endpoint` names its provider, sharing that provider's key, `preset` Docling's preset for it, such as `lightonocr3_4b`, and `model` the name the provider serves it under if it differs from the preset's, while `concurrency` bounds the pages of one document in flight (default 4).
+  The documents already converted stay as they are.
 - `db.url`: the PostgreSQL connection string.
   The bundled database has pgvector enabled.
 - `db.pool_size`, `db.max_overflow`, and `db.pool_timeout_seconds`: the connections a server keeps open (default 10), the ones it opens beyond them under load (default 10), and how long a request waits for one before it fails (default 30 seconds).

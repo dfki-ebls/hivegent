@@ -13,7 +13,7 @@ import httpx2
 from pydantic import BaseModel
 from pydantic_ai.models import DEFAULT_HTTP_TIMEOUT
 
-from ..config import reveal, settings
+from ..config import model_settings, reveal, settings
 from ..config.integrations import SourceSettings
 from ..pipelines import (
     AUTO,
@@ -73,7 +73,8 @@ class _Host:
         self.client = create_confined_client(
             policy=UrlPolicy(allow_hosts=(self.url.host, *source.hosts)),
             timeout=httpx2.Timeout(
-                DEFAULT_HTTP_TIMEOUT, connect=settings.network.connect_timeout_seconds
+                DEFAULT_HTTP_TIMEOUT,
+                connect=model_settings.network.connect_timeout_seconds,
             ),
             auth=auth,
         )

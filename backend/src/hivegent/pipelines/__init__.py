@@ -22,6 +22,7 @@ from dataclasses import dataclass, replace
 from functools import cache, partial
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from exar.ingest import (
     Anydoc,
@@ -30,6 +31,7 @@ from exar.ingest import (
     Docling,
     Email,
     Host,
+    IncompleteConversion,
     Json,
     Kreuzberg,
     MarkdownChunker,
@@ -44,6 +46,7 @@ from exar.ingest import (
     PlainText,
     ProcessPool,
     RecursiveChunker,
+    RemoteOcr,
     SemanticChunker,
     SentenceChunker,
     SyncComponent,
@@ -58,7 +61,7 @@ from exar.ingest import (
 )
 from pydantic import BaseModel
 
-from ..config import model_settings
+from ..config import model_settings, reveal
 from ..plugins.loader import LoadedPlugin, merge
 from ..shared.formats import LLM_MEDIA_TYPES, match_file_extension
 from ..shared.l10n import Localized
@@ -164,6 +167,28 @@ A task that hangs or crashes takes its worker down, which the next task replaces
 """
 
 
+def _remote_ocr() -> RemoteOcr | None:
+    """The model of `conversion.ocr.model` at the provider it names, over its socket of `network.unix_sockets` if any."""
+    config = model_settings.conversion.ocr.model
+
+    if config is None:
+        return None
+
+    provider = model_settings.llm.providers[config.endpoint]
+    socket = model_settings.network.unix_sockets.get(
+        urlsplit(provider.base_url).hostname or ""
+    )
+
+    return configure(
+        RemoteOcr,
+        config.model_dump(exclude={"endpoint"}, exclude_none=True),
+        base_url=provider.base_url,
+        api_key=reveal(provider.api_key),
+        timeout=model_settings.llm.request_timeout_seconds,
+        unix_socket=None if socket is None else str(socket),
+    )
+
+
 HOST = Host(
     executor=POOL,
     threads=model_settings.compute.threads_per_worker,
@@ -171,6 +196,7 @@ HOST = Host(
     max_image_pixels=model_settings.limits.max_image_pixels,
     ocr_languages=tuple(model_settings.conversion.ocr.languages),
     skip_ocr_with_text=model_settings.conversion.ocr.skip_native_text,
+    remote_ocr=_remote_ocr(),
     extract_assets=model_settings.conversion.extract_assets,
     device=model_settings.compute.device,
 )
@@ -565,7 +591,9 @@ _RECOVERY: Mapping[str, tuple[Parser, Callable[[Parsed], bool] | None]] = {
 }
 """The fallback of AUTO by extension, with what output of its first choice counts as degraded.
 
-A first choice that raises, crashes its worker, or times out always falls back.
+A first choice that raises, crashes its worker, or times out falls back,
+unless its remote OCR left pages unread, which the fallback would only replace
+by less text (`exar.ingest.IncompleteConversion`).
 """
 
 
@@ -588,7 +616,7 @@ class _Recovering:
 
     def _triggers(self, outcome: Parsed | Exception) -> bool:
         if isinstance(outcome, Exception):
-            return True
+            return not isinstance(outcome, IncompleteConversion)
 
         return self.degraded is not None and self.degraded(outcome)
 

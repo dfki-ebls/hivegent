@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import Field, PositiveFloat, PositiveInt
 
-from .common import Section
+from .common import ProviderEndpoint, Section
 
 __all__ = [
     "ChunkingSettings",
@@ -13,6 +13,7 @@ __all__ = [
     "IsolationSettings",
     "JobSettings",
     "OcrSettings",
+    "RemoteOcrSettings",
 ]
 
 
@@ -65,6 +66,18 @@ class ComputeSettings(Section):
         return max(1, self.num_threads // self.worker_processes)
 
 
+class RemoteOcrSettings(ProviderEndpoint):
+    """The OCR model of `exar.ingest.RemoteOcr`, served by the ``llm.providers`` entry ``endpoint`` names.
+
+    ``preset`` is Docling's preset of the model, such as ``lightonocr3_4b``,
+    while ``model`` and ``concurrency`` default to exar's.
+    """
+
+    preset: str = Field(min_length=1)
+    model: str | None = None
+    concurrency: PositiveInt | None = None
+
+
 class OcrSettings(Section):
     """Framework-agnostic OCR tunables shared by every OCR-capable backend.
 
@@ -74,11 +87,14 @@ class OcrSettings(Section):
     shell).  ``skip_native_text`` drops OCR for born-digital PDFs that
     already carry an extractable text layer (classified by pdf-inspector
     inside `exar.ingest.Docling`), while image-only or scanned PDFs fall
-    through to OCR unchanged.
+    through to OCR unchanged.  ``model`` reads the pages that need OCR in
+    place of Tesseract, and only those reach its provider, unless
+    pdf-inspector rates the whole PDF as scanned or cannot classify it.
     """
 
     languages: list[str] = ["deu", "eng"]
     skip_native_text: bool = True
+    model: RemoteOcrSettings | None = None
 
 
 class ConversionSettings(Section):

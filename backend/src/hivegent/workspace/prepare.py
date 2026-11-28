@@ -17,6 +17,7 @@ from exar.helpers import bounded_gather
 from exar.ingest import (
     Asset,
     AsyncParser,
+    IncompleteConversion,
     Parsed,
     drop_assets,
     informative,
@@ -489,7 +490,9 @@ async def _prepare_convertible(
             filepath, content, converter, conversion_pipeline
         )
     except Exception as exc:
-        if not is_auto:
+        # Pages remote OCR left unread are a failure to retry, never a stub
+        # that would replace what the entry held.
+        if not is_auto or isinstance(exc, IncompleteConversion):
             raise ChangeRefused(
                 status_code=500, detail=_conversion_failed(str(exc)).current
             ) from exc

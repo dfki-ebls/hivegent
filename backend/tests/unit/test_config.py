@@ -260,6 +260,8 @@ def test_the_fetch_path_reads_the_model_settings_alone(tmp_path: Path) -> None:
     config = tmp_path / "config.toml"
     config.write_text(
         '[transparency]\nendpoint = "x"\ndetector_path = "/d"\nreport_issuer = "https://h.test"\n'
+        '[llm.providers.gpu]\nbase_url = "https://gpu.test/v1"\n'
+        '[conversion.ocr.model]\nendpoint = "gpu"\npreset = "lightonocr3_4b"\n'
     )
     code = (
         "import hivegent.cli, hivegent.config, hivegent.local_models\n"

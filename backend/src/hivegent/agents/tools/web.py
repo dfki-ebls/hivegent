@@ -30,7 +30,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.ui.vercel_ai.response_types import DataChunk
 
-from ...config import settings
+from ...config import model_settings, settings
 from ...db.conversations import prompt_items, prompt_text
 from ...http_client import get_trusted_http_client, get_web_http_client
 from ...shared.l10n import format_bytes
@@ -60,7 +60,7 @@ def build_user_agent(contact: str | None = None) -> str:
     return f"{meta['Name']}/{meta['Version']}{suffix}"
 
 
-_user_agent = build_user_agent(settings.network.contact_email)
+_user_agent = build_user_agent(model_settings.network.contact_email)
 
 _FETCH_NOTES = (
     "Requests leave through an egress proxy, which also enforces the URL host policy."
@@ -91,7 +91,7 @@ def web_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
     correct.
     """
     session = HostSession("web", lambda: ctx.deps.web)
-    network = settings.network
+    network = model_settings.network
     tools: list[ToolFunc] = []
 
     if (search_url := _search_url) is not None and (backend := _backend) is not None:

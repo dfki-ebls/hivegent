@@ -140,7 +140,8 @@ def _api(source_id: str, config: ApiSettings) -> DataSource:
     client = create_trusted_http_client(
         config.url,
         timeout=httpx2.Timeout(
-            config.timeout_seconds, connect=settings.network.connect_timeout_seconds
+            config.timeout_seconds,
+            connect=model_settings.network.connect_timeout_seconds,
         ),
     )
     client.headers.update(config.request_headers)

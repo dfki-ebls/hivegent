@@ -9,8 +9,11 @@ from typing import Any
 
 import pytest
 from exar.ingest import Chunk, Offloaded, RecursiveChunker
+from pydantic import SecretStr
 
 from hivegent import pipelines
+from hivegent.config.compute import OcrSettings, RemoteOcrSettings
+from hivegent.config.llm import LlmProviderSettings
 from hivegent.pipelines import (
     check_pipelines,
     get_chunker,
@@ -118,6 +121,33 @@ async def test_fetching_prepares_each_local_installed_pipeline_with_its_options(
     await prepare_pipelines()
 
     assert prepared == [{"size": 512}]
+
+
+def test_the_ocr_model_is_served_by_its_provider(configure: Configure) -> None:
+    configure(
+        conversion={
+            "ocr": OcrSettings(
+                model=RemoteOcrSettings(
+                    endpoint="gpu", model="ocr", preset="lightonocr3_4b"
+                )
+            )
+        },
+        llm={
+            "providers": {
+                "gpu": LlmProviderSettings.model_validate(
+                    {"base_url": "https://gpu.test/v1", "api_key": SecretStr("k")}
+                )
+            }
+        },
+    )
+    remote = pipelines._remote_ocr()
+
+    assert remote is not None
+    assert (remote.base_url, remote.model, remote.api_key) == (
+        "https://gpu.test/v1",
+        "ocr",
+        "k",
+    )
 
 
 @pytest.mark.skipif(find_spec("docling") is None, reason="docling extra absent")

@@ -9,7 +9,7 @@ from pydantic_settings import SettingsConfigDict
 
 from .common import CatalogId
 from .compute import IsolationSettings, JobSettings
-from .infra import DatabaseSettings, NetworkSettings
+from .infra import DatabaseSettings
 from .integrations import (
     ApiSettings,
     McpServer,
@@ -65,7 +65,6 @@ class Settings(ModelSettings):
     tmp: TmpSettings = TmpSettings()
     skills: SkillSettings = SkillSettings()
     rate_limits: RateLimitSettings = RateLimitSettings()
-    network: NetworkSettings = NetworkSettings()
     jobs: JobSettings = JobSettings()
     isolation: IsolationSettings = IsolationSettings()
     db: DatabaseSettings = DatabaseSettings()

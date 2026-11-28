@@ -16,6 +16,7 @@ from pydantic_settings import (
 
 from .common import ProviderEndpoint, unknown_reference
 from .compute import ChunkingSettings, ComputeSettings, ConversionSettings
+from .infra import NetworkSettings
 from .integrations import PluginSettings
 from .limits import LimitsSettings
 from .llm import LlmSettings, MultimodalSettings
@@ -115,6 +116,8 @@ class ModelSettings(BaseSettings):
     conversion: ConversionSettings = ConversionSettings()
     chunking: ChunkingSettings = ChunkingSettings()
     limits: LimitsSettings = LimitsSettings()
+    # Read by the model clients as by every other, so the fetcher reaches their endpoints alike.
+    network: NetworkSettings = NetworkSettings()
 
     @model_validator(mode="after")
     def _check_endpoints(self) -> Self:
