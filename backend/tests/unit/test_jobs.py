@@ -47,7 +47,7 @@ async def test_job_runs_reports_stage_and_succeeds() -> None:
         ctx.set_stage("converting")
         ctx.set_progress(1, 1)
 
-    first, final = await _settle(JobManager(max_concurrency=2), work)
+    first, final = await _settle(JobManager(), work)
 
     assert first.status == "queued"
     assert final.status == "succeeded"
@@ -130,14 +130,30 @@ def test_reservations_bound_admission_until_released() -> None:
     assert manager.reserve("u1", 0) is not None
 
 
+async def test_a_slot_holds_no_other_for_the_tasks_of_its_document() -> None:
+    """A nested slot, also of a task it starts, would otherwise wait on itself."""
+    manager = JobManager(max_concurrency=1)
+
+    async def nested() -> None:
+        async with manager.document():
+            pass
+
+    async with manager.document():
+        _ = await asyncio.wait_for(
+            asyncio.gather(nested(), asyncio.create_task(nested())), 1
+        )
+
+
 async def test_a_job_queued_past_its_deadline_never_starts() -> None:
-    """Its grants expired with the token that queued it, so it fails without running."""
+    """Its grants expired with the token that queued it, so its first document fails it."""
+    manager = JobManager()
     ran: list[str] = []
 
     async def work(_ctx: JobContext) -> None:
-        ran.append("ran")
+        async with manager.document():
+            ran.append("ran")
 
-    _, final = await _settle(JobManager(), work, User("u1", expires_at=0))
+    _, final = await _settle(manager, work, User("u1", expires_at=0))
 
     assert final.status == "failed" and ran == []
 
@@ -150,8 +166,13 @@ async def test_a_request_renews_a_queued_job_if_its_token_holds_the_grants() -> 
     later = 10**10
 
     async def block(_ctx: JobContext) -> None:
-        blocked.set()
-        _ = await gate.wait()
+        async with manager.document():
+            blocked.set()
+            _ = await gate.wait()
+
+    async def convert(_ctx: JobContext) -> None:
+        async with manager.document():
+            pass
 
     _ = manager.submit(kind="x", title="b", owner=User("u0"), work=block)
     owners = {
@@ -161,7 +182,7 @@ async def test_a_request_renews_a_queued_job_if_its_token_holds_the_grants() -> 
 
     for name, owner in owners.items():
         _ = manager.submit(
-            kind="x", title="f", owner=owner, work=_noop, on_settled=settled[name].set
+            kind="x", title="f", owner=owner, work=convert, on_settled=settled[name].set
         )
 
     # Tasks start in submission order, so both queued ones hold their lease by now.

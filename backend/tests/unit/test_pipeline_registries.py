@@ -15,6 +15,7 @@ from hivegent import pipelines
 from hivegent.config.compute import OcrSettings, RemoteOcrSettings
 from hivegent.config.llm import LlmProviderSettings
 from hivegent.pipelines import (
+    LIGHT_POOL,
     check_pipelines,
     get_chunker,
     prepare_pipelines,
@@ -168,10 +169,10 @@ def test_docling_extensions_are_upstream_formats() -> None:
     assert DOCLING_EXTENSIONS <= upstream
 
 
-def test_whole_chunking_runs_inline() -> None:
+def test_whole_chunking_runs_in_the_light_pool() -> None:
     # Descriptions are chunked whole without queueing behind conversions in the pool.
     whole = get_chunker("none")
-    assert isinstance(whole, Offloaded) and whole.executor is None
+    assert isinstance(whole, Offloaded) and whole.executor is LIGHT_POOL
 
 
 def test_auto_never_routes_to_the_explicit_converters() -> None:

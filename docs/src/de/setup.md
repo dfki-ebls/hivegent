@@ -336,6 +336,7 @@ Ihre Anfrage-Spans enthalten keine Argumente der API, etwa Chat-Inhalte, und ihr
 `rate_limits.<route>` begrenzt Chat-Züge, Antworten auf Freigaben und Fragen eines Zugs (`resume`), Uploads, Transkriptionen, Generierungen und Wasserzeichenprüfungen jeder Person als Token-Bucket aus `burst` Anfragen, der mit `per_minute` nachgefüllt wird.
 Jeder Serverprozess hält eigene Buckets, hinter einem Load Balancer mit mehreren Servern erhält eine Person jede Grenze also einmal pro Server.
 `jobs.max_owner_jobs` (Standard 20) und `jobs.max_owner_spool_bytes` (Standard 2 GiB) begrenzen die unfertigen Upload-Jobs jeder Person und die Bytes, die diese zwischengespeichert auf der Platte halten, wer eine überschreitet, erhält ein 429.
+`jobs.max_concurrency` (Standard 4) begrenzt die Dokumente, die alle Jobs und Quellsynchronisierungen zusammen gleichzeitig konvertieren, am besten mindestens `compute.worker_processes`.
 `rate_limits.teams` enthält dieselben Grenzen für die Teams-Bridge, deren Buckets sich alle Teams-Benutzer teilen, weshalb `request` und `chat` standardmäßig weit höher liegen, 200 Chat-Züge auf einmal und 120 pro Minute.
 
 Das `/tmp` einer Unterhaltung wird nach `conversations.ttl_hours` ohne Aktivität gelöscht (Standard 72), einstellbar mit `HIVEGENT_CONVERSATIONS__TTL_HOURS`.

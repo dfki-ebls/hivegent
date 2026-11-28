@@ -26,6 +26,7 @@ from exar.helpers import bounded_as_completed
 from exar.text import NOT_TEXT_REASON, decode
 
 from ..config import model_settings, sanitize_document_path, settings
+from ..jobs import manager
 from ..metadata import EntryOrigin
 from ..shared.l10n import Localized, format_bytes
 from ..shared.zips import member_mtime
@@ -471,23 +472,26 @@ async def process_collection(
     with tempfile.TemporaryDirectory() as tmp_dir:
         extract_root = Path(tmp_dir)
 
-        try:
-            await asyncio.to_thread(_extract, archive_path, extract_root)
-        except (zipfile.BadZipFile, zlib.error) as exc:
-            raise ChangeRefused(
-                status_code=400, detail=_extract_failed(str(exc)).current
-            ) from exc
+        # Planning reads the workspace, which a job does only in a document slot.
+        async with manager.document():
+            try:
+                await asyncio.to_thread(_extract, archive_path, extract_root)
+            except (zipfile.BadZipFile, zlib.error) as exc:
+                raise ChangeRefused(
+                    status_code=400, detail=_extract_failed(str(exc)).current
+                ) from exc
 
-        plan = await _plan_collection(
-            store.workspace_dir(),
-            extract_root,
-            [
-                path
-                for path in _content_relative_paths(extract_root)
-                if Part.of(path).kind not in CASE_BASE_KINDS
-            ],
-            dest_dir,
-        )
+            plan = await _plan_collection(
+                store.workspace_dir(),
+                extract_root,
+                [
+                    path
+                    for path in _content_relative_paths(extract_root)
+                    if Part.of(path).kind not in CASE_BASE_KINDS
+                ],
+                dest_dir,
+            )
+
         failed.extend(plan.dropped)
         total = plan.total
 
@@ -501,33 +505,38 @@ async def process_collection(
         ) -> tuple[_PlannedUpload, BaseException | None]:
             # Failures are returned, not raised, so one bad file never aborts the
             # batch, while a cancel still propagates and drops the upload.
+            p, original = planned.entry, planned.original
+
             try:
-                p = planned.entry
-                content_bytes = planned.content
-                if content_bytes is None:
-                    content_bytes = await asyncio.to_thread(
-                        (extract_root / p.relative_path).read_bytes
+                async with manager.document():
+                    content_bytes = planned.content
+
+                    if content_bytes is None:
+                        content_bytes = await asyncio.to_thread(
+                            (extract_root / p.relative_path).read_bytes
+                        )
+
+                    companion = (
+                        None
+                        if original is None
+                        else (
+                            original.safe,
+                            await asyncio.to_thread(
+                                (extract_root / original.relative_path).read_bytes
+                            ),
+                        )
                     )
-                companion = (
-                    (
-                        planned.original.safe,
-                        await asyncio.to_thread(
-                            (extract_root / planned.original.relative_path).read_bytes
-                        ),
+                    await upload(
+                        store,
+                        p.safe,
+                        content_bytes,
+                        origin="collection",
+                        companion=companion,
+                        modified_at=planned.modified_at(extract_root),
                     )
-                    if planned.original is not None
-                    else None
-                )
-                await upload(
-                    store,
-                    p.safe,
-                    content_bytes,
-                    origin="collection",
-                    companion=companion,
-                    modified_at=planned.modified_at(extract_root),
-                )
             except Exception as exc:  # noqa: BLE001
                 return planned, exc
+
             return planned, None
 
         # Seed the counter (drops already included) before the first conversion
@@ -540,7 +549,7 @@ async def process_collection(
         # companions are already folded into their owner's upload.  Leaving the
         # block, also when the consumer closes this generator, cancels and
         # awaits the uploads still in flight.
-        limit = settings.jobs.collection_concurrency
+        limit = settings.jobs.max_concurrency
         async with bounded_as_completed(
             plan.uploads, _run_upload, limit=limit
         ) as results:

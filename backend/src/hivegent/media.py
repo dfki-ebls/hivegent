@@ -12,12 +12,15 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
-from exar.ingest import ProcessPool
+from exar.ingest import ProcessPool, preload_workers
 
 from .config import settings
 from .shared.formats import media_type
 
 __all__ = ["ISOLATED", "guess_image_media_type", "source_on_disk"]
+
+# Before any pool started a worker.
+preload_workers()
 
 ISOLATED = ProcessPool(
     settings.isolation.max_workers,

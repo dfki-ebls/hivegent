@@ -1,7 +1,7 @@
 """Generic in-process background-job framework.
 
 A reusable layer for running asynchronous work off the request path with
-live status, bounded concurrency, cooperative cancellation, and a
+live status, bounded document concurrency, cooperative cancellation, and a
 per-owner event feed.  A feature submits a coroutine plus metadata; the
 manager runs it as an :class:`asyncio.Task`, tracks its lifecycle, and
 broadcasts every state change to subscribers (the SSE feed consumes
@@ -29,6 +29,7 @@ import contextlib
 import logging
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import partial
 from types import MappingProxyType
@@ -37,7 +38,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
 
-from .auth import leases
+from .auth import Lease, leases
 from .config import settings
 from .shared.l10n import Localized
 from .store import User
@@ -272,12 +273,23 @@ class Reservation:
     spooled: int
 
 
+_JOB: ContextVar[tuple[_Job, Lease] | None] = ContextVar("_JOB", default=None)
+"""The job the current task runs and the lease of its owner, which its first document slot checks."""
+
+_SLOT: ContextVar[bool] = ContextVar("_SLOT", default=False)
+"""Whether the current task, or the one that started it, holds a document slot."""
+
+
 @dataclass(slots=True)
 class JobManager:
     """In-memory registry that runs, tracks, and broadcasts jobs.
 
     Instantiable so tests get an isolated manager; the process shares the
     module-level :data:`manager` singleton.
+    Jobs start at once, while ``max_concurrency`` bounds the documents they and
+    every source sync process at a time (:meth:`document`), so a job of one file
+    and a collection of many share the same slots.  A job reads and writes the
+    workspaces only inside a slot, whose first one checks its lease.
     """
 
     max_concurrency: int = field(default_factory=lambda: settings.jobs.max_concurrency)
@@ -367,15 +379,41 @@ class JobManager:
             if (event := event_for(subscription.follows)) is not None:
                 _enqueue(queue, event)
 
-    async def _run(self, job: _Job, work: JobWork, owner: User) -> None:
-        with leases.hold(owner) as lease:
-            async with self._semaphore:
+    @contextlib.asynccontextmanager
+    async def document(self) -> AsyncGenerator[None]:
+        """Hold one of the ``max_concurrency`` slots of a document, from reading it through embedding its chunks.
+
+        Re-entrant: inside a slot, and in the tasks started there, which work on
+        the same document, it holds no other.  The first slot of a job starts
+        it, unless the lease of its owner lapsed while it was queued, which
+        fails it instead.
+        """
+        if _SLOT.get():
+            yield
+            return
+
+        async with self._semaphore:
+            if (queued := _JOB.get()) is not None and queued[0].status == "queued":
+                job, lease = queued
+
                 if lease.expired:
                     raise PermissionError(_AUTHORIZATION_EXPIRED.current)
 
                 job.status = "running"
                 self._touch(job)
-                await work(JobContext(job, self._touch))
+
+            token = _SLOT.set(True)
+
+            try:
+                yield
+            finally:
+                _SLOT.reset(token)
+
+    async def _run(self, job: _Job, work: JobWork, owner: User) -> None:
+        with leases.hold(owner) as lease:
+            # The task's own context, which the tasks of its documents copy.
+            _JOB.set((job, lease))
+            await work(JobContext(job, self._touch))
 
     def _settle(
         self,

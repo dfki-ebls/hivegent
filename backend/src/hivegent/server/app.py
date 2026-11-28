@@ -22,7 +22,7 @@ from ..http_client import shared_http_client_lifespan
 from ..logging_config import configure_logging
 from ..mcp import McpApp, build_mcp_app
 from ..observability import configure_observability
-from ..pipelines import POOL, check_pipelines
+from ..pipelines import check_pipelines, shutdown_pools
 from ..reconcile import reconcile_all
 from ..retrieval import reconcile_index_state, warm_index
 from ..runs import runs
@@ -127,8 +127,8 @@ async def lifespan(app: FastAPI, mcp: McpApp | None) -> AsyncGenerator[None]:
                     yield
         finally:
             # Tear down the persistent converter and chunker worker processes,
-            # a no-op if the pool was never used.
-            POOL.shutdown(wait=False, cancel_futures=True)
+            # a no-op for a pool that was never used.
+            shutdown_pools(wait=False, cancel_futures=True)
 
 
 def _validate_auth_settings(*, dev: bool) -> None:

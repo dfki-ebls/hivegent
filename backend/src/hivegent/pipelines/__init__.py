@@ -6,7 +6,7 @@ over what the host tells every pipeline (`HOST`).
 The registries merge the built-in pipelines with every enabled plugin's.
 Every registration is static metadata and exar imports each backend on its first call,
 so listing and routing import no backend.
-The synchronous exar components run in the worker pool (`POOL`), which isolates their native crashes.
+The synchronous exar components run in the worker pool (`POOL`), the cheap ones in `LIGHT_POOL`, which isolate their native crashes.
 
 `auto` is no registration but a choice made per file: conversion routes by
 the extensions each converter declares for it, with a fallback for the documents its first choice mishandles,
@@ -83,6 +83,7 @@ __all__ = [
     "CONVERTERS",
     "DEFAULT_CHUNKING",
     "HOST",
+    "LIGHT_POOL",
     "NO_CHUNKING",
     "PLAIN_TEXT",
     "POOL",
@@ -97,6 +98,7 @@ __all__ = [
     "plain_text",
     "prepare_pipelines",
     "resolve_auto_pipeline",
+    "shutdown_pools",
 ]
 
 logger = logging.getLogger(__name__)
@@ -122,13 +124,14 @@ _ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
 class _Workers(Executor):
-    """The worker processes of a lifespan, a fresh `ProcessPool` for the first task after a shutdown.
+    """The worker processes of a lifespan, a fresh `ProcessPool` of *start* for the first task after a shutdown.
 
     The pipelines are built once with this executor, while each server lifespan
     shuts down the pool its tasks started.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, start: Callable[[], ProcessPool]) -> None:
+        self._start = start
         self._pool: ProcessPool | None = None
         self._lock = threading.Lock()
 
@@ -138,16 +141,7 @@ class _Workers(Executor):
         """Schedules a call on the pool of the current lifespan, starting it if there is none."""
         with self._lock:
             if self._pool is None:
-                self._pool = ProcessPool(
-                    model_settings.compute.worker_processes,
-                    timeout=model_settings.compute.task_timeout_seconds,
-                    max_tasks=model_settings.compute.worker_max_tasks,
-                    initializer=partial(
-                        limit_worker,
-                        model_settings.compute.threads_per_worker,
-                        model_settings.limits.max_image_pixels,
-                    ),
-                )
+                self._pool = self._start()
 
             return self._pool.submit(fn, *args, **kwargs)
 
@@ -160,11 +154,43 @@ class _Workers(Executor):
             pool.shutdown(wait, cancel_futures=cancel_futures)
 
 
-POOL = _Workers()
+def _pool(processes: int, threads: int, max_tasks: int | None = None) -> ProcessPool:
+    """A pool of *processes* of *threads* each, under the limits of the settings."""
+    return ProcessPool(
+        processes,
+        timeout=model_settings.compute.task_timeout_seconds,
+        max_tasks=max_tasks,
+        initializer=partial(
+            limit_worker, threads, model_settings.limits.max_image_pixels
+        ),
+    )
+
+
+POOL = _Workers(
+    lambda: _pool(
+        model_settings.compute.worker_processes,
+        model_settings.compute.threads_per_worker,
+        model_settings.compute.worker_max_tasks,
+    )
+)
 """The persistent worker processes of the synchronous pipelines, whose models stay warm in them.
 
 A task that hangs or crashes takes its worker down, which the next task replaces.
 """
+
+LIGHT_POOL = _Workers(lambda: _pool(model_settings.compute.light_processes, 1))
+"""The worker processes of the cheap pipelines, which load no model.
+
+They keep the GIL of the server free, and never queue behind conversions or
+count toward a worker's `worker_max_tasks`, whose replacement reloads the
+conversion models.
+"""
+
+
+def shutdown_pools(*, wait: bool = True, cancel_futures: bool = False) -> None:
+    """Shuts down the worker processes of the current lifespan."""
+    for pool in (POOL, LIGHT_POOL):
+        pool.shutdown(wait, cancel_futures=cancel_futures)
 
 
 def _remote_ocr() -> RemoteOcr | None:
@@ -237,17 +263,13 @@ def _decides() -> bool:
     return decision_llm() is not None
 
 
-def _threaded[A, R](
+def _light[A, R](
     cls: type[SyncComponent[A, R]], /, **defaults: Any
 ) -> Callable[[Mapping[str, Any], Host], Offloaded[A, R]]:
-    """Builds the cheap *cls* with *defaults* to run in a thread rather than a worker process.
-
-    So it never queues behind conversions or counts toward a worker's
-    `worker_max_tasks`, whose replacement reloads the conversion models.
-    """
+    """Builds the cheap *cls* with *defaults* to run in `LIGHT_POOL`."""
     build = offloaded(cls, **defaults)
 
-    return lambda options, host: build(options, replace(host, executor=None))
+    return lambda options, host: build(options, replace(host, executor=LIGHT_POOL))
 
 
 def _coref(options: Mapping[str, Any], host: Host) -> AsyncChunker:
@@ -358,7 +380,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
                 en="Emails with their subject, senders, recipients, date, body, and attachment names",
                 de="E-Mails mit Betreff, Absendern, Empfängern, Datum, Text und Namen der Anhänge",
             ),
-            build=_threaded(Email),
+            build=_light(Email),
             extensions=frozenset({".eml"}),
             dependencies=("markdownify",),
         ),
@@ -368,7 +390,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
                 en="JSON and JSON Lines as tables, a row per object and a column per key",
                 de="JSON und JSON Lines als Tabellen, eine Zeile je Objekt und eine Spalte je Schlüssel",
             ),
-            build=_threaded(Json),
+            build=_light(Json),
             extensions=frozenset({".json", ".jsonl", ".ndjson"}),
         ),
         "llm": ConverterPipeline(
@@ -395,7 +417,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
                 en="Keep the full document as a single chunk",
                 de="Behält das gesamte Dokument als einen einzigen Chunk",
             ),
-            build=_threaded(Whole),
+            build=_light(Whole),
         ),
         "token": Pipeline(
             label=Localized(en="Token", de="Token"),
@@ -403,7 +425,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
                 en="Fixed token-count chunks for uniform processing",
                 de="Chunks mit fester Tokenanzahl für eine gleichmäßige Verarbeitung",
             ),
-            build=_threaded(TokenChunker),
+            build=_light(TokenChunker),
         ),
         "sentence": Pipeline(
             label=Localized(en="Sentence", de="Satz"),
@@ -411,7 +433,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
                 en="Respects sentence boundaries, good for prose and plain text",
                 de="Berücksichtigt Satzgrenzen, gut für Fließtext und reinen Text",
             ),
-            build=_threaded(SentenceChunker),
+            build=_light(SentenceChunker),
         ),
         "table": Pipeline(
             label=Localized(en="Table", de="Tabelle"),
@@ -419,7 +441,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
                 en="Splits a table into chunks of rows that repeat its header, good for spreadsheets",
                 de="Teilt eine Tabelle in Chunks aus Zeilen, die ihre Kopfzeile wiederholen, gut für Tabellenkalkulationen",
             ),
-            build=_threaded(TableChunker),
+            build=_light(TableChunker),
         ),
         "recursive": Pipeline(
             label=Localized(en="Recursive", de="Rekursiv"),
@@ -427,7 +449,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
                 en="Splits by paragraphs, then sentences, then words, until chunks fit",
                 de="Teilt nach Absätzen, dann Sätzen, dann Wörtern, bis die Chunks passen",
             ),
-            build=_threaded(RecursiveChunker),
+            build=_light(RecursiveChunker),
         ),
         "markdown": Pipeline(
             label=Localized(en="Markdown", de="Markdown"),
@@ -435,7 +457,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
                 en="Splits Markdown by its sections and blocks, such as paragraphs, lists, and tables",
                 de="Teilt Markdown nach Abschnitten und Blöcken wie Absätzen, Listen und Tabellen",
             ),
-            build=_threaded(MarkdownChunker),
+            build=_light(MarkdownChunker),
         ),
         "markdown-context": Pipeline(
             label=Localized(en="Markdown with Context", de="Markdown mit Kontext"),
@@ -443,7 +465,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
                 en="Like Markdown, every chunk starting with the headings of its sections so it reads on its own",
                 de="Wie Markdown, wobei jeder Chunk mit den Überschriften seiner Abschnitte beginnt und so für sich verständlich ist",
             ),
-            build=_threaded(MarkdownChunker, context=True),
+            build=_light(MarkdownChunker, context=True),
         ),
         # Only once the operator opts in with `llm.decision`, which judges every boundary.
         "markdown-coref": Pipeline(

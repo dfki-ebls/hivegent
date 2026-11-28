@@ -70,13 +70,13 @@ def fetch() -> None:
     to either and without the secrets of the rest, as the NixOS module does.
     """
     from .local_models import prepare_local_models
-    from .pipelines import POOL, prepare_pipelines
+    from .pipelines import prepare_pipelines, shutdown_pools
 
     async def run() -> None:
         try:
             _ = await asyncio.gather(prepare_pipelines(), prepare_local_models())
         finally:
-            POOL.shutdown()
+            shutdown_pools()
 
     asyncio.run(run())
 

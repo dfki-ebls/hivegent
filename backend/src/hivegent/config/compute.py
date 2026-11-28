@@ -48,6 +48,8 @@ class ComputeSettings(Section):
     before its worker is killed and replaced, so a hanging converter never pins a worker,
     and ``worker_max_tasks`` the tasks a worker runs before it is replaced against leaks,
     each ``None`` for unlimited.
+    ``light_processes`` sizes the pool of the cheap pipelines, one thread each
+    (see `hivegent.pipelines.LIGHT_POOL`).
     """
 
     num_threads: PositiveInt = 8
@@ -55,6 +57,7 @@ class ComputeSettings(Section):
     worker_processes: int = Field(default=1, ge=1)
     task_timeout_seconds: PositiveFloat | None = 1800.0
     worker_max_tasks: PositiveInt | None = 200
+    light_processes: PositiveInt = 2
     device: Device = "cpu"
 
     @property
@@ -137,21 +140,19 @@ class ChunkingSettings(Section):
 class JobSettings(Section):
     """Background-job manager tunables.
 
-    ``max_concurrency`` caps how many jobs (uploads, collections, bulk ops)
-    convert and index at once; ``collection_concurrency`` is the inner cap on how
-    many files one collection import processes at once, since a collection is a
-    single job that would otherwise walk its files one at a time.  Both stay
-    modest because the actual parallelism is bounded by
-    :attr:`ComputeSettings.worker_processes` (the conversion/chunking pool) and
-    the CPU-bound embedding stage.  ``retain_seconds`` is how long a finished job
+    ``max_concurrency`` caps how many documents every job (uploads,
+    collections, bulk ops) and source sync together convert at once, a slot
+    held through a document's conversion and the description of its images.
+    Size it at or above :attr:`ComputeSettings.worker_processes`, so the
+    worker pool stays busy while documents wait on remote models.
+    ``retain_seconds`` is how long a finished job
     stays visible before it is pruned; ``queue_maxsize`` bounds each subscriber's
     snapshot queue so a stalled SSE consumer cannot leak memory.
     ``max_owner_jobs`` and ``max_owner_spool_bytes`` bound the unfinished upload
     jobs of one user and the bytes they hold spooled on disk, refusing more with 429.
     """
 
-    max_concurrency: PositiveInt = 3
-    collection_concurrency: PositiveInt = 4
+    max_concurrency: PositiveInt = 4
     retain_seconds: float = 3600.0
     queue_maxsize: int = 1024
     max_owner_jobs: PositiveInt = 20

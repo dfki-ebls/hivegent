@@ -631,7 +631,7 @@ async def _index_all(pending: Sequence[Sequence[_Indexing]]) -> Exception | None
         for group in pending
     )
     failures = await bounded_gather(
-        filter(None, groups), _index_entry, limit=settings.jobs.collection_concurrency
+        filter(None, groups), _index_entry, limit=settings.jobs.max_concurrency
     )
 
     return next((failure for failure in failures if failure is not None), None)
@@ -775,7 +775,7 @@ async def apply_changeset(
             and (store := effect.target.root.store) is not None
         }
         done = await bounded_gather(
-            converting.values(), _convert, limit=settings.jobs.collection_concurrency
+            converting.values(), _convert, limit=settings.jobs.max_concurrency
         )
         converted = dict(zip(converting, done, strict=True))
 

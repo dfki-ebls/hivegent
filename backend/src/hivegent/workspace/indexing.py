@@ -269,7 +269,7 @@ async def sync_entries_from_disk(
                 return False
 
         changed = await bounded_gather(
-            stale, sync, limit=settings.jobs.collection_concurrency
+            stale, sync, limit=settings.jobs.max_concurrency
         )
 
         return sum(changed)

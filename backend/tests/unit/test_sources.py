@@ -384,17 +384,17 @@ async def test_a_sync_downloads_again_what_the_mirror_lost_from_a_full_listing(
     assert report.downloaded == 1 and memory.cursors == [None]
 
 
-async def test_a_sync_bisects_a_failed_batch(
+async def test_a_sync_lands_every_file_on_its_own(
     source: catalog.MirroredSource, state: State, memory: Memory
 ) -> None:
-    """One bad file costs only its halves."""
+    """One bad file fails alone, while the others land in commits of their own."""
     memory.files.update({f"{n}.md": b"# N" for n in range(4)})
     state.rejected = {"3.md"}
 
     report = await sync.sync_source(source, HostGrant(), DUE)
 
     assert (report.downloaded, report.failed) == (3, 1)
-    assert [size for size in state.puts if size] == [4, 2, 2, 1, 1]
+    assert [size for size in state.puts if size] == [1, 1, 1, 1]
     assert sorted(state.items) == ["0.md", "1.md", "2.md"]
 
 

@@ -216,12 +216,21 @@ def _submit_document_job(
     on_settled: Callable[[], None] | None = None,
     spooled: int = 0,
 ) -> JobView:
-    """Submit a single-document job, titled by the document's filename."""
+    """Submit a single-document job, titled by the document's filename.
+
+    Its work runs in one document slot, so a queued job neither reads its
+    payload nor touches the workspace before it is admitted.
+    """
+
+    async def admitted(ctx: JobContext) -> None:
+        async with manager.document():
+            await work(ctx)
+
     return manager.submit(
         kind=kind,
         title=PurePosixPath(safe).name,
         owner=user,
-        work=work,
+        work=admitted,
         on_settled=on_settled,
         spooled=spooled,
     )

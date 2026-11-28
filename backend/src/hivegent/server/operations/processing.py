@@ -15,6 +15,7 @@ from fastapi import HTTPException, UploadFile
 
 from ...config import settings
 from ...files import transient
+from ...jobs import manager
 from ...shared.l10n import Localized
 from ...types import FailedFile, ProgressReporter
 
@@ -97,7 +98,7 @@ async def run_bulk_document_job(
 
     Each ``process_one`` call is a workspace mutation that maintains its own
     index entries and reports its stages to *ctx*, so this helper only drives
-    the batch, up to ``collection_concurrency`` files at once. A failed file
+    the batch, up to ``max_concurrency`` files at once. A failed file
     (including an unauthorized path, whose access check raises) is logged and
     the batch keeps going. If any file failed, the job is raised as failed with
     the count and names, so a partial or total failure surfaces in the tray
@@ -110,14 +111,15 @@ async def run_bulk_document_job(
 
     async def run(filepath: str) -> tuple[str, Exception | None]:
         try:
-            await process_one(filepath, ctx)
+            async with manager.document():
+                await process_one(filepath, ctx)
         except Exception as exc:  # noqa: BLE001
             return filepath, exc
 
         return filepath, None
 
     async with bounded_as_completed(
-        files, run, limit=settings.jobs.collection_concurrency
+        files, run, limit=settings.jobs.max_concurrency
     ) as results:
         async for filepath, error in results:
             if error is not None:

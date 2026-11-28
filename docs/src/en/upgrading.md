@@ -28,6 +28,7 @@ Every key of `config.toml` and every `HIVEGENT_*` variable must name a setting, 
 | `claims.groups`, `claims.roles` default of `custom.*`                                                                                       | `[["groups"]]` and `[["roles"]]`, paths are lists of keys such as `["custom", "groups"]`                |
 | `network.contact_email` fallback to the package author                                                                                      | none, an unset address sends no contact in the `User-Agent`                                             |
 | `hivegent.LLM__API_KEY`, `hivegent.EMBEDDING__API_KEY`, `hivegent.RERANK__API_KEY`, `hivegent.TRANSPARENCY__DETECTOR_API_KEY` (credentials) | `hivegent.LLM__PROVIDERS__<ID>__API_KEY` of the provider they use                                       |
+| `jobs.collection_concurrency`                                                                                                               | removed, `jobs.max_concurrency` bounds the documents converted at once across every job and sync        |
 
 The new `CADDY_IDP_ORIGINS` of the container, space-separated, and `services.hivegent.caddy.idpOrigins` of the NixOS module, a list, name the origins of the identity provider for the Content-Security-Policy of the app.
 They are required, the container refuses to start and the NixOS module to evaluate without one, since the policy would otherwise block the sign-in.
@@ -133,7 +134,7 @@ The tool and chat debug consoles are off by default, set `debug.enable = true` t
 - An uploaded folder or ZIP with a single top-level folder keeps that folder instead of being unwrapped.
 - `compute.device` places the models of docling, the local embedding model, and the local reranker, `cpu` by default instead of a detected accelerator, `cuda` on an NVIDIA GPU, and `mps` for development on macOS.
 - Linux builds are CPU-only unless built with CUDA: the NixOS module builds the CUDA build of torch and lets the unit reach the NVIDIA devices only with `services.hivegent.cuda`, and the commented `nvidia` block of `compose.yaml` is removed, so drop a GPU reservation of your own.
-- Conversions and the `semantic` chunker run in worker processes, while the other chunkers, which load no model, run in a thread of the server, so they never queue behind conversions.
+- Conversions and the `semantic` chunker run in worker processes, while the other chunkers, which load no model, run in a small pool of their own (`compute.light_processes`), so they never queue behind conversions.
 - A task of a worker now ends after `compute.task_timeout_seconds` (default 1800), and its worker is replaced, so a hanging converter no longer blocks the pool, and a document that times out falls back to plain text extraction.
   A worker is also replaced after `compute.worker_max_tasks` tasks (default 200) against leaks, which reloads its models, and either is `null` for no limit.
 - `pandoc` and `pdftotext` are stopped past 4 GiB of memory, `pandoc` also past 256 MiB of images extracted from one file, its `max_assets`, which is also its limit for writing one file, `pdftotext` past 256 MiB of output, and both see only `PATH`, `LANG`, and `LC_ALL` of the environment.

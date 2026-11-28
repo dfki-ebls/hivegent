@@ -29,6 +29,7 @@ from exar.text import decode
 from pydantic import ValidationError
 
 from ..config import model_settings, sanitize_document_path
+from ..jobs import manager
 from ..llm_config import background_llm
 from ..media import guess_image_media_type, source_on_disk
 from ..metadata import EntryGeneratedBy, EntryKind, EntryMetadata, EntryOrigin
@@ -569,21 +570,22 @@ async def prepare_upload(
     original_path: str | None,
     ctx: ProgressReporter | None,
 ) -> PreparedUpload:
-    """Dispatch to the per-kind preparation. No lock held.
+    """Dispatch to the per-kind preparation in a document slot of the jobs. No lock held.
 
     *original_path* is a markdown upload's companion original, ``None`` for
     none, while every other kind is its own original.
     """
-    match projection_for(filepath):
-        case EntryProjection.MARKDOWN:
-            return _prepare_markdown(
-                store, filepath, content, origin=origin, original_path=original_path
-            )
-        case EntryProjection.IMAGE:
-            return await _prepare_image(filepath, content, origin=origin, ctx=ctx)
-        case EntryProjection.VIDEO:
-            return await _prepare_video(filepath, content, origin=origin, ctx=ctx)
-        case EntryProjection.CONVERTIBLE:
-            return await _prepare_convertible(
-                filepath, content, conversion_of(store), origin=origin, ctx=ctx
-            )
+    async with manager.document():
+        match projection_for(filepath):
+            case EntryProjection.MARKDOWN:
+                return _prepare_markdown(
+                    store, filepath, content, origin=origin, original_path=original_path
+                )
+            case EntryProjection.IMAGE:
+                return await _prepare_image(filepath, content, origin=origin, ctx=ctx)
+            case EntryProjection.VIDEO:
+                return await _prepare_video(filepath, content, origin=origin, ctx=ctx)
+            case EntryProjection.CONVERTIBLE:
+                return await _prepare_convertible(
+                    filepath, content, conversion_of(store), origin=origin, ctx=ctx
+                )

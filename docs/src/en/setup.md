@@ -336,6 +336,7 @@ Their request spans carry no arguments of the API, such as chat bodies, and thei
 `rate_limits.<route>` bounds each user's chat turns, answers to a turn's approvals and questions (`resume`), uploads, transcriptions, generations, and watermark detections as a token bucket of `burst` requests refilled at `per_minute`.
 Each server process holds its own buckets, so behind a load balancer with several servers a user gets each limit once per server.
 `jobs.max_owner_jobs` (default 20) and `jobs.max_owner_spool_bytes` (default 2 GiB) bound the unfinished upload jobs of each user and the bytes they hold spooled on disk, and a user over either gets a 429.
+`jobs.max_concurrency` (default 4) bounds the documents every job and source sync together convert at once, best at or above `compute.worker_processes`.
 `rate_limits.teams` holds the same limits for the Teams bridge, whose buckets all Teams users share, so its `request` and `chat` default far higher, 200 chat turns at once and 120 per minute.
 
 A conversation's `/tmp` is deleted after `conversations.ttl_hours` of inactivity (default 72), set with `HIVEGENT_CONVERSATIONS__TTL_HOURS`.

@@ -34,16 +34,14 @@ keeps in memory and announces to the admins.
 import asyncio
 import logging
 import time
-from collections import deque
 from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
-from itertools import batched
 from pathlib import Path, PurePosixPath
 from typing import NoReturn
 
-from exar.helpers import bounded_gather
+from exar.helpers import bounded_as_completed
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import sanitize_document_path, settings
@@ -95,9 +93,6 @@ _wake = asyncio.Event()
 
 _tasks: dict[str, asyncio.Task[None]] = {}
 """The running syncs by their source."""
-
-_BATCH = 32
-"""How many downloads land in one changeset, so a sync announces itself in few commits."""
 
 SWEEP_FLOOR = 10
 """How many missing files a sync deletes whatever the share of the mirror, so a small mirror shrinks."""
@@ -473,23 +468,6 @@ async def _fetch(
     )
 
 
-type _Fetched = list[Upload | None]
-
-
-async def _fetch_all(
-    source: MirroredSource,
-    store: Workspace,
-    batch: Sequence[RemoteItem],
-    remote: Mapping[str, RemoteItem],
-) -> _Fetched:
-    """:func:`_fetch` every item of *batch*, a bounded number at a time."""
-    return await bounded_gather(
-        batch,
-        lambda item: _fetch(source, store, item, remote.get(item.id, item)),
-        limit=settings.jobs.collection_concurrency,
-    )
-
-
 def _present(root: Path, paths: Collection[str]) -> set[str]:
     """The *paths* that exist below *root*.  Blocking."""
     return {path for path in paths if (root / path).exists()}
@@ -532,34 +510,6 @@ async def _commit(items: Sequence[Item], record: RowChange) -> None:
         )
 
 
-async def _land(
-    uploads: Sequence[Upload], items: Mapping[str, RemoteItem], recorder: _Recorder
-) -> list[Upload]:
-    """Land *uploads* with their *items* in one commit, else each half the same way, returning the ones that landed.
-
-    Halving keeps the commits, and the conversions each repeats, few when one file fails.
-    """
-    try:
-        await _commit(
-            uploads, recorder(put=[items[upload.target.path] for upload in uploads])
-        )
-    except Exception:
-        if len(uploads) == 1:
-            logger.warning(
-                "Mirroring %s failed", uploads[0].target.canonical, exc_info=True
-            )
-            return []
-    else:
-        return list(uploads)
-
-    half = len(uploads) // 2
-
-    return [
-        *await _land(uploads[:half], items, recorder),
-        *await _land(uploads[half:], items, recorder),
-    ]
-
-
 @dataclass(slots=True)
 class Progress:
     """How far a running sync got, ``done`` of ``total`` files."""
@@ -592,12 +542,13 @@ async def _apply(
     progress: Progress,
     remote: Mapping[str, RemoteItem] | None = None,
 ) -> SyncReport:
-    """Delete, then move, then download in batches, recording the items in the commit of their files and the *progress*.
+    """Delete, then move, then download, recording the items in the commit of their files and the *progress*.
 
     A move onto a path still taken, as in a rename chain, deletes and downloads instead.
     """
     root = Root.of(store)
     recorder = _Recorder(source.id)
+    listed = remote or {}
     downloads = list(plan.downloads)
     queued = {item.id for item in downloads}
     gone = list(plan.deletes)
@@ -636,18 +587,24 @@ async def _apply(
         held=len(plan.held),
         skipped=list(plan.skipped),
     )
-    by_path = {item.path: item for item in downloads}
-    batches = batched(downloads, _BATCH)
-    fetching: deque[tuple[Sequence[RemoteItem], asyncio.Task[_Fetched]]] = deque()
 
-    def prefetch() -> None:
-        if batch := next(batches, None):
-            fetching.append(
-                (
-                    batch,
-                    asyncio.create_task(_fetch_all(source, store, batch, remote or {})),
+    async def land(item: RemoteItem) -> bool:
+        """Download *item* and land it in a commit of its own in a document slot, whether it landed."""
+        async with manager.document():
+            upload = await _fetch(source, store, item, listed.get(item.id, item))
+
+            if upload is None:
+                return False
+
+            try:
+                await _commit([upload], recorder(put=[item]))
+            except Exception:
+                logger.warning(
+                    "Mirroring %s failed", upload.target.canonical, exc_info=True
                 )
-            )
+                return False
+
+            return True
 
     await _commit(
         deletes,
@@ -657,23 +614,20 @@ async def _apply(
         ),
     )
     await _commit(moves, recorder(put=moved))
-    prefetch()
 
-    try:
-        while fetching:
-            batch, task = fetching.popleft()
-            fetched = await task
-            prefetch()
-            uploads = [upload for upload in fetched if upload is not None]
-            landed = await _land(uploads, by_path, recorder) if uploads else []
+    # Each file lands on its own, so a slow or failing one holds up none of the
+    # others, while the document slots of the jobs bound the downloads.
+    async with bounded_as_completed(
+        downloads, land, limit=settings.jobs.max_concurrency
+    ) as results:
+        async for landed in results:
+            if landed:
+                report.downloaded += 1
+            else:
+                report.failed += 1
 
-            report.downloaded += len(landed)
-            report.failed += len(batch) - len(landed)
-            progress.done = report.downloaded + report.failed
+            progress.done += 1
             progress.announce()
-    finally:
-        for _, task in fetching:
-            await cancel_and_drain(task)
 
     return report
 
