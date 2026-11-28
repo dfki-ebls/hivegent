@@ -2,16 +2,19 @@
 
 import subprocess
 import sys
-from dataclasses import replace
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from importlib.util import find_spec
+from typing import Any
 
 import pytest
-from exar.ingest import Offloaded, RecursiveChunker
+from exar.ingest import Chunk, Offloaded, RecursiveChunker
 
 from hivegent import pipelines
 from hivegent.pipelines import (
     check_pipelines,
     get_chunker,
+    prepare_pipelines,
     resolve_auto_pipeline,
 )
 from tests.conftest import Configure
@@ -73,6 +76,48 @@ def test_the_boot_refuses_an_unavailable_pipeline_it_configures(
 
     with pytest.raises(ValueError, match="not available"):
         check_pipelines()
+
+
+@dataclass(frozen=True, slots=True)
+class _Recorded:
+    """A chunker that records the options it was built with when prepared."""
+
+    options: Mapping[str, Any]
+    prepared: list[Mapping[str, Any]]
+
+    async def __call__(self, text: str, /) -> list[Chunk]:
+        return []
+
+    async def prepare(self) -> None:
+        self.prepared.append(self.options)
+
+
+async def test_fetching_prepares_each_local_installed_pipeline_with_its_options(
+    monkeypatch: pytest.MonkeyPatch, configure: Configure
+) -> None:
+    prepared: list[Mapping[str, Any]] = []
+    local = replace(
+        pipelines.CHUNKERS["recursive"],
+        build=lambda options, host: _Recorded(options, prepared),
+    )
+    monkeypatch.setattr(pipelines, "CONVERTERS", {})
+    monkeypatch.setattr(
+        pipelines,
+        "CHUNKERS",
+        {
+            "local": local,
+            "missing": replace(local, dependencies=("hivegent_missing",)),
+            # Its condition would import the LLM clients, so it is never asked.
+            "remote": replace(
+                local, remote=True, requires=lambda: pytest.fail("asked a remote one")
+            ),
+        },
+    )
+    configure(chunking={"pipelines": {"local": {"size": 512}}})
+
+    await prepare_pipelines()
+
+    assert prepared == [{"size": 512}]
 
 
 @pytest.mark.skipif(find_spec("docling") is None, reason="docling extra absent")

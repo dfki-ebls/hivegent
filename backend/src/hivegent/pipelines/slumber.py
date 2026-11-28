@@ -102,6 +102,9 @@ class Slumber:
 
         return annotate(text, overlap(text, own, size=self.overlap))
 
+    async def prepare(self) -> None:
+        """Loads nothing, since the aux model runs elsewhere and the tokenizer is chonkie's own."""
+
     async def __call__(self, text: str, /) -> list[Chunk]:
         llm = aux_llm()
 

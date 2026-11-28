@@ -21,12 +21,12 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from hivegent import retrieval
 from hivegent.config.llm import LlmProviderSettings
 from hivegent.config.retrieval import (
-    LocalEmbeddingSettings,
     LocalRerankSettings,
     RemoteEmbeddingSettings,
     RemoteRerankSettings,
 )
 from hivegent.db.models import Chunk
+from hivegent.local_models import warm_up
 from hivegent.security import OperatorUrl
 from hivegent.tools.retrieval import (
     RetrievedChunk,
@@ -220,14 +220,7 @@ async def test_warm_up_loads_the_local_embedder_and_reranker() -> None:
 
         return dict.fromkeys(range(len(documents)), 0.0)
 
-    index = retrieval._Index(
-        embed=embed, embed_query=embed, indexer=_storage(), reranker=Rerank(model=score)
-    )
-    await retrieval._warm_up(
-        index,
-        LocalEmbeddingSettings(),
-        LocalRerankSettings(provider="sentence-transformers", model="cross-x"),
-    )
+    await warm_up(embed, score)
 
     assert calls == ["embed", "rerank"]
 

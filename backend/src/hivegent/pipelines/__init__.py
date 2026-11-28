@@ -92,6 +92,7 @@ __all__ = [
     "get_chunker",
     "get_converter",
     "plain_text",
+    "prepare_pipelines",
     "resolve_auto_pipeline",
 ]
 
@@ -351,6 +352,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
                 de="Verwendet das Vision-Modell für alle Dateien",
             ),
             build=_vision,
+            remote=True,
             extensions=frozenset(LLM_MEDIA_TYPES),
         ),
     },
@@ -428,6 +430,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
             ),
             build=_coref,
             requires=_decides,
+            remote=True,
         ),
         "semantic": Pipeline(
             label=Localized(en="Semantic", de="Semantisch"),
@@ -445,6 +448,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
                 de="Intelligente Chunkgrenzen, vom LLM bestimmt",
             ),
             build=_slumber,
+            remote=True,
         ),
     },
     lambda loaded: loaded.plugin.chunkers,
@@ -577,6 +581,10 @@ class _Recovering:
     primary: AsyncParser
     fallback: AsyncParser
     degraded: Callable[[Parsed], bool] | None
+
+    async def prepare(self) -> None:
+        await self.primary.prepare()
+        await self.fallback.prepare()
 
     def _triggers(self, outcome: Parsed | Exception) -> bool:
         if isinstance(outcome, Exception):
@@ -712,6 +720,28 @@ def get_chunker(pipeline: str) -> AsyncChunker:
         raise ValueError(_not_available(_CHUNKING, name).current)
 
     return registration.build(model_settings.chunking.pipelines.get(name, {}), HOST)
+
+
+async def _prepare[T: AsyncParser | AsyncChunker](
+    stage: str, registry: Mapping[str, Pipeline[T]], build: Callable[[str], T]
+) -> None:
+    for name, pipeline in registry.items():
+        # A remote pipeline is skipped first, since it imports the LLM clients,
+        # which read the full settings.
+        if not pipeline.remote and pipeline.available():
+            logger.info("Preparing the %s pipeline %s", stage, name)
+            await build(name).prepare()
+
+
+async def prepare_pipelines() -> None:
+    """Prepare every installed pipeline but the remote ones with the operator's options, loading the models it would download.
+
+    A converter classifies its assets, so it loads the models of either choice.
+    """
+    await _prepare(
+        "conversion", CONVERTERS, partial(get_converter, classify_assets=True)
+    )
+    await _prepare("chunking", CHUNKERS, get_chunker)
 
 
 def _check_options(

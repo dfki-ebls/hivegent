@@ -1,5 +1,8 @@
 """Unit tests for config sanitization and settings loading."""
 
+import os
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -250,3 +253,36 @@ def test_the_issuer_is_https_unless_on_a_loopback_host(
     else:
         with pytest.raises(ValueError, match="loopback"):
             _ = AuthSettings.model_validate({"issuer": issuer})
+
+
+def test_the_fetch_path_reads_the_model_settings_alone(tmp_path: Path) -> None:
+    """A section missing its secret fails the full settings, which fetching never builds, as only a fresh interpreter shows."""
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[transparency]\nendpoint = "x"\ndetector_path = "/d"\nreport_issuer = "https://h.test"\n'
+    )
+    code = (
+        "import hivegent.cli, hivegent.config, hivegent.local_models\n"
+        "from hivegent.pipelines import CHUNKERS, CONVERTERS, get_chunker, get_converter\n"
+        "from hivegent.plugins.loader import plugins\n"
+        "plugins()\n"
+        "[get_converter(n) for n, p in CONVERTERS.items() if not p.remote and p.available()]\n"
+        "[get_chunker(n) for n, p in CHUNKERS.items() if not p.remote and p.available()]\n"
+        "print('settings' in vars(hivegent.config))\n"
+        "hivegent.config.settings\n"
+    )
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("HIVEGENT_") and name != "CREDENTIALS_DIRECTORY"
+    }
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        capture_output=True,
+        text=True,
+        env={**env, CONFIG_FILE_ENV_VAR: str(config)},
+        check=False,
+    )
+
+    assert result.stdout.strip() == "False"
+    assert "secret_key" in result.stderr

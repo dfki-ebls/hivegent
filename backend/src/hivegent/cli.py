@@ -1,4 +1,4 @@
-"""CLI for Hivegent host operations: serving, migrating, reindexing, exporting, and resetting.
+"""CLI for Hivegent host operations: serving, fetching models, migrating, reindexing, exporting, and resetting.
 
 It acts on the configured data directory and database directly, with the
 privileges of the host it runs on, and never over HTTP.
@@ -17,7 +17,7 @@ from .config import sanitize_user_id
 __all__ = ["app"]
 
 app = typer.Typer(
-    help="Hivegent host operations: serve, dev, migrate, reindex, export, and reset.",
+    help="Hivegent host operations: serve, dev, fetch, migrate, reindex, export, and reset.",
     no_args_is_help=True,
     pretty_exceptions_enable=False,
 )
@@ -57,6 +57,28 @@ def migrate(
     from .db.migrations import build_alembic_config
 
     command.upgrade(build_alembic_config(), revision)
+
+
+@app.command()
+def fetch() -> None:
+    """Download the models of the installed pipelines and of local retrieval into the model cache.
+
+    Runs every pipeline that downloads models once with the operator's options
+    and loads the local embedding and rerank models, so a server reading the
+    cache offline (``HF_HUB_OFFLINE``) finds them.  It touches no database and
+    no data, and it reads only the model settings, so it runs without access
+    to either and without the secrets of the rest, as the NixOS module does.
+    """
+    from .local_models import prepare_local_models
+    from .pipelines import POOL, prepare_pipelines
+
+    async def run() -> None:
+        try:
+            _ = await asyncio.gather(prepare_pipelines(), prepare_local_models())
+        finally:
+            POOL.shutdown()
+
+    asyncio.run(run())
 
 
 def _on_host[T](run: Callable[[], Awaitable[T]], *, exclusive: bool = True) -> T:

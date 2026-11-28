@@ -30,6 +30,14 @@ class MarkdownCoref:
     context: bool = False
     threshold: Annotated[float, Field(ge=0, le=1)] = 0.5
 
+    @property
+    def _chunker(self) -> Offloaded[str, list[Chunk]]:
+        return Offloaded(MarkdownChunker(size=self.base, context=self.context))
+
+    async def prepare(self) -> None:
+        """Prepares the chunker, since the decision model runs elsewhere."""
+        await self._chunker.prepare()
+
     async def __call__(self, text: str, /) -> list[Chunk]:
         llm = decision_llm()
 
@@ -37,7 +45,7 @@ class MarkdownCoref:
             raise ValueError("Coreference chunking needs the llm.decision model")
 
         merge = CorefMerge(
-            chunker=Offloaded(MarkdownChunker(size=self.base, context=self.context)),
+            chunker=self._chunker,
             judge=judge_from_config(llm),
             size=self.size,
             threshold=self.threshold,

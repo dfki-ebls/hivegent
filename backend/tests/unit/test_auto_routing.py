@@ -1,7 +1,7 @@
 """Tests for AUTO conversion routing and the plain-text projection."""
 
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -103,17 +103,31 @@ def test_auto_falls_back_for_garbled_pdfs(monkeypatch: pytest.MonkeyPatch) -> No
     assert converter.fallback.func == Pdftotext()
 
 
+@dataclass(frozen=True, slots=True)
+class _Outcome:
+    """A converter that returns or raises *outcome*."""
+
+    outcome: Parsed | Exception
+
+    async def __call__(self, source: Path, /) -> Parsed:
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+
+        return self.outcome
+
+    async def prepare(self) -> None:
+        """Loads nothing."""
+
+
 @pytest.mark.parametrize("degraded", [None, garbled])
 async def test_auto_falls_back_when_the_worker_crashes(
     tmp_path: Path, degraded: Callable[[Parsed], bool] | None
 ) -> None:
-    async def crash(source: Path, /) -> Parsed:
-        raise WorkerCrashed("The worker exited with code -9")
-
-    async def recover(source: Path, /) -> Parsed:
-        return Parsed(markdown="recovered")
-
-    converter = _Recovering(crash, recover, degraded)
+    converter = _Recovering(
+        _Outcome(WorkerCrashed("The worker exited with code -9")),
+        _Outcome(Parsed(markdown="recovered")),
+        degraded,
+    )
 
     assert (await converter(tmp_path / "a.pdf")).markdown == "recovered"
 
@@ -182,5 +196,8 @@ def test_converter_fingerprint_is_none_for_a_converter_pydantic_cannot_dump() ->
     class Arbitrary:
         async def __call__(self, source: Path, /) -> Parsed:
             return Parsed(markdown=source.name)
+
+        async def prepare(self) -> None:
+            """Loads nothing."""
 
     assert converter_fingerprint(Arbitrary()) is None

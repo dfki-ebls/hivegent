@@ -38,6 +38,8 @@ class Pipeline[T]:
         dependencies: Top-level modules it needs installed.
         executables: Executables it needs on the path.
         requires: Condition on the host beyond the installed requirements.
+        remote: Whether it runs on the operator's models, whose settings `hivegent fetch` does not read,
+            so the fetch skips it, while it prepares every other pipeline (`exar.ingest.AsyncParser.prepare`).
     """
 
     label: Localized[str]
@@ -46,6 +48,7 @@ class Pipeline[T]:
     dependencies: tuple[str, ...] = ()
     executables: tuple[str, ...] = ()
     requires: Callable[[], bool] | None = None
+    remote: bool = False
 
     def available(self) -> bool:
         """Whether the requirements are installed and the condition holds."""

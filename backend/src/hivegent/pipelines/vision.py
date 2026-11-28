@@ -67,6 +67,9 @@ class VisionParser:
 
     prompt: str = _PROMPT
 
+    async def prepare(self) -> None:
+        """Loads nothing, since the vision model runs elsewhere."""
+
     async def __call__(self, source: Path, /) -> Parsed:
         aux = aux_llm()
 

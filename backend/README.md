@@ -141,6 +141,13 @@ The same test keeps every HTTPX client in `http_client` and `security`, so none 
 
 Every settings section refuses a key it does not declare, in the TOML file and in `HIVEGENT_*` variables alike, so a removed or misspelled setting stops the boot naming it instead of leaving the default in its place.
 
+### Model settings need no secret
+
+`config.ModelSettings` holds the sections deciding which models load, `logging`, `llm`, `multimodal`, `plugins`, `embedding`, `rerank`, `compute`, `conversion`, `chunking`, and `limits`, from the same sources, and `config.Settings` extends it with every other section.
+It also refuses a section naming an unknown provider, nested ones included, so every remote model resolves its provider from it alone, and the provider keys stay optional, so fetching needs none.
+Every reader of these sections reads `config.model_settings`, which ignores the other sections, while `config.settings` holds them only to validate the configuration as a whole, so `hivegent fetch` runs without the secrets an integration such as `transparency` requires.
+Both instances are built on first access (`config.__getattr__`), so importing `hivegent.config` validates nothing, and a test confirms that the fetch path never builds `settings`.
+
 ### Endpoints are declared once
 
 Every inference endpoint is one `llm.providers` entry with its key, and a remote embedder, reranker, or watermark detector names it as `embedding.endpoint`, `rerank.endpoint`, or `transparency.endpoint`, so a key lives in one credential, and the boot refuses a remote one naming none or an unknown one.
@@ -215,6 +222,9 @@ The fingerprints cover options and the revisions of the components, so another u
 A converted entry or stub also stamps the fingerprint of the converter its original was routed to (`converter`, `pipelines.converter_fingerprint`), null where unknown, which nothing compares yet, since converting again belongs in a background job rather than the boot.
 The fingerprints leave out the options exar marks `RUNTIME`, such as threads and limits, so tuning the host converts and chunks nothing again.
 A description with no prior row is stamped `origin = imported`.
+
+`hivegent fetch` prepares every installed pipeline but the `remote` ones, which run on the operator's models, and loads the local embedding and rerank models, which fills the model cache ahead of a server running with `HF_HUB_OFFLINE`, as the NixOS module and the container image do.
+Preparing is the component's own (`exar.ingest.AsyncParser.prepare`), such as Docling building its PDF pipeline or a chunker loading its tokenizer, so only the models the operator's options select are downloaded, and the component of a plugin's pipeline prepares its own.
 
 `reconcile.reconcile_store` runs at boot over every entry on disk and every row, and drops rows whose description vanished.
 Its walk prunes the build and vendor directories a listing hides by default (`exar.tools.common.DEFAULT_EXCLUDE_DIRS`, such as `.git` and `node_modules`), so it never indexes what the tools do not show.

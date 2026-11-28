@@ -28,7 +28,7 @@ Public surface:
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from uuid import UUID
 
@@ -42,7 +42,6 @@ from cbrkit.typing import AsyncCbrFunc, EmbeddingFunc, NumpyArray, RerankFunc
 from exar import ingest
 from exar.cbrkit import IndexMemory
 from exar.helpers import shield_to_completion
-from exar.ingest import limit_threads
 from exar.memory import GatedMemory
 from exar.policy import EffectPolicy
 from exar.typing import Hit
@@ -51,7 +50,7 @@ from pydantic_ai.embeddings import Embedder
 from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
 from pydantic_ai.providers import Provider
 
-from .config import model_settings, reveal, settings
+from .config import model_settings, reveal
 from .config.llm import LlmProviderSettings
 from .config.retrieval import (
     LocalEmbeddingSettings,
@@ -64,6 +63,7 @@ from .db.engine import session
 from .db.models import Chunk, Document
 from .http_client import get_trusted_http_client
 from .llm import create_openai_provider
+from .local_models import local_embedder, local_reranker, warm_up
 from .reach import Reach
 from .security import OperatorUrl
 from .shared.formats import is_image_suffix
@@ -128,11 +128,7 @@ def _reranker(
     model: RerankFunc
 
     if isinstance(cfg, LocalRerankSettings):
-        # Imported on use, since sentence-transformers imports torch.
-        from cbrkit.retrieve.rerank import CrossEncoder
-
-        limit_threads(settings.compute.threads_per_worker)
-        model = CrossEncoder(model=cfg.model, device=settings.compute.device)
+        model = local_reranker(cfg)
     else:
         provider = providers[cfg.endpoint]
         model = HTTP(
@@ -183,15 +179,7 @@ def _embedders(
         )
         queries: EmbeddingFunc[str, NumpyArray] = replace(documents, input_type="query")
     else:
-        # Imported on use, since sentence-transformers imports torch.
-        from cbrkit.sim.embed import SentenceTransformers
-
-        limit_threads(settings.compute.threads_per_worker)
-        documents = queries = SentenceTransformers(
-            model=cfg.model,
-            batch_size=cfg.batch_size,
-            device=settings.compute.device,
-        )
+        documents = queries = local_embedder(cfg)
 
     return _prefixed(documents, cfg.document_prefix), _prefixed(
         queries, cfg.query_prefix
@@ -259,24 +247,16 @@ async def warm_index() -> None:
     lifespan so the models are resident before any request lands.  A remote
     model is not called, so an unreachable endpoint does not fail the boot.
     """
-    await _warm_up(await _INDEX.get(), settings.embedding, settings.rerank)
-
-
-async def _warm_up(
-    index: _Index,
-    embedding: LocalEmbeddingSettings | RemoteEmbeddingSettings,
-    rerank: LocalRerankSettings | RemoteRerankSettings | None,
-) -> None:
-    """Call the models of *index* that *embedding* and *rerank* run locally."""
-    warm_ups: list[Awaitable[object]] = []
-
-    if isinstance(embedding, LocalEmbeddingSettings):
-        warm_ups.append(index.embed(["warm-up"]))
-
-    if index.reranker is not None and isinstance(rerank, LocalRerankSettings):
-        warm_ups.append(index.reranker.model("warm-up", ["warm-up"]))
-
-    _ = await asyncio.gather(*warm_ups)
+    index = await _INDEX.get()
+    await warm_up(
+        index.embed
+        if isinstance(model_settings.embedding, LocalEmbeddingSettings)
+        else None,
+        index.reranker.model
+        if index.reranker is not None
+        and isinstance(model_settings.rerank, LocalRerankSettings)
+        else None,
+    )
 
 
 async def index_document(
