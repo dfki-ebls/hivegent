@@ -254,11 +254,11 @@ export const settings = {
         description:
           "Aktionen auf dem gesamten Index. Das Löschen der Daten anderer Personen, einer Gruppe oder des gesamten Deployments läuft auf dem Host mit `hivegent reset`.",
       },
-      reindex: {
-        label: "Wissen neu indexieren",
-        confirm: "Neu indexieren",
+      reconcile: {
+        label: "Wissen abgleichen",
+        confirm: "Abgleichen",
         description:
-          "Gleicht jeden Arbeitsbereich ab: Übernimmt manuell dorthin kopierte Dateien, entfernt verwaiste SQL-Einträge und vereinheitlicht die Unicode-Schreibweise von Dateinamen, damit der Assistent sie ansprechen kann. Es wird nichts gelöscht oder neu eingebettet. Jederzeit sicher ausführbar und nützlich nach manuellen Dateiänderungen oder einer geänderten Embedding-Konfiguration.",
+          "Gleicht jeden Arbeitsbereich mit seinen Dateien ab: Übernimmt manuell dorthin kopierte Dateien, entfernt verwaiste SQL-Einträge und vereinheitlicht die Unicode-Schreibweise von Dateinamen, damit der Assistent sie ansprechen kann. Es wird nichts gelöscht, und nur geänderte Dateien werden neu eingebettet. Jederzeit sicher ausführbar und nützlich nach manuellen Dateiänderungen. Den Index von Grund auf neu aufbauen lässt er sich auf dem Host mit `hivegent reindex`.",
       },
     },
   },

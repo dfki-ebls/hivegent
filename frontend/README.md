@@ -183,7 +183,7 @@ The chat debugger opens only the user's own conversations, since the server find
 
 ## Settings and administration are routed pages
 
-`/settings` holds every user's own pages, profile, instructions, skills, and account, and `/admin` the read-only view of what the operator configured, models, plugins, integrations, pipelines, global skills, plus the maintenance switch and the reindex.
+`/settings` holds every user's own pages, profile, instructions, skills, and account, and `/admin` the read-only view of what the operator configured, models, plugins, integrations, pipelines, global skills, plus the maintenance switch and the reconciliation.
 Both are one `SettingsShell` with a side navigation over an `Outlet`, and their pages compose the same `Section` card and `DangerZone`, whose every action runs behind one confirmation.
 The admin pages render for an admin only, as the `admin` role in `/settings` says, while the server refuses everyone else on every route, so the gate spares the rest only failed requests.
 Nothing the server configures is spelled in the client: models, plugins, servers, pipelines, and skills all come from their listings.

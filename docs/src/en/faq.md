@@ -56,7 +56,7 @@ An administrator adds you to a group in your identity provider, which grants acc
 ### Who can perform administrative actions?
 
 Users with the `admin` role.
-They see the overview of users and groups, enable maintenance mode, and reindex the workspace.
+They see the overview of users and groups, enable maintenance mode, and reconcile the workspaces with their files.
 Wiping data runs on the host with `hivegent reset`, and no admin can act as another user.
 
 ## Operations

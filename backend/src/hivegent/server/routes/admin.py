@@ -1,4 +1,4 @@
-"""Admin-only routes for the overview, maintenance, reindexing, and what the operator configured.
+"""Admin-only routes for the overview, maintenance, reconciliation, and what the operator configured.
 
 Every endpoint in this router gates on :func:`hivegent.auth.require_admin`
 via the router-level dependency.  Wiping another user's or a group's data, or
@@ -32,7 +32,7 @@ from ...types import (
     AdminGroupInfo,
     AdminMaintenanceState,
     AdminOverviewResponse,
-    AdminReindexResponse,
+    AdminReconcileResponse,
     AdminUserInfo,
     Integration,
     PluginFeatureInfo,
@@ -46,7 +46,7 @@ __all__ = ["overview", "router"]
 router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
 
 
-def _reindexed(stores: int, synced: int) -> Localized[str]:
+def _reconciled(stores: int, synced: int) -> Localized[str]:
     return Localized(
         en=(
             f"Reconciled {stores} {plural(stores, 'workspace')}: "
@@ -213,11 +213,11 @@ async def list_plugins() -> list[PluginInfo]:
 # ─── Index ───────────────────────────────────────────────────────────
 
 
-@router.post("/reindex")
-async def admin_reindex() -> AdminReindexResponse:
+@router.post("/reconcile")
+async def admin_reconcile() -> AdminReconcileResponse:
     """Reconcile every workspace: re-derive the document index from disk.
 
     Refused with a 409 while a change whose rollback could not finish is kept.
     """
     synced = (await reconcile_all(HostGrant())).values()
-    return AdminReindexResponse(message=_reindexed(len(synced), sum(synced)).current)
+    return AdminReconcileResponse(message=_reconciled(len(synced), sum(synced)).current)

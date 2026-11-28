@@ -63,7 +63,7 @@
       "title": "AdminOverviewResponse",
       "description": "Response for the admin overview endpoint."
     },
-    "AdminReindexResponse": {
+    "AdminReconcileResponse": {
       "properties": {
         "message": {
           "type": "string",
@@ -75,8 +75,8 @@
       "required": [
         "message"
       ],
-      "title": "AdminReindexResponse",
-      "description": "Response for the global reindex action."
+      "title": "AdminReconcileResponse",
+      "description": "Response for reconciling every workspace with its files."
     },
     "AdminUserInfo": {
       "properties": {

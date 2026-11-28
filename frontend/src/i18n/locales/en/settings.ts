@@ -248,11 +248,11 @@ export const settings = {
         description:
           "Actions on the whole index. Wiping another user's or a group's data, or the whole deployment's, runs on the host with `hivegent reset`.",
       },
-      reindex: {
-        label: "Reindex Knowledge",
-        confirm: "Reindex",
+      reconcile: {
+        label: "Reconcile Knowledge",
+        confirm: "Reconcile",
         description:
-          "Reconcile every workspace: ingest files copied into the workspace by hand, prune SQL orphans, and rewrite filenames to one canonical Unicode spelling so the assistant can address them. Nothing is deleted or re-embedded. Safe to run anytime, useful after manual file changes or an embedding configuration change.",
+          "Reconcile every workspace with its files: ingest files copied into the workspace by hand, prune SQL orphans, and rewrite filenames to one canonical Unicode spelling so the assistant can address them. Nothing is deleted, and only changed files are embedded again. Safe to run anytime, useful after manual file changes. Rebuilding the index from scratch runs on the host with `hivegent reindex`.",
       },
     },
   },

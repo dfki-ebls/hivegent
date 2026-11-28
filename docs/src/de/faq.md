@@ -56,7 +56,7 @@ Ein Administrator nimmt Sie in Ihrem Identitätsanbieter in eine Gruppe auf, die
 ### Wer kann administrative Aktionen ausführen?
 
 Benutzer mit der Rolle `admin`.
-Sie sehen die Übersicht der Benutzer und Gruppen, aktivieren den Wartungsmodus und indexieren den Arbeitsbereich neu.
+Sie sehen die Übersicht der Benutzer und Gruppen, aktivieren den Wartungsmodus und gleichen die Arbeitsbereiche mit ihren Dateien ab.
 Daten löscht `hivegent reset` auf dem Host, und kein Admin kann als anderer Benutzer handeln.
 
 ## Betrieb

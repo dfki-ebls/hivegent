@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { RefreshCwIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { adminMutations, adminQueries, adminReindex } from "@/api/admin";
+import { adminMutations, adminQueries, adminReconcile } from "@/api/admin";
 import { PageHeader } from "@/components/page-header";
 import { DangerZone } from "@/components/settings/danger-zone";
 import { Section } from "@/components/settings/section";
@@ -59,12 +59,12 @@ function MaintenancePage() {
         description={t(($) => $.danger.description)}
         entries={[
           {
-            key: "reindex",
+            key: "reconcile",
             icon: RefreshCwIcon,
-            title: t(($) => $.reindex.label),
-            description: t(($) => $.reindex.description),
-            confirm: t(($) => $.reindex.confirm),
-            run: async () => (await adminReindex()).message,
+            title: t(($) => $.reconcile.label),
+            description: t(($) => $.reconcile.description),
+            confirm: t(($) => $.reconcile.confirm),
+            run: async () => (await adminReconcile()).message,
           },
         ]}
       />

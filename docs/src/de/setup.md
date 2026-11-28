@@ -323,7 +323,7 @@ volumes:
       o: username=hivegent,password=secret,ro
 ```
 
-Die Seiten der Administration zeigen die geltenden Modelle, Plugins, Integrationen, Quellen, Pipelines und globalen Skills schreibgeschützt, da sie alle aus dieser Konfiguration stammen, und enthalten den Wartungsmodus und die Neuindexierung.
+Die Seiten der Administration zeigen die geltenden Modelle, Plugins, Integrationen, Quellen, Pipelines und globalen Skills schreibgeschützt, da sie alle aus dieser Konfiguration stammen, und enthalten den Wartungsmodus und den Abgleich der Arbeitsbereiche mit ihren Dateien.
 Ihre Übersicht listet die Benutzer und Gruppen, die etwas gespeichert haben, mit ihren Dokumenten und Unterhaltungen, da die Mitgliedschaft allein beim Identitätsanbieter liegt.
 Admins können nicht als andere Benutzer handeln, das Annehmen fremder Identitäten wurde bewusst entfernt, sodass ein Admin nur sieht, was sein eigenes Token gewährt.
 
@@ -399,7 +399,7 @@ Der Zugriff richtet sich nach den Token-Claims, die Ihr Anbieter in das Access-T
 - Jeder Benutzer hat einen privaten Arbeitsbereich und liest den globalen (`/srv`), den nur Benutzer mit der Rolle `admin` schreiben.
 - Gruppen stammen aus dem Claim `groups` oder den Claim-Pfaden, die `claims.groups` auflistet, etwa `[["groups"], ["custom", "groups"]]` für die statischen Claims, die ein Rauthy-Client unter `custom` verschachtelt.
   Ein Eintrag wie `engineering` gewährt den geteilten Arbeitsbereich, `engineering:read` oder `engineering:write` legt die Berechtigung fest.
-- Die Rolle `admin` aus dem Claim `roles` oder den Pfaden, die `claims.roles` auflistet, gewährt Administratoraktionen wie Wartungsmodus und Neuindizierung.
+- Die Rolle `admin` aus dem Claim `roles` oder den Pfaden, die `claims.roles` auflistet, gewährt Administratoraktionen wie Wartungsmodus und den Abgleich der Arbeitsbereiche.
   Keine HTTP-Route löscht die Daten einer anderen Person oder einer Gruppe, das geschieht nur auf dem Host.
   Löschungen des gesamten Deployments laufen auf dem Host mit `hivegent reset workspace`, `database` oder `factory` und verweigern sich, solange ein Server auf der Datenbank läuft.
   `hivegent reset user <id>` und `hivegent reset group <id>` löschen, was einer Person oder Gruppe gehört, während Benutzer ihre eigenen Daten unter Einstellungen, Account löschen.

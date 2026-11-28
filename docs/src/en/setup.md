@@ -323,7 +323,7 @@ volumes:
       o: username=hivegent,password=secret,ro
 ```
 
-The Administration pages show the models, plugins, integrations, sources, pipelines, and global skills in effect, read-only, since all of them come from this configuration, and hold the maintenance mode and the reindex.
+The Administration pages show the models, plugins, integrations, sources, pipelines, and global skills in effect, read-only, since all of them come from this configuration, and hold the maintenance mode and the reconciliation.
 Their overview lists the users and groups that stored something, with their documents and conversations, since membership lives in the identity provider alone.
 Admins cannot act as another user, impersonation was removed on purpose, so an admin sees only what their own token grants.
 
@@ -399,7 +399,7 @@ Access is driven by the token claims, which your provider must include in the ac
 - Every user has a private workspace and reads the global one (`/srv`), which only users with the `admin` role write.
 - Groups come from the `groups` claim, or the claim paths `claims.groups` lists, such as `[["groups"], ["custom", "groups"]]` for the static claims a Rauthy client nests under `custom`.
   An entry like `engineering` grants its shared workspace, and `engineering:read` or `engineering:write` sets the permission.
-- The `admin` role from the `roles` claim, or the paths `claims.roles` lists, grants administrator actions such as maintenance mode and the reindex.
+- The `admin` role from the `roles` claim, or the paths `claims.roles` lists, grants administrator actions such as maintenance mode and the reconciliation.
   No HTTP route wipes another user's or a group's data, that runs only on the host.
   Deployment-wide wipes run on the host with `hivegent reset workspace`, `database`, or `factory`, and refuse while a server runs on the database.
   `hivegent reset user <id>` and `hivegent reset group <id>` wipe what one user or group owns, while users wipe their own data under Settings, Account.

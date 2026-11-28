@@ -10,7 +10,7 @@ __all__ = [
     "AdminGroupInfo",
     "AdminMaintenanceState",
     "AdminOverviewResponse",
-    "AdminReindexResponse",
+    "AdminReconcileResponse",
     "AdminUserInfo",
     "DataIntegration",
     "Integration",
@@ -43,8 +43,8 @@ class AdminOverviewResponse(BaseModel):
     groups: list[AdminGroupInfo] = Field(description="Groups with local data")
 
 
-class AdminReindexResponse(BaseModel):
-    """Response for the global reindex action."""
+class AdminReconcileResponse(BaseModel):
+    """Response for reconciling every workspace with its files."""
 
     message: str = Field(description="Human-readable status message")
 

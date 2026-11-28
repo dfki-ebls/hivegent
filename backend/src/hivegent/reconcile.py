@@ -57,10 +57,10 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 _KEPT = Localized(
-    en="Reindexing is refused while a workspace change whose rollback could not "
+    en="Reconciliation is refused while a workspace change whose rollback could not "
     "finish is kept, since its parked files would read as deleted. Restart the "
     "server once the paths its log names are free, so the boot finishes it.",
-    de="Die Neuindizierung ist gesperrt, solange eine Änderung im Arbeitsbereich "
+    de="Der Abgleich ist gesperrt, solange eine Änderung im Arbeitsbereich "
     "aufbewahrt wird, deren Rücknahme nicht abgeschlossen werden konnte, da ihre "
     "zurückgestellten Dateien als gelöscht gälten. Starten Sie den Server neu, "
     "sobald die im Protokoll genannten Pfade frei sind, damit er sie abschließt.",

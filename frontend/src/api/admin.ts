@@ -5,8 +5,8 @@ import { jsonRequest, requestJson, requestVoid } from "@/api/client";
 import { apiUrl } from "@/lib/health";
 import { onSourcesStale } from "@/stores/jobs-store";
 
-const AdminReindexResponseSchema = z.object({ message: z.string() });
-type AdminReindexResponse = z.infer<typeof AdminReindexResponseSchema>;
+const AdminReconcileResponseSchema = z.object({ message: z.string() });
+type AdminReconcileResponse = z.infer<typeof AdminReconcileResponseSchema>;
 
 /** A user who stored something, with what they hold. */
 const AdminUserInfoSchema = z.object({
@@ -36,8 +36,8 @@ function adminOverview(): Promise<AdminOverview> {
 const AdminMaintenanceStateSchema = z.object({ enabled: z.boolean() });
 
 /** Reconcile every workspace: re-derive the document index from the files on disk. */
-export function adminReindex(): Promise<AdminReindexResponse> {
-  return requestJson(apiUrl("/admin/reindex"), "adminAction", AdminReindexResponseSchema, {
+export function adminReconcile(): Promise<AdminReconcileResponse> {
+  return requestJson(apiUrl("/admin/reconcile"), "adminAction", AdminReconcileResponseSchema, {
     method: "POST",
   });
 }
