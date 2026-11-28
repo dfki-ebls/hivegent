@@ -98,7 +98,7 @@ def _on_host[T](run: Callable[[], Awaitable[T]], *, exclusive: bool = True) -> T
 
     try:
         return asyncio.run(hosted())
-    except (ServerRunning, ValueError) as exc:
+    except (ServerRunning, ValueError, FileExistsError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
     except ChangeRefused as exc:
@@ -151,24 +151,31 @@ async def _reindex(workspace: str | None) -> int:
         shutdown_pools()
 
 
-async def _export(owner: str, output: Path) -> None:
-    """Write everything the user *owner* owns to *output* (:func:`~hivegent.server.export.build_export`)."""
-    import shutil
+async def _export(owner: str, output: Path, *, force: bool) -> None:
+    """Write everything the user *owner* owns to *output* atomically (:func:`~hivegent.server.export.build_export`).
+
+    Raises:
+        FileExistsError: For an existing *output* without *force*.
+        ValueError: For an unknown user.
+    """
+    from cbrkit.io import atomic_write
 
     from .db.users import user_exists
     from .server.export import ExportPart, build_export
     from .store import User
+
+    if output.exists() and not force:
+        raise FileExistsError(f"{output} exists, pass --force to replace it.")
 
     user = User(id=sanitize_user_id(owner))
 
     if not await user_exists(user.id):
         raise ValueError(f"Unknown user: {owner!r}")
 
-    with (
-        await build_export(user, frozenset(ExportPart)) as spool,
-        output.open("wb") as out,
-    ):
-        shutil.copyfileobj(spool, out)
+    with await build_export(user, frozenset(ExportPart)) as spool:
+        await asyncio.to_thread(
+            atomic_write, output, iter(lambda: spool.read(1 << 20), b"")
+        )
 
 
 @app.command()
@@ -177,13 +184,16 @@ def export(
     output: Annotated[
         Path, typer.Argument(help="The ZIP archive to write.", dir_okay=False)
     ],
+    force: Annotated[
+        bool, typer.Option("--force", "-f", help="Replace an existing archive")
+    ] = False,
 ) -> None:
     """Export everything one user owns as a ZIP archive, such as to answer a request for their data.
 
-    It only reads, so it runs beside a server.  Users export their own data
-    in the UI, in parts or all at once.
+    It only reads, so it runs beside a server, and writes the archive whole
+    or not at all.  Users export their own data in the UI, in parts or all at once.
     """
-    _on_host(lambda: _export(owner, output), exclusive=False)
+    _on_host(lambda: _export(owner, output, force=force), exclusive=False)
     typer.echo(f"Exported {owner} to {output}.")
 
 

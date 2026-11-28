@@ -403,7 +403,7 @@ Access is driven by the token claims, which your provider must include in the ac
   No HTTP route wipes another user's or a group's data, that runs only on the host.
   Deployment-wide wipes run on the host with `hivegent reset workspace`, `database`, or `factory`, and refuse while a server runs on the database.
   `hivegent reset user <id>` and `hivegent reset group <id>` wipe what one user or group owns, while users wipe their own data under Settings, Account.
-  `hivegent export <id> <file.zip>` writes everything one user owns to a ZIP archive beside a running server, while users download their own data, all of it or one part, under Settings, Account.
+  `hivegent export <id> <file.zip>` writes everything one user owns to a ZIP archive beside a running server, whole or not at all, and refuses to replace an existing archive without `--force`, while users download their own data, all of it or one part, under Settings, Account.
   `hivegent reindex [--workspace <key>]` chunks and embeds the documents of every workspace, or of one, afresh, reusing no vector, and exits with status 1 if a document could not be indexed.
   `hivegent migrate` upgrades the database, which every start does too.
   These three commands run alone, after settling what a crashed server left and upgrading the database as a start does, so they refuse while a server runs on the database.
