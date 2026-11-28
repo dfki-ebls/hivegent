@@ -86,7 +86,9 @@ service_client_id = "hivegent-bot"
 - `embedding.endpoint`, `rerank.endpoint`, and `transparency.endpoint`: the provider a remote embedder (`embedding.provider = "openai"`), reranker (`rerank.provider = "http"`, its `/rerank` route), or watermark detector (at `transparency.detector_path`) is served from, sharing that provider's key.
   A path is resolved against the provider's `base_url` like a link, below it if relative, such as `rerank`, and on its origin if absolute, such as llmhop's `/llmhop/proxy/watermark/detect`.
   A remote embedder also needs `model` and its output size `dimension`.
+  A remote reranker also needs `model`, and `rerank.instruction` gives an instruction-aware reranker such as Qwen3-Reranker its task, local or remote alike.
   `embedding.query_prefix` and `embedding.document_prefix` prepend what the model expects, such as `"query: "` and `"passage: "` for e5 models, or an instruction such as `"Instruct: Given a question, retrieve passages that answer it\nQuery:"` before the queries of Qwen3-Embedding models.
+  A remote model needs them, since an OpenAI-compatible server applies no prompts of its own, while a local model applies the prompts it ships with where they are empty.
   `embedding.request` is passed to every request, such as `extra_body = { truncate_prompt_tokens = -1 }`, with which vLLM truncates over-long texts itself.
   Changing it does not re-embed the stored chunks, so run `hivegent reindex` when the change alters the vectors, as `truncate` and `extra_body` can.
   Only OpenAI's own models are cut to their 8192 tokens client-side, since only their tokenizer is known, so another server must truncate over-long texts itself or refuses them.

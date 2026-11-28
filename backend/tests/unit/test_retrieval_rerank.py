@@ -9,6 +9,7 @@ import httpx2
 import pytest
 from cbrkit.indexable import Hybrid, Pgvector, Unscoped
 from cbrkit.retrieve.rerank import HTTP, CrossEncoder, Rerank
+from cbrkit.sim.embed import for_queries
 from cbrkit.typing import Casebase, SimMap
 from exar.memory import InMemoryMemory
 from exar.text import LineClip
@@ -129,7 +130,11 @@ def test_the_http_reranker_borrows_its_provider() -> None:
     client = httpx2.AsyncClient()
     reranker = retrieval._reranker(
         RemoteRerankSettings(
-            provider="http", endpoint="local", model="rerank-x", top_n=3
+            provider="http",
+            endpoint="local",
+            model="rerank-x",
+            top_n=3,
+            instruction="Find answers",
         ),
         {
             "local": LlmProviderSettings(
@@ -146,6 +151,7 @@ def test_the_http_reranker_borrows_its_provider() -> None:
             url="https://reranker.test/v1/rerank",
             client=client,
             api_key="secret",
+            instruction="Find answers",
         ),
         limit=3,
     )
@@ -172,9 +178,7 @@ async def test_search_batches_the_queries_and_fuses_the_reranked_pools() -> None
 
         return [(cases, rankings[q]) for cases, q in batches]
 
-    def retriever(
-        *, storage: object, search: object, query_embedder: object, limit: int
-    ):
+    def retriever(*, storage: object, search: object, limit: int):
         retriever_args.update(search=search, limit=limit)
 
         return retrieve
@@ -241,7 +245,7 @@ async def test_openai_embedders_send_the_prefixes_and_request_settings() -> None
         )
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    documents, queries = retrieval._embedders(
+    documents = retrieval._embedder(
         RemoteEmbeddingSettings(
             provider="openai",
             endpoint="local",
@@ -259,7 +263,7 @@ async def test_openai_embedders_send_the_prefixes_and_request_settings() -> None
 
     with models.override_allow_model_requests(True):
         _ = await documents(["a"])
-        _ = await queries(["b"])
+        _ = await for_queries(documents)(["b"])
 
     assert [(b["input"], b["truncate_prompt_tokens"]) for b in bodies] == [
         (["passage: a"], -1),

@@ -952,7 +952,7 @@ It fuses each query's whole reranked pool by reciprocal rank before cutting to `
 The lifespan's `warm_index` loads a local embedding and rerank model before serving, and a model loads once however many searches start it, since cbrkit's `lazy` builds under a lock.
 A remote embedder sends batches of `embedding.batch_size` texts, `embedding.concurrency` requests at a time, with `embedding.request` passed verbatim as pydantic-ai's `EmbeddingSettings`, and cuts texts client-side to the limit the model reports, which only OpenAI's own models do (see "A provider is named for its runtime").
 Nothing is probed from the provider.
-Queries and chunks are embedded behind `embedding.query_prefix` and `embedding.document_prefix` for either provider, and the queries as pydantic-ai's `query` input type.
+Queries and chunks are embedded behind `embedding.query_prefix` and `embedding.document_prefix` for either provider, as the `query` and `document` input types, so a local sentence-transformers model applies the prompts it ships with where a prefix is empty, while cbrkit's `PydanticAI` prepends the prefixes for an OpenAI-compatible server, which applies none.
 A `search` call records a `vector.search` span with its search type, limit, query count, and result count.
 The statement thus binds a parameter per store and filter entry, never one per document, and the scan never ranks a chunk the caller cannot see.
 Every connection sets `hnsw.iterative_scan=strict_order` (`db.engine`), since an HNSW scan otherwise filters only its `ef_search` nearest chunks and returns fewer than asked once the caller sees a small share of them.

@@ -18,7 +18,7 @@ __all__ = ["local_embedder", "local_reranker", "prepare_local_models", "warm_up"
 
 
 def local_embedder(cfg: LocalEmbeddingSettings) -> EmbeddingFunc[str, NumpyArray]:
-    """The sentence-transformers model *cfg* names, which loads its weights on the first batch."""
+    """The sentence-transformers model *cfg* names for documents, which loads its weights on the first batch."""
     # Imported on use, since sentence-transformers imports torch.
     from cbrkit.sim.embed import SentenceTransformers
 
@@ -26,7 +26,11 @@ def local_embedder(cfg: LocalEmbeddingSettings) -> EmbeddingFunc[str, NumpyArray
     limit_threads(compute.threads_per_worker)
 
     return SentenceTransformers(
-        model=cfg.model, batch_size=cfg.batch_size, device=compute.device
+        model=cfg.model,
+        batch_size=cfg.batch_size,
+        device=compute.device,
+        query_prefix=cfg.query_prefix,
+        document_prefix=cfg.document_prefix,
     )
 
 
@@ -38,7 +42,9 @@ def local_reranker(cfg: LocalRerankSettings) -> RerankFunc:
     compute = model_settings.compute
     limit_threads(compute.threads_per_worker)
 
-    return CrossEncoder(model=cfg.model, device=compute.device)
+    return CrossEncoder(
+        model=cfg.model, device=compute.device, instruction=cfg.instruction
+    )
 
 
 async def warm_up(

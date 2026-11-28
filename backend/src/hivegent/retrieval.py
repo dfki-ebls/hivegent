@@ -29,11 +29,10 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from uuid import UUID
 
 import httpx2
-import logfire
 import sqlalchemy as sa
 from cbrkit.indexable import Pgvector, PgvectorRetriever, Search, Unscoped
 from cbrkit.retrieve.rerank import HTTP, Rerank
@@ -136,53 +135,38 @@ def _reranker(
             url=provider.url("rerank"),
             client=client(provider.base_url),
             api_key=reveal(provider.api_key),
+            instruction=cfg.instruction,
         )
 
     return Rerank(model=model, limit=cfg.top_n)
 
 
-def _prefixed(
-    func: EmbeddingFunc[str, NumpyArray], prefix: str
-) -> EmbeddingFunc[str, NumpyArray]:
-    """*func* embedding every text behind *prefix*, traced per batch."""
-
-    async def embed(values: Sequence[str], /) -> Sequence[NumpyArray]:
-        with logfire.span("embed", batch_size=len(values)):
-            return await func([prefix + value for value in values])
-
-    return embed
-
-
-def _embedders(
+def _embedder(
     cfg: LocalEmbeddingSettings | RemoteEmbeddingSettings,
     providers: Mapping[str, LlmProviderSettings],
     create_provider: Callable[
         [LlmProviderSettings], Provider[AsyncOpenAI]
     ] = create_openai_provider,
-) -> tuple[EmbeddingFunc[str, NumpyArray], EmbeddingFunc[str, NumpyArray]]:
-    """The embedding model *cfg* configures, of documents and of queries.
+) -> EmbeddingFunc[str, NumpyArray]:
+    """The embedder of documents *cfg* configures, whose `for_queries` embeds the queries.
 
-    Both share one model, so a local model loads its weights once, on the
-    first batch.  A remote one borrows the provider of its endpoint from
-    *providers*, which *create_provider* connects.
+    A remote one borrows the provider of its endpoint from *providers*, which
+    *create_provider* connects.
     """
-    if isinstance(cfg, RemoteEmbeddingSettings):
-        model = OpenAIEmbeddingModel(
-            cfg.model, provider=create_provider(providers[cfg.endpoint])
-        )
-        documents: EmbeddingFunc[str, NumpyArray] = PydanticAI(
-            Embedder(model),
-            input_type="document",
-            batch_size=cfg.batch_size,
-            concurrency=cfg.concurrency,
-            settings=cfg.request,
-        )
-        queries: EmbeddingFunc[str, NumpyArray] = replace(documents, input_type="query")
-    else:
-        documents = queries = local_embedder(cfg)
+    if isinstance(cfg, LocalEmbeddingSettings):
+        return local_embedder(cfg)
 
-    return _prefixed(documents, cfg.document_prefix), _prefixed(
-        queries, cfg.query_prefix
+    model = OpenAIEmbeddingModel(
+        cfg.model, provider=create_provider(providers[cfg.endpoint])
+    )
+
+    return PydanticAI(
+        Embedder(model),
+        batch_size=cfg.batch_size,
+        concurrency=cfg.concurrency,
+        settings=cfg.request,
+        query_prefix=cfg.query_prefix,
+        document_prefix=cfg.document_prefix,
     )
 
 
@@ -196,7 +180,6 @@ class _Index:
     """
 
     embed: EmbeddingFunc[str, NumpyArray]
-    embed_query: EmbeddingFunc[str, NumpyArray]
     indexer: Pgvector[UUID, Chunk]
     reranker: Rerank | None
 
@@ -205,13 +188,10 @@ def _build_index() -> _Index:
     """Wire up the index.  Its table is Alembic's, so the storage creates nothing."""
     from .db.engine import get_engine
 
-    embed, embed_query = _embedders(
-        model_settings.embedding, model_settings.llm.providers
-    )
+    embed = _embedder(model_settings.embedding, model_settings.llm.providers)
 
     return _Index(
         embed=embed,
-        embed_query=embed_query,
         indexer=Pgvector[UUID, Chunk](
             engine=get_engine(),
             model=Chunk,
@@ -332,7 +312,6 @@ def chunk_memory(
     storage: Pgvector[UUID, Chunk],
     *,
     search: Search,
-    query_embedder: EmbeddingFunc[str, NumpyArray] | None = None,
     reranker: AsyncCbrFunc[UUID, str, float] | None = None,
     candidate_multiplier: int = 1,
     retriever: Callable[..., AsyncCbrFunc[UUID, str, float]] = PgvectorRetriever,
@@ -347,8 +326,8 @@ def chunk_memory(
             database evaluates per search and read, so it sees fresh data
             (e.g. a document moved out of reach) and the scan never visits a
             row outside the scope.
-        search: Dense, sparse, or hybrid search.
-        query_embedder: Embeds the queries, the embedder of *storage* if None.
+        search: Dense, sparse, or hybrid search, whose queries the
+            `cbrkit.sim.embed.for_queries` of the embedder of *storage* embeds.
         reranker: Rescores the candidates of a search, none if None.
         candidate_multiplier: How many times the limit of a search the
             reranker rescores.
@@ -361,7 +340,6 @@ def chunk_memory(
                 retriever(
                     storage=storage,
                     search=search,
-                    query_embedder=query_embedder,
                     limit=limit * candidate_multiplier if reranker else limit,
                 ),
                 *([reranker] if reranker else []),
@@ -389,7 +367,6 @@ async def document_memory(
     return chunk_memory(
         index.indexer.narrow(db_documents.accessible_chunks(reach)),
         search=SEARCHES[search_type],
-        query_embedder=index.embed_query,
         reranker=index.reranker,
         candidate_multiplier=(
             1

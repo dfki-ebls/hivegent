@@ -22,7 +22,7 @@ from exar.pydantic_ai import instrumentation
 from fastapi import FastAPI, Request, WebSocket
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from pydantic_ai import Agent
+from pydantic_ai import Agent, Embedder
 
 from .config import settings
 from .config.observability import LogfireSettings
@@ -49,12 +49,12 @@ def configure_observability(app: FastAPI) -> None:
         _configure_logfire(app, settings.logfire)
 
     # After Logfire installed its provider, which exar then records from.
-    Agent.instrument_all(
-        instrumentation(
-            include_content=settings.logfire.include_content,
-            include_binary_content=False,
-        )
+    instrument = instrumentation(
+        include_content=settings.logfire.include_content,
+        include_binary_content=False,
     )
+    Agent.instrument_all(instrument)
+    Embedder.instrument_all(instrument)
 
 
 def _without_arguments(

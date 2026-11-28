@@ -109,6 +109,8 @@ class _RerankSettings(Section):
     for the reranker to rescore."""
     top_n: PositiveInt | None = None
     """How many of the best rescored candidates the reranker keeps, all if unset."""
+    instruction: str | None = None
+    """The task of an instruction-aware model such as Qwen3-Reranker, its own if unset."""
 
 
 class LocalRerankSettings(_RerankSettings):
