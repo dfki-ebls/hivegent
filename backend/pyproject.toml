@@ -63,6 +63,10 @@ dev = [
   "pytest-asyncio>=1,<2",
   "typing-extensions>=4,<5",
 ]
+# The torch build, PyTorch's CPU one by default and PyPI's CUDA one with
+# `--no-group cpu --group cuda`, since the two conflict.
+cpu = ["torch>=2,<3", "torchvision>=0.29,<1"]
+cuda = ["torch>=2,<3", "torchvision>=0.29,<1"]
 
 [build-system]
 requires = ["uv-build>=0.13,<1"]
@@ -113,6 +117,10 @@ src = ["src"]
 [tool.ruff.lint.per-file-ignores]
 "src/hivegent/config/*.py" = ["RUF012"]
 
+[tool.uv]
+conflicts = [[{ group = "cpu" }, { group = "cuda" }]]
+default-groups = ["cpu", "dev"]
+
 # The distribution is named for the artifact it ships, the import package for
 # the system it belongs to, so the module has to be named rather than derived.
 [tool.uv.build-backend]
@@ -141,9 +149,11 @@ pylatexenc = ["setuptools"]
 tesserocr = ["setuptools", "cython"]
 
 [tool.uv.sources]
-# PyPI's Linux wheels bundle CUDA, macOS has only PyPI's CPU and MPS builds.
-torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
-torchvision = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
+# PyPI's Linux wheels bundle CUDA, which the `cuda` group takes,
+# while `cpu` takes PyTorch's CPU build there.
+# macOS has only PyPI's CPU and MPS builds.
+torch = [{ index = "pytorch-cpu", group = "cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", group = "cpu", marker = "sys_platform == 'linux'" }]
 # The dev branches until cbrkit 2 and exar are released.
 # Swap in the owner's checkouts to develop against local changes.
 cbrkit = { git = "https://github.com/wi2trier/cbrkit", branch = "dev" }

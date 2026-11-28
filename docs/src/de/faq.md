@@ -73,7 +73,7 @@ Migrationen laufen beim Start automatisch.
 ### Hohe CPU- oder Speicherauslastung.
 
 Das ist normal bei der Dokumentverarbeitung, besonders bei OCR, und mit einem lokalen Modell.
-Verarbeiten Sie weniger Dokumente gleichzeitig oder nutzen Sie ein gehostetes Modell.
+Verarbeiten Sie weniger Dokumente gleichzeitig, nutzen Sie eine NVIDIA-GPU (`services.hivegent.cuda`) oder ein gehostetes Modell.
 
 ### Wann lohnen sich lokale Modelle?
 

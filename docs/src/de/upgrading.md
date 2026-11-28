@@ -132,8 +132,8 @@ Die Debug-Konsolen für Tools und Chats sind standardmäßig aus, `debug.enable 
 - Die Chunker-Optionen `chunk_size` und `chunk_overlap` heißen nun `size` und `overlap`.
 - `.dot`-, `.pot`- und `.xlt`-Dateien werden als Klartext gelesen, statt als Office-Vorlagen konvertiert.
 - Ein hochgeladener Ordner oder ein ZIP mit einem einzigen Ordner auf oberster Ebene behält diesen Ordner, statt ausgepackt zu werden.
-- `compute.device` legt fest, worauf die Modelle von docling, das lokale Embedding-Modell und der lokale Reranker laufen, standardmäßig `cpu` statt eines erkannten Beschleunigers, und `mps` ist die einzige dokumentierte Alternative, für die Entwicklung unter macOS.
-- Linux-Builds laufen nur noch auf der CPU: Der CUDA-Build von torch ist entfallen, das NixOS-Modul hebt `PrivateDevices` nicht mehr für die NVIDIA-Geräte auf, und der auskommentierte `nvidia`-Block der `compose.yaml` ist entfernt, entfernen Sie also eine eigene GPU-Reservierung.
+- `compute.device` legt fest, worauf die Modelle von docling, das lokale Embedding-Modell und der lokale Reranker laufen, standardmäßig `cpu` statt eines erkannten Beschleunigers, `cuda` auf einer NVIDIA-GPU und `mps` für die Entwicklung unter macOS.
+- Linux-Builds laufen nur auf der CPU, außer mit CUDA gebaut: Das NixOS-Modul baut den CUDA-Build von torch und lässt die Unit nur mit `services.hivegent.cuda` an die NVIDIA-Geräte, und der auskommentierte `nvidia`-Block der `compose.yaml` ist entfernt, entfernen Sie also eine eigene GPU-Reservierung.
 - Konvertierungen und der Chunker `semantic` laufen in Worker-Prozessen, die übrigen Chunker, die kein Modell laden, dagegen in einem Thread des Servers, sodass sie nie hinter Konvertierungen warten.
 - Eine Aufgabe eines Workers endet nun nach `compute.task_timeout_seconds` (Standard 1800), und ihr Worker wird ersetzt, sodass ein hängender Konverter den Pool nicht mehr blockiert, und ein Dokument, das die Zeit überschreitet, fällt auf reine Textextraktion zurück.
   Ein Worker wird außerdem nach `compute.worker_max_tasks` Aufgaben (Standard 200) gegen Speicherlecks ersetzt, was seine Modelle neu lädt, und beides ist `null` für keine Grenze.

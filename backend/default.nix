@@ -7,6 +7,7 @@
   pyproject-nix,
   pyproject-build-systems,
   makeBinaryWrapper,
+  autoAddDriverRunpath,
   cacert,
   jq,
   pandoc,
@@ -29,6 +30,10 @@
   # Linux, inductor is untested on darwin dev machines and the deployment
   # target is Linux.
   enableTorchCompile ? false,
+  # Whether torch is PyPI's CUDA build (the `cuda` group) rather than the CPU
+  # build (`cpu`), so `compute.device = "cuda"` places the models on a GPU.
+  # Only honored on Linux, the only platform with CUDA wheels.
+  enableCuda ? false,
   # Project directories of plugins, Python packages with a `pyproject.toml` that
   # advertise `hivegent.plugins` entry points.  Each joins the backend's venv,
   # so it runs on the backend's interpreter, and they load only once
@@ -37,6 +42,7 @@
 }:
 let
   torchCompile = enableTorchCompile && stdenv.hostPlatform.isLinux;
+  cuda = enableCuda && stdenv.hostPlatform.isLinux;
   workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
   inherit (pyproject-nix.lib)
     pep440
@@ -94,8 +100,20 @@ let
       )
       (pep621.filterDependenciesByEnviron (pep508.mkEnviron pythonSet.python) [ ] project.dependencies)
       .dependencies;
-  venvDeps = workspace.deps.optionals // lib.genAttrs (map pluginName pluginProjects) (_: [ ]);
-  projectOverlay = workspace.mkPyprojectOverlay { sourcePreference = "wheel"; };
+  # The torch build, one of two conflicting dependency groups, and the other.
+  torchGroup = if cuda then "cuda" else "cpu";
+  otherTorchGroup = if cuda then "cpu" else "cuda";
+  venvDeps = {
+    hivegent-backend = workspace.deps.optionals.hivegent-backend ++ [ torchGroup ];
+  }
+  // lib.genAttrs (map pluginName pluginProjects) (_: [ ]);
+  # The resolution of a lock with conflicts must name the extras and groups it takes.
+  projectOverlay = workspace.mkPyprojectOverlay {
+    sourcePreference = "wheel";
+    dependencies.hivegent-backend =
+      workspace.deps.optionals.hivegent-backend
+      ++ lib.remove otherTorchGroup workspace.deps.groups.hivegent-backend;
+  };
   packageOverlay = final: prev: {
     # Built from the sdist (darwin, see `pyproject.toml`), tesserocr resolves the
     # libraries it links through `pkg-config tesseract lept` rather than bundling
@@ -147,6 +165,7 @@ let
               (mkVenv "hivegent-test-env" {
                 hivegent-backend = [
                   "all"
+                  torchGroup
                   "dev"
                 ];
               })
@@ -175,16 +194,45 @@ let
       }
     );
   };
+  # PyPI's CUDA wheels reach the CUDA runtime of the `nvidia-*` wheels through
+  # `$ORIGIN`, which also covers what dispatch shims such as `libcudnn.so.9`
+  # `dlopen` and torch preloads, and the driver's `libcuda` through the
+  # runpath of the host's driver link.  auto-patchelf would drop `$ORIGIN`
+  # unless asked to keep it, and cannot see the sibling wheels a library
+  # resolves in the merged virtualenv, so every missing one is deferred to
+  # runtime, as llmhop's `mkUvEnv` does.
+  cudaOverlay =
+    _final: prev:
+    lib.genAttrs
+      (
+        lib.filter (lib.hasPrefix "nvidia-") (lib.attrNames prev)
+        ++ lib.filter (name: prev ? ${name}) [
+          "torch"
+          "torchvision"
+          "triton"
+        ]
+      )
+      (
+        name:
+        prev.${name}.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ autoAddDriverRunpath ];
+          autoPatchelfFlags = (old.autoPatchelfFlags or [ ]) ++ [ "--preserve-origin" ];
+          autoPatchelfIgnoreMissingDeps = [ "*" ];
+        })
+      );
   baseSet = callPackage pyproject-nix.build.packages {
     python = python314;
   };
   pythonSet = baseSet.overrideScope (
-    lib.composeManyExtensions [
-      pyproject-build-systems.overlays.wheel
-      projectOverlay
-      packageOverlay
-      pluginOverlay
-    ]
+    lib.composeManyExtensions (
+      [
+        pyproject-build-systems.overlays.wheel
+        projectOverlay
+        packageOverlay
+        pluginOverlay
+      ]
+      ++ lib.optional cuda cudaOverlay
+    )
   );
   mkVenv =
     name: deps:
@@ -273,5 +321,6 @@ app.overrideAttrs (oldAttrs: {
       plugins
       ;
     enableTorchCompile = torchCompile;
+    enableCuda = cuda;
   };
 })

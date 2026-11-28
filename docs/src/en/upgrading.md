@@ -131,8 +131,8 @@ The tool and chat debug consoles are off by default, set `debug.enable = true` t
 - The chunker options `chunk_size` and `chunk_overlap` are now `size` and `overlap`.
 - `.dot`, `.pot`, and `.xlt` files are read as plain text instead of converted as Office templates.
 - An uploaded folder or ZIP with a single top-level folder keeps that folder instead of being unwrapped.
-- `compute.device` places the models of docling, the local embedding model, and the local reranker, `cpu` by default instead of a detected accelerator, and `mps` is the only alternative the docs support, for development on macOS.
-- Linux builds are CPU-only: the CUDA build of torch is gone, the NixOS module no longer lifts `PrivateDevices` for the NVIDIA devices, and the commented `nvidia` block of `compose.yaml` is removed, so drop a GPU reservation of your own.
+- `compute.device` places the models of docling, the local embedding model, and the local reranker, `cpu` by default instead of a detected accelerator, `cuda` on an NVIDIA GPU, and `mps` for development on macOS.
+- Linux builds are CPU-only unless built with CUDA: the NixOS module builds the CUDA build of torch and lets the unit reach the NVIDIA devices only with `services.hivegent.cuda`, and the commented `nvidia` block of `compose.yaml` is removed, so drop a GPU reservation of your own.
 - Conversions and the `semantic` chunker run in worker processes, while the other chunkers, which load no model, run in a thread of the server, so they never queue behind conversions.
 - A task of a worker now ends after `compute.task_timeout_seconds` (default 1800), and its worker is replaced, so a hanging converter no longer blocks the pool, and a document that times out falls back to plain text extraction.
   A worker is also replaced after `compute.worker_max_tasks` tasks (default 200) against leaks, which reloads its models, and either is `null` for no limit.

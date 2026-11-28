@@ -19,10 +19,12 @@ let
   # PATH and flips the DOCLING_INFERENCE_COMPILE_TORCH_MODELS default. It must
   # match the torch wheels pinned in the backend, so it is the package's concern,
   # not the unit's.
-  # `plugins` is one too, since the wrapper puts them on the interpreter's path.
-  # Without either, a custom package that has no `override` is used as is.
+  # `enableCuda` is one too, since it selects the torch wheels themselves, and
+  # `plugins`, since the wrapper puts them on the interpreter's path.
+  # Without any, a custom package that has no `override` is used as is.
   packageOverrides =
     lib.optionalAttrs cfg.torchCompile { enableTorchCompile = true; }
+    // lib.optionalAttrs cfg.cuda { enableCuda = true; }
     // lib.optionalAttrs (cfg.plugins != [ ]) { inherit (cfg) plugins; };
   package = if packageOverrides == { } then cfg.package else cfg.package.override packageOverrides;
   # The listed operator endpoints, which only the backend reaches, without the
@@ -48,6 +50,9 @@ let
     }
     // lib.optionalAttrs cfg.torchCompile {
       TORCHINDUCTOR_CACHE_DIR = "/var/cache/hivegent/inductor";
+    }
+    // lib.optionalAttrs cfg.cuda {
+      CUDA_CACHE_PATH = "/var/cache/hivegent/cuda";
     };
 
   # The environment, identity, and sandbox of `hivegent serve`, built once and
@@ -56,14 +61,28 @@ let
   # models `hivegent-fetch` downloaded and never reaches the hub itself.
   serviceEnvironment = environment // { HF_HUB_OFFLINE = "1"; } // cfg.environment;
 
-  # The user, cache, and sandbox the service and the fetcher share.
-  account = hardening // {
-    # Named, so the service, the fetcher, and every `hivegent-manage` run
-    # share one dynamic user.
-    DynamicUser = true;
-    User = "hivegent";
-    CacheDirectory = "hivegent";
-  };
+  # The user, cache, and sandbox the service and the fetcher share, the GPU
+  # included, since the fetcher loads the models where the service runs them.
+  account =
+    hardening
+    // {
+      # Named, so the service, the fetcher, and every `hivegent-manage` run
+      # share one dynamic user.
+      DynamicUser = true;
+      User = "hivegent";
+      CacheDirectory = "hivegent";
+    }
+    # A private /dev hides the GPU, so only the NVIDIA devices are let in.
+    // lib.optionalAttrs cfg.cuda {
+      PrivateDevices = false;
+      DevicePolicy = "closed";
+      DeviceAllow = [
+        "char-nvidiactl"
+        "char-nvidia-caps"
+        "char-nvidia-frontend"
+        "char-nvidia-uvm"
+      ];
+    };
 
   identity =
     account
@@ -310,6 +329,18 @@ in
       '';
     };
 
+    cuda = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Whether the models of docling, the local embedding model, and the
+        local reranker run on an NVIDIA GPU. Rebuilds `package` with
+        PyPI's CUDA build of torch (`enableCuda`), lets the service reach
+        the GPU, and defaults `settings.compute.device` to `cuda`. Needs
+        the NVIDIA driver on the host (`hardware.nvidia`).
+      '';
+    };
+
     plugins = lib.mkOption {
       type = lib.types.listOf lib.types.path;
       default = [ ];
@@ -440,7 +471,9 @@ in
         environment.systemPackages = [ manage ];
 
         services.hivegent.settings.data_dir = lib.mkDefault "/var/lib/hivegent";
-        services.hivegent.settings.security.egress_proxy_url = lib.mkDefault config.services.smokescreen.url;
+        services.hivegent.settings.compute.device = lib.mkIf cfg.cuda (lib.mkDefault "cuda");
+        services.hivegent.settings.security.egress_proxy_url =
+          lib.mkDefault config.services.smokescreen.url;
 
         # The proxy of the model's web tools, held to `security.web_urls`.
         services.smokescreen = {

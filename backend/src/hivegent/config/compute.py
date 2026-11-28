@@ -1,7 +1,8 @@
 """Settings of the worker pools and of the document processing pipelines."""
 
-from typing import Any, Literal
+from typing import Any
 
+from exar.ingest import Device
 from pydantic import Field, PositiveFloat, PositiveInt
 
 from .common import ProviderEndpoint, Section
@@ -27,7 +28,8 @@ class ComputeSettings(Section):
 
     ``device`` places the models of docling, the local embedding model, and
     the local reranker, the CPU by default, since torch is the CPU build on
-    Linux.
+    Linux unless the package is built with CUDA (``enableCuda``), which
+    ``cuda`` needs.
 
     ``num_threads`` caps the CPU-side intra-op / OpenMP threads; keep it
     well under the core count, as Tesseract's OpenMP scales sublinearly.
@@ -53,7 +55,7 @@ class ComputeSettings(Section):
     worker_processes: int = Field(default=1, ge=1)
     task_timeout_seconds: PositiveFloat | None = 1800.0
     worker_max_tasks: PositiveInt | None = 200
-    device: Literal["cpu", "mps"] = "cpu"
+    device: Device = "cpu"
 
     @property
     def threads_per_worker(self) -> int:

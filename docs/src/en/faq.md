@@ -73,7 +73,7 @@ Migrations run automatically on startup.
 ### High CPU or memory usage.
 
 This is normal during document processing, especially OCR, and with a local model.
-Process fewer documents at once or use a hosted model.
+Process fewer documents at once, use an NVIDIA GPU (`services.hivegent.cuda`), or use a hosted model.
 
 ### When are local models worth it?
 
