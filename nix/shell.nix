@@ -14,6 +14,11 @@
   stdenv,
   formats,
 }:
+let
+  # The task of the embedding queries and the reranker, as on raise.
+  retrievalTask = "Given a question, retrieve passages that answer it";
+  embeddingDimension = 1024;
+in
 mkShell {
   shellHook = ''
     ROOT_DIR="$(${lib.getExe git} rev-parse --show-toplevel)"
@@ -57,14 +62,39 @@ mkShell {
             "high"
           ];
           vision = true;
+          max_images = 16;
         };
         "qwen3.6-35b-a3b" = {
           provider = "vllm";
           model = "qwen3.6-35b-a3b";
           vision = true;
+          max_images = 4;
           chat = false;
         };
       };
+    };
+    # pythia's embedding, reranking, and OCR models, as on raise.
+    embedding = {
+      provider = "openai";
+      endpoint = "vllm";
+      model = "qwen3-embedding-4b";
+      dimension = embeddingDimension;
+      query_prefix = "Instruct: ${retrievalTask}\nQuery:";
+      request = {
+        dimensions = embeddingDimension;
+        extra_body.truncate_prompt_tokens = -1;
+      };
+    };
+    rerank = {
+      provider = "http";
+      endpoint = "vllm";
+      model = "qwen3-reranker-4b";
+      instruction = retrievalTask;
+    };
+    conversion.ocr.model = {
+      endpoint = "vllm";
+      model = "lightonocr-3-4b";
+      preset = "lightonocr3_4b";
     };
     # Monty measures CPU time on Linux alone.
     sandbox.execution_clock = if stdenv.hostPlatform.isLinux then "cpu" else "wall";
