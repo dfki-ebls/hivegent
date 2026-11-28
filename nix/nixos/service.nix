@@ -53,6 +53,9 @@ let
     }
     // lib.optionalAttrs cfg.cuda {
       CUDA_CACHE_PATH = "/var/cache/hivegent/cuda";
+      # Grows and returns the memory of every worker in place of fixed blocks,
+      # so the workers sharing the GPU each keep less than their peak.
+      PYTORCH_ALLOC_CONF = "expandable_segments:True";
     };
 
   # The environment, identity, and sandbox of `hivegent serve`, built once and
