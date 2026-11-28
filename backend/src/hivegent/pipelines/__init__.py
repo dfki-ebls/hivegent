@@ -59,6 +59,7 @@ from exar.ingest import (
     garbled,
     limit_worker,
     offloaded,
+    release_device_memory,
 )
 from pydantic import BaseModel
 
@@ -164,6 +165,8 @@ def _pool(processes: int, threads: int, max_tasks: int | None = None) -> Process
         initializer=partial(
             limit_worker, threads, model_settings.limits.max_image_pixels
         ),
+        # Leaves an idle worker only its models on the GPU it shares.
+        finalizer=release_device_memory,
     )
 
 
