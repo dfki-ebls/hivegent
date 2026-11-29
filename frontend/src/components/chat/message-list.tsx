@@ -1,6 +1,6 @@
 import { useChat } from "@ai-sdk/react";
 import { ArrowDownIcon, MessagesSquareIcon, RefreshCcwIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   MessageScroller,
@@ -9,6 +9,7 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from "@/components/ui/message-scroller";
 import { ProcessingTrace } from "@/components/chat/chain-of-thought";
 import { useChatContext } from "@/components/chat/chat-context";
@@ -22,6 +23,29 @@ import { keyPrefix } from "@/i18n";
 import { activeChatError, isChatBusy, isProcessing, lastUserIndex } from "@/lib/chat/chat-utils";
 
 const T_OPTIONS = keyPrefix(($) => $.chat.messages);
+
+/**
+ * Scrolls once to the message the URL fragment names, as the origin of a RAGold entry links it,
+ * percent-encoded by the backend.
+ */
+function ScrollToLinkedMessage() {
+  const { scrollToMessage } = useMessageScroller();
+
+  useEffect(() => {
+    let id: string;
+
+    try {
+      id = decodeURIComponent(window.location.hash.slice(1));
+    } catch {
+      // A malformed fragment names no message.
+      return;
+    }
+
+    if (id) scrollToMessage(id, { align: "start" });
+  }, [scrollToMessage]);
+
+  return null;
+}
 
 /** The transcript of the chat being rendered, with its run error and the line that says the model works. */
 export function MessageList() {
@@ -50,6 +74,7 @@ export function MessageList() {
 
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="last-anchor">
+      <ScrollToLinkedMessage />
       <MessageScroller className="min-h-0 flex-1">
         <MessageScrollerViewport>
           <MessageScrollerContent aria-busy={isChatBusy(status)} className="gap-6 p-4">
