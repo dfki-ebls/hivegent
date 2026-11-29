@@ -22,11 +22,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.system_one import SystemOneModel
 from pydantic_ai.output import OutputSpec
-from pydantic_ai.profiles import (
-    InlineDefsJsonSchemaTransformer,
-    ModelProfile,
-    merge_profile,
-)
+from pydantic_ai.profiles import ModelProfile, merge_profile
 from pydantic_ai.profiles.cohere import cohere_model_profile
 from pydantic_ai.profiles.deepseek import deepseek_model_profile
 from pydantic_ai.profiles.google import google_model_profile
@@ -58,7 +54,6 @@ from .llm_config import LlmConfig, clamp_reasoning
 __all__ = [
     "MODEL_RETRIES",
     "SUMMARY_MAX_TOKENS",
-    "StrictJsonSchemaTransformer",
     "complete",
     "create_openai_chat_model",
     "create_openai_client",
@@ -159,66 +154,9 @@ _SELF_HOSTED_PROFILE = OpenAIModelProfile(
 )
 
 
-class StrictJsonSchemaTransformer(InlineDefsJsonSchemaTransformer):
-    """Inlines definitions and requires every property of a strict schema.
-
-    vLLM enforces a strict schema with an xgrammar grammar that takes the
-    properties in their declared order, so a model writing an optional
-    property first could no longer write any declared before it, and a tool
-    got only ``limit`` of ``path``, ``query`` and ``limit``.  Required, each
-    property has its place, an argument typed ``X | None`` taking null and
-    any other one its value, the default included.
-    A nullable string made required takes no empty string, since a model
-    forced to write it writes ``""`` for the null it means, which a tool such
-    as ``delegate_task`` reads as a value (``resume=""`` naming no task).
-
-    Examples:
-        >>> schema = StrictJsonSchemaTransformer(
-        ...     {
-        ...         "type": "object",
-        ...         "properties": {
-        ...             "a": {"type": "string"},
-        ...             "b": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None},
-        ...         },
-        ...         "required": ["a"],
-        ...     }
-        ... ).walk()
-        >>> schema["required"]
-        ['a', 'b']
-        >>> schema["properties"]["b"]["anyOf"][0]
-        {'type': 'string', 'minLength': 1}
-    """
-
-    def transform(self, schema: dict[str, Any]) -> dict[str, Any]:
-        """*schema* with every property required unless the schema is not strict."""
-        if self.strict is not False and "properties" in schema:
-            properties: dict[str, Any] = schema["properties"]
-
-            for name in properties.keys() - set(schema.get("required", ())):
-                _forbid_empty_string(properties[name])
-
-            schema["required"] = list(properties)
-
-        return schema
-
-
-def _forbid_empty_string(schema: dict[str, Any]) -> None:
-    """Require a non-empty string in the string member of a nullable *schema*, so null stays the only way to omit it."""
-    members: list[dict[str, Any]] = schema.get("anyOf", [])
-
-    if {"type": "null"} not in members:
-        return
-
-    for member in members:
-        if member.get("type") == "string":
-            _ = member.setdefault("minLength", 1)
-
-
-# Wins over the family transformer, such as Qwen's, which inlines definitions
-# but marks every schema strict without requiring its properties.  pydantic-ai's
-# `OpenAIJsonSchemaTransformer` would drop `strict` from every tool with an
-# optional argument, or close a free-form object such as a query record.
-_VLLM_PROFILE = ModelProfile(json_schema_transformer=StrictJsonSchemaTransformer)
+# Families such as Qwen mark every tool strict, which opts vLLM into a tool
+# call grammar that rejects calls the model's own template writes, see README.
+_VLLM_PROFILE = OpenAIModelProfile(openai_supports_strict_tool_definition=False)
 
 MODEL_RETRIES = RetryOnModelErrors[Any](
     retry_on=(*TRANSIENT_MODEL_ERRORS, ModelEmptyResponseError)

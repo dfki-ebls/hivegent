@@ -186,13 +186,12 @@ A self-hosted model is thus never priced as OpenAI's namesake, nor has its embed
 The provider profiles the model by its served name, the vLLM and Ollama ones by the families they serve and the OpenAI-compatible one by a `<vendor>/` prefix, and `llm.create_openai_chat_model` layers the configured `family` on top where the runtime takes one (`config.FAMILY_PROVIDERS`), the boot refusing it elsewhere, then the self-hosted profile, and the configured `context_window`, which pydantic-ai and pydantic-ai-harness otherwise know only for the models of genai-prices.
 Thinking goes out as pydantic-ai's unified `thinking`, and llama.cpp, vLLM, and SGLang also get `chat_template_kwargs.enable_thinking`, with the budget of `llm.thinking_budget_tokens` on the two that cap it per request.
 
-### Strict tools require every argument on vLLM
+### vLLM tool arguments keep their defaults
 
-vLLM enforces a tool sent with `strict` through an xgrammar grammar that takes the properties in their declared order.
-With optional properties, a model that writes a later one first can no longer write any declared before it, which left `similar_cases` with only `limit` of `path`, `query`, and `limit`, every time and even at temperature zero.
-`llm.StrictJsonSchemaTransformer` therefore requires every property of a strict schema on vLLM, an optional one as nullable, so each argument has its place and the model writes null for the ones it leaves out.
-A nullable string made required takes no empty string (`minLength: 1`), since a model forced to write it wrote `""` for the null it meant, and `delegate_task(resume="")` refused the delegation as resuming an unknown task.
-pydantic-ai's `OpenAIJsonSchemaTransformer` does not fit, since it drops `strict` from every tool with an optional argument, or, forced to strict, closes a free-form object such as a query record.
+Hivegent never sends vLLM a tool with `strict`, as BearChat and OpenCode do not either (`llm._VLLM_PROFILE`).
+pydantic-ai's Qwen profile marks every tool strict, and vLLM constrains a strict tool's call with xgrammar's Qwen XML grammar, which does not match the chat template.
+It takes the arguments only in their declared order, so a model writing a later one first loses the others, it rejects the template's call without arguments, and it admits unbounded whitespace, so the model loops until the token limit ([vLLM #50989](https://github.com/vllm-project/vllm/issues/50989), [vLLM #67029](https://github.com/vllm-project/vllm/issues/67029)).
+Unconstrained, the model writes the arguments it means and leaves out the defaults, which pydantic-ai fills in when it validates them, and a wrong argument comes back to the model as a retry.
 
 ### Cost counts priced models only
 

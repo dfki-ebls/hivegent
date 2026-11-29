@@ -52,7 +52,7 @@ SimilarCasesQueryArg = Annotated[
             "or for graphs an inline graph. Omit every query argument to get the "
             "attributes and how each is compared."
         ),
-        # An empty query ranks nothing, and a strict schema that requires the argument would otherwise get `{}` for null.
+        # An empty query ranks nothing, so a model meaning none omits it.
         min_length=1,
     ),
 ]

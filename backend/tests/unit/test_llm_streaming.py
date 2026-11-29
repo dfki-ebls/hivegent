@@ -16,6 +16,7 @@ from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.profiles import InlineDefsJsonSchemaTransformer
 from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
+from pydantic_ai.tools import ToolDefinition
 
 from hivegent.config.llm import (
     OPENAI_BASE_URL,
@@ -155,6 +156,31 @@ def test_self_hosted_models_resolve_their_configured_family_profile() -> None:
     transformer = unknown.profile.get("json_schema_transformer")
     assert transformer is not None
     assert issubclass(transformer, OpenAIJsonSchemaTransformer)
+
+
+def test_vllm_tool_schema_keeps_default_arguments_optional() -> None:
+    model = _model("qwen3.8-27b", InferenceProvider.VLLM)
+    schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "limit": {"type": "integer", "default": 10},
+        },
+        "required": ["path"],
+    }
+    _, params = model.prepare_request(
+        None,
+        ModelRequestParameters(
+            function_tools=[
+                ToolDefinition(name="lookup", parameters_json_schema=schema)
+            ]
+        ),
+    )
+
+    tool = model._map_tool_definition(params.function_tools[0], {})
+    assert tool["type"] == "function"
+    assert tool["function"].get("parameters") == schema
+    assert "strict" not in tool["function"]
 
 
 @pytest.mark.parametrize(
