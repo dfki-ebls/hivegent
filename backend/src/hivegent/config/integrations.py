@@ -14,6 +14,7 @@ from pydantic import (
     PositiveFloat,
     PositiveInt,
     SecretStr,
+    StringConstraints,
     Tag,
     field_validator,
     model_validator,
@@ -91,13 +92,21 @@ class RagoldSettings(Section):
 
     ``url`` is where the RAGold app is served, and the transfer is hidden
     while it is unset, and ``project`` names the RAGold project every entry
-    is filed under.
+    is filed under.  An entry ships at most ``max_documents`` documents of at
+    most ``max_file_bytes`` each, by default RAGold's cap of 50 MiB per file,
+    and of at most ``max_bytes`` together, by default well below RAGold's
+    archive cap of 1 GiB.
 
     Configurable via ``HIVEGENT_RAGOLD__*`` environment variables.
     """
 
     url: HttpUrl | None = None
-    project: str = Field(default="Hivegent", min_length=1)
+    project: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] = (
+        "Hivegent"
+    )
+    max_documents: PositiveInt = 100
+    max_file_bytes: PositiveInt = 50 * 1024 * 1024
+    max_bytes: PositiveInt = 500_000_000
 
 
 class McpSettings(Section):

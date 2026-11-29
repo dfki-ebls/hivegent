@@ -142,61 +142,134 @@ export const chat = {
   ragold: {
     action: "An RAGold übertragen",
     description:
-      "Mache aus dieser Antwort einen Goldstandard-Eintrag mit seinen Dokumenten. Nichts ist vorausgewählt, wähle also jeden Typ und jede Bewertung selbst.",
-    query: "Anfrage",
-    response: "Antwort",
-    questionType: "Fragetyp",
-    answerability: "Beantwortbarkeit",
+      "Mache aus dieser Antwort einen Goldstandard-Eintrag mit seinen Dokumenten. Nichts ist vorausgewählt, wähle also jede Art und jede Einstufung selbst.",
+    query: "Frage",
+    queryDescription:
+      "Formuliere die Frage so, wie ein Nutzer sie in ein Chat-System eingeben würde.",
+    questionType: "Art der Frage",
+    questionTypeDescription: "Was braucht es, um die Frage zu beantworten?",
+    answerability: "Können die Dokumente sie beantworten?",
     choose: "Auswählen …",
     questionTypes: {
-      simple: "Einfach",
-      simple_w_condition: "Einfach mit Bedingung",
-      comparison: "Vergleich",
-      aggregation: "Aggregation",
-      set: "Menge",
-      "multi-hop": "Mehrstufig",
-      "post-processing": "Nachverarbeitung",
-      false_premise: "Falsche Prämisse",
+      simple: {
+        label: "Ein einzelner Fakt",
+        description: "Wann wurde das Werk in Hamburg eröffnet?",
+      },
+      simple_w_condition: {
+        label: "Ein einzelner Fakt unter einer Bedingung",
+        description: "Was kostete die jährliche Wartung im Jahr 2023?",
+      },
+      comparison: {
+        label: "Zwei Dinge vergleichen",
+        description: "Welche der beiden Pumpen verbraucht weniger Energie?",
+      },
+      aggregation: {
+        label: "Über mehrere Stellen zählen oder summieren",
+        description: "Wie viele Standorte betreibt das Unternehmen in Deutschland?",
+      },
+      set: {
+        label: "Alles Zutreffende auflisten",
+        description: "Welche Abteilungen nehmen am Pilotprojekt teil?",
+      },
+      "multi-hop": {
+        label: "Mehrere Fakten nacheinander verknüpfen",
+        description: "Wer leitet die Abteilung, die für das Pilotprojekt zuständig ist?",
+      },
+      "post-processing": {
+        label: "Gefundenes berechnen oder umformen",
+        description: "Wie viele Tage läuft der Vertrag noch?",
+      },
+      false_premise: {
+        label: "Die Frage setzt etwas Falsches voraus",
+        description: "Warum wurde das Pilotprojekt eingestellt? (Es wurde nie eingestellt.)",
+      },
     },
     answerabilities: {
-      answerable: "Beantwortbar",
-      partial: "Teilweise beantwortbar",
-      unanswerable: "Nicht beantwortbar",
+      answerable: {
+        label: "Vollständig beantwortbar",
+        description: "Die Dokumente enthalten alles für eine vollständige Antwort.",
+      },
+      partial: {
+        label: "Teilweise beantwortbar",
+        description: "Die Dokumente beantworten nur einen Teil der Frage.",
+      },
+      unanswerable: {
+        label: "Nicht beantwortbar",
+        description:
+          "Die Dokumente enthalten die Antwort nicht. Die ideale Antwort sollte das sagen.",
+      },
     },
-    grade: "Bewertung",
-    grades: { needed: "Notwendig", helpful: "Hilfreich", misleading: "Irreführend" },
-    keyFacts: "Kernaussagen",
-    keyFactsDescription:
-      "Markiere Wörter in der Antwort und füge sie als Fakten hinzu, die eine gute Antwort erwähnen muss oder sollte.",
-    importance: "Wichtigkeit",
-    importances: { must: "Muss erwähnt werden", nice: "Sollte erwähnt werden" },
-    removeKeyFact: "Kernaussage entfernen",
-    staleKeyFact:
-      "Nicht mehr in der Antwort enthalten. Stelle den Wortlaut wieder her oder entferne die Kernaussage.",
-    documents: "Dokumente und Passagen",
+    passages: "Passagen",
+    passagesDescription:
+      "Markiere die Stellen deiner Dokumente, auf die es für die Frage ankommt, und stufe jede ein.",
+    noPassages: "Noch keine Passagen.",
+    grade: "Wie relevant ist diese Passage?",
+    grades: {
+      needed: { label: "Notwendig", description: "Wird für die Antwort zwingend gebraucht." },
+      helpful: {
+        label: "Hilfreich",
+        description: "Liefert nützlichen Kontext, ist aber nicht zwingend.",
+      },
+      irrelevant: { label: "Irrelevant", description: "Hilft nicht, die Frage zu beantworten." },
+      misleading: {
+        label: "Irreführend",
+        description: "Wirkt relevant, würde aber zu einer falschen Antwort führen.",
+      },
+    },
+    gradeMissing: "Wähle, wie relevant diese Passage ist.",
+    noLocation: "Ohne Fundstelle",
+    stalePassage:
+      "Das Dokument hat sich geändert, seit die Antwort diesen Text zitiert hat, und enthält ihn nicht mehr. Markiere die Passage erneut oder entferne sie.",
     noDocuments:
-      "Noch keine Dokumente. Zitierte Zeilen erscheinen hier, und Dokumente lassen sich aus dieser Konversation oder einer Sammlung hinzufügen.",
+      "Noch keine Dokumente. Zitierte Dokumente und Webseiten erscheinen hier, und Dokumente lassen sich aus dieser Konversation oder einer Sammlung hinzufügen.",
     searchDocuments: "Dokumente durchsuchen …",
     used: "In dieser Konversation verwendet",
     noMatches: "Keine passenden Dokumente",
     addPassages: "Passagen hinzufügen",
     passageDescription:
-      "Markiere Text aus {{document}} und füge ihn als Passage hinzu. Mehrere Passagen lassen sich nacheinander hinzufügen.",
+      "Markiere Text aus {{document}} und stufe ihn dann ein. Mehrere Passagen lassen sich nacheinander hinzufügen.",
     passageCount_one: "{{count}} Passage aus diesem Dokument",
     passageCount_other: "{{count}} Passagen aus diesem Dokument",
     close: "Fertig",
     removeDocument: "Dokument und seine Passagen entfernen",
     removePassage: "Passage entfernen",
-    notes: "Notizen",
+    response: "Ideale Antwort",
+    responseDescription:
+      "Schreibe die Antwort, die das Chat-System geben sollte, und markiere dann Wörter darin, um sie als Kernaussagen festzulegen.",
+    keyFacts: "Kernaussagen",
+    keyFactsDescription: "Die Teile der Antwort, die eine gute Antwort enthalten muss.",
+    noKeyFacts: "Noch keine Kernaussagen.",
+    importance: "Wichtigkeit",
+    importances: {
+      must: {
+        label: "Muss erwähnt werden",
+        description: "Ohne diesen Fakt ist die Antwort unvollständig.",
+      },
+      nice: {
+        label: "Sollte erwähnt werden",
+        description: "Verbessert die Antwort, ist aber optional.",
+      },
+    },
+    removeKeyFact: "Kernaussage entfernen",
+    staleKeyFact:
+      "Kommt in der Antwort nicht mehr vor. Entferne sie oder stelle den Wortlaut wieder her.",
+    notes: "Anmerkungen (optional)",
+    notesDescription:
+      "Besonderheiten wie mehrdeutige Begriffe, Zeitabhängigkeit oder ungewöhnliche Formulierungen.",
+    required: "Bitte fülle dieses Feld aus.",
     transfer: "Übertragen",
-    incomplete: "Fülle Anfrage und Antwort aus und wähle Typ, Beantwortbarkeit und jede Bewertung.",
     done_one: "RAGold hat {{count}} Eintrag importiert",
     done_other: "RAGold hat {{count}} Einträge importiert",
     popupBlocked:
       "Der Browser hat den RAGold-Tab blockiert. Erlaube Pop-ups für diese Seite und versuche es erneut.",
-    timeout: "RAGold hat nicht geantwortet. Prüfe, ob es erreichbar ist.",
+    timeout:
+      "RAGold hat unter {{origin}} nicht geantwortet. Prüfe, ob es dort ohne Weiterleitung erreichbar ist.",
+    origin:
+      "RAGold hat von {{detail}} statt von {{origin}} geantwortet. Seine eingestellte URL darf nicht weiterleiten.",
+    incompatible:
+      "RAGold unter {{origin}} liest das Format nicht, das Hivegent sendet. Aktualisiere RAGold.",
     closed: "Der RAGold-Tab wurde geschlossen, bevor der Import abgeschlossen war.",
-    rejected: "RAGold hat den Import abgelehnt",
+    rejected: "RAGold hat den Import abgelehnt: {{detail}}",
   },
   image: {
     unavailable: "[Bild nicht verfügbar: {{src}}]",

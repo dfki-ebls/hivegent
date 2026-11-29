@@ -69,7 +69,7 @@ from .directories import (
 )
 from .documents import rechunk
 from .indexing import sync_entries_from_disk
-from .metadata import find_original, find_source, resolve_entry
+from .metadata import find_described_source, find_original, find_source, resolve_entry
 from .operations import Location, Root, Upload, route
 from .paths import kept_changes, recover_changesets, sweep_partials
 from .uploads import reconvert, replace_original, upload
@@ -88,6 +88,7 @@ __all__ = [
     "delete_asset_description",
     "delete_workspace_root",
     "describe",
+    "find_described_source",
     "find_original",
     "find_source",
     "generate_asset_description",

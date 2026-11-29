@@ -123,6 +123,7 @@ export const app = {
       fetchTaskMessages: "Die Aufgabe konnte nicht geladen werden",
       stopTask: "Anhalten der Aufgabe fehlgeschlagen",
       exportRagold: "Export nach RAGold fehlgeschlagen",
+      fetchRagoldSource: "Das Dokument konnte nicht geöffnet werden",
       fetchPipelines: "Pipelines konnten nicht geladen werden",
       fetchChunks: "Chunks konnten nicht geladen werden",
       fetchLineCounts: "Zeilenanzahlen konnten nicht geladen werden",

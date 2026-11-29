@@ -125,7 +125,7 @@ flowchart LR
 - The store holds pydantic-ai messages only, each carrying the id of the UI message it shows in, and their projection to UI messages is the one transcript: `GET .../messages` answers it, and every turn's stream ends on the stored turn, which the client swaps in for what it streamed.
 - Chat configuration (model, reasoning effort, mode, document filters, tools) travels with each chat request.
 - The client mints conversation and user message ids as UUIDs and chats at `POST /api/v1/conversations/{id}/chat`, which claims an id no conversation holds, while the server stays authoritative for history and authorizes every access.
-- RAGold receives a reply as a gold benchmark entry: the backend builds the zip (`POST /api/v1/conversations/{id}/ragold`) and the SPA hands it to a RAGold tab by `postMessage`, enabled by `settings.ragold.url` (env `HIVEGENT_RAGOLD__URL`).
+- RAGold receives a reply as a gold benchmark entry: the backend renders the documents passages are picked from (`GET /api/v1/ragold/documents/{path}`) and the cited lines as captured (`POST /api/v1/ragold/passages/{path}`), builds the zip (`POST /api/v1/conversations/{id}/ragold`), and the SPA hands it to a RAGold tab by `postMessage`, enabled by `settings.ragold.url` (env `HIVEGENT_RAGOLD__URL`).
 - The browser language (English or German) is sent as `Accept-Language` on every request.
   It selects the language of backend errors, job titles, and the agent's instructions.
 

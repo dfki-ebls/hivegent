@@ -1,57 +1,98 @@
-import { PlusIcon, Trash2Icon } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import type { SelectorParam } from "i18next";
+import { FileTextIcon, GlobeIcon, type LucideIcon, PlusIcon } from "lucide-react";
 import { type RefObject, type SyntheticEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { type Option, OptionSelect } from "@/components/option-select";
-import { TooltipButton } from "@/components/common/tooltip-button";
+import type { Option } from "@/components/option-select";
 import { Button } from "@/components/ui/button";
-import { FieldError } from "@/components/ui/field";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { ragoldQueries } from "@/api/ragold";
 import { keyPrefix } from "@/i18n";
-import { cn } from "@/lib/utils";
-import {
-  ANSWERABILITIES,
-  KEY_FACT_IMPORTANCES,
-  PASSAGE_GRADES,
-  QUESTION_TYPES,
-} from "@/lib/ragold";
+import { documentLocator, type RagoldReference } from "@/lib/ragold";
+import { basename } from "@/lib/utils";
 
 export const T_OPTIONS = keyPrefix(($) => $.chat.ragold);
 
-export function useOptions() {
+type Catalog = Parameters<SelectorParam<"translation", (typeof T_OPTIONS)["keyPrefix"]>>[0];
+
+/** The choices *values* of an entry with RAGold's labels and descriptions, which *group* selects. */
+export function useChoiceOptions<T extends string>(
+  values: readonly T[],
+  group: ($: Catalog) => Readonly<Record<T, { label: string; description: string }>>,
+): Option<T>[] {
   const { t } = useTranslation(undefined, T_OPTIONS);
 
-  return {
-    questionTypes: QUESTION_TYPES.map((value) => ({
-      value,
-      label: t(($) => $.questionTypes[value]),
-    })),
-    answerabilities: ANSWERABILITIES.map((value) => ({
-      value,
-      label: t(($) => $.answerabilities[value]),
-    })),
-    grades: PASSAGE_GRADES.map((value) => ({ value, label: t(($) => $.grades[value]) })),
-    importances: KEY_FACT_IMPORTANCES.map((value) => ({
-      value,
-      label: t(($) => $.importances[value]),
-    })),
-  };
+  return values.map((value) => ({
+    value,
+    label: t(($) => group($)[value].label),
+    description: t(($) => group($)[value].description),
+  }));
 }
+
+/**
+ * The name the archive ships *document* as: its file's, its base name
+ * until known, or for a web page its given name.
+ */
+export function useShippedName(document: RagoldReference): string {
+  const { data } = useQuery({
+    ...ragoldQueries.source(documentLocator(document)),
+    select: (source) => source.name,
+    enabled: document.kind === "file",
+  });
+
+  if (document.kind === "web") return document.name;
+
+  return data ?? basename(document.path);
+}
+
+const DOCUMENT_ICONS: Record<RagoldReference["kind"], LucideIcon> = {
+  file: FileTextIcon,
+  web: GlobeIcon,
+};
+
+/** The icon of a workspace document or a web page. */
+export function DocumentIcon({
+  kind,
+  className,
+}: {
+  kind: RagoldReference["kind"];
+  className?: string;
+}) {
+  const Icon = DOCUMENT_ICONS[kind];
+
+  return <Icon className={className} />;
+}
+
+/** A text selection, trimmed, with its offsets in the selected value. */
+interface Selection {
+  text: string;
+  start: number;
+  end: number;
+}
+
+const NO_SELECTION: Selection = { text: "", start: 0, end: 0 };
 
 /** The trimmed text selected in *ref*, and a way to collapse the selection once it is used. */
 export function useTextSelection(ref: RefObject<HTMLTextAreaElement | null>) {
-  const [text, setText] = useState("");
+  const [selection, setSelection] = useState(NO_SELECTION);
 
   const onSelect = ({
     currentTarget: { value, selectionStart, selectionEnd },
-  }: SyntheticEvent<HTMLTextAreaElement>) =>
-    setText(value.slice(selectionStart, selectionEnd).trim());
+  }: SyntheticEvent<HTMLTextAreaElement>) => {
+    const raw = value.slice(selectionStart, selectionEnd);
+    const start = selectionStart + raw.length - raw.trimStart().length;
+    const text = raw.trim();
+
+    setSelection({ text, start, end: start + text.length });
+  };
 
   const clear = () => {
-    setText("");
+    setSelection(NO_SELECTION);
     ref.current?.setSelectionRange(ref.current.selectionEnd, ref.current.selectionEnd);
   };
 
-  return { text, onSelect, clear };
+  return { ...selection, onSelect, clear };
 }
 
 /** One button per option that adds the selected text with that option, so each pick is explicit. */
@@ -68,6 +109,7 @@ export function AddButtons<T extends string>({
     <Button
       key={option.value}
       variant="outline"
+      title={option.description}
       disabled={disabled}
       onClick={() => onAdd(option.value)}
     >
@@ -77,47 +119,37 @@ export function AddButtons<T extends string>({
   ));
 }
 
-/** An excerpt with its choice, such as a passage with its grade, and an action to remove it. */
-export function ExcerptRow<T extends string>({
-  text,
-  value,
+/** A single choice among a few options, their descriptions as tooltips, unset until picked. */
+export function ChoiceToggle<T extends string>({
   options,
+  value,
   label,
-  removeLabel,
-  error,
-  className,
   onChange,
-  onRemove,
 }: {
-  className?: string;
-  text: string;
-  value: T | null;
   options: readonly Option<T>[];
+  value: T | null;
   label: string;
-  removeLabel: string;
-  error?: string;
   onChange: (value: T) => void;
-  onRemove: () => void;
 }) {
-  const { t } = useTranslation(undefined, T_OPTIONS);
-
   return (
-    <div className={cn("flex items-start gap-2", className)}>
-      <div className="min-w-0 flex-1">
-        <p className="line-clamp-4 font-mono text-xs whitespace-pre-wrap">{text}</p>
-        {error && <FieldError>{error}</FieldError>}
-      </div>
-      <OptionSelect
-        size="sm"
-        aria-label={label}
-        value={value}
-        options={options}
-        placeholder={t(($) => $.choose)}
-        onChange={onChange}
-      />
-      <TooltipButton label={removeLabel} destructive onClick={onRemove}>
-        <Trash2Icon />
-      </TooltipButton>
-    </div>
+    <ToggleGroup
+      aria-label={label}
+      variant="outline"
+      size="sm"
+      spacing={0}
+      className="flex-wrap"
+      value={value ? [value] : []}
+      onValueChange={([next]) => {
+        const option = options.find((item) => item.value === next);
+
+        if (option) onChange(option.value);
+      }}
+    >
+      {options.map((option) => (
+        <ToggleGroupItem key={option.value} value={option.value} title={option.description}>
+          {option.label}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
   );
 }

@@ -2,10 +2,9 @@ import { mutationOptions, type QueryClient, queryOptions } from "@tanstack/react
 import { validateUIMessages } from "ai";
 import { z } from "zod";
 
-import { jsonRequest, requestBlob, requestJson, requestVoid } from "@/api/client";
+import { jsonRequest, requestJson, requestVoid } from "@/api/client";
 import { apiUrl } from "@/lib/health";
 import { type ChatMessage, messageSchemas } from "@/lib/chat/message";
-import type { RagoldRequest } from "@/lib/ragold";
 import { onConversationsStale } from "@/stores/jobs-store";
 
 /** Summary information for listing conversations. */
@@ -222,15 +221,6 @@ export async function getServerConversation(
   } catch {
     return null;
   }
-}
-
-/** Build the RAGold archive of one turn: its gold entry and the original documents. */
-export function exportRagold(conversationId: string, request: RagoldRequest): Promise<Blob> {
-  return requestBlob(
-    conversationUrl(conversationId, "/ragold"),
-    "exportRagold",
-    jsonRequest("POST", request),
-  );
 }
 
 const all = ["conversations"] as const;

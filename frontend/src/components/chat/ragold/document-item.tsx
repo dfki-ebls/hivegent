@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { FileTextIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { useRef } from "react";
+import { PlusIcon, Trash2Icon } from "lucide-react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { ErrorAlert } from "@/components/common/error-alert";
 import { LoadingPanel } from "@/components/common/status-panel";
 import { ScrollDialogContent } from "@/components/scroll-dialog-content";
 import { TooltipButton } from "@/components/common/tooltip-button";
@@ -24,143 +25,134 @@ import {
   ItemTitle,
 } from "@/components/ui/item";
 import { Textarea } from "@/components/ui/textarea";
-import { useConversationId } from "@/components/chat/chat-context";
-import { documentQueries } from "@/api/documents";
-import { basename, errorMessage } from "@/lib/utils";
-import { type PassageGrade, type RagoldDraft, type RagoldDraftPassage } from "@/lib/ragold";
+import { ragoldQueries } from "@/api/ragold";
 import {
-  T_OPTIONS,
-  useOptions,
-  useTextSelection,
+  documentLocator,
+  PASSAGE_GRADES,
+  type RagoldDraftDocument,
+  type RagoldDraftPassage,
+  type RagoldReference,
+  selectedPassage,
+} from "@/lib/ragold";
+import {
   AddButtons,
-  ExcerptRow,
+  DocumentIcon,
+  T_OPTIONS,
+  useChoiceOptions,
+  useShippedName,
+  useTextSelection,
 } from "@/components/chat/ragold/shared";
 
+type AddPassage = (passage: RagoldDraftPassage) => void;
+
 /**
- * Pick passages of *path* by selecting its text, one after another, and add
- * each with its grade, while *passageCount* tells how many it already has.
+ * Pick passages of the workspace *document* by selecting its plain text, one after another, and
+ * add each with its grade, exactly as shown.
  */
-export function PassageDialog({
-  path,
+function PassagePicker({
+  document,
   passageCount,
-  onOpenChange,
   onAdd,
 }: {
-  path: string | null;
+  document: Extract<RagoldReference, { kind: "file" }>;
   passageCount: number;
-  onOpenChange: (open: boolean) => void;
-  onAdd: (text: string, grade: PassageGrade) => void;
+  onAdd: AddPassage;
 }) {
   const { t } = useTranslation(undefined, T_OPTIONS);
-  const options = useOptions();
-  const conversationId = useConversationId();
+  const grades = useChoiceOptions(PASSAGE_GRADES, ($) => $.grades);
+  const name = useShippedName(document);
+  const source = useQuery(ragoldQueries.source(document.path));
   const textarea = useRef<HTMLTextAreaElement>(null);
   const selection = useTextSelection(textarea);
-  const content = useQuery({
-    ...documentQueries.content(path ?? "", conversationId),
-    enabled: path !== null,
-  });
-
-  const add = (grade: PassageGrade) => {
-    onAdd(selection.text, grade);
-    selection.clear();
-  };
 
   return (
-    <Dialog open={path !== null} onOpenChange={onOpenChange}>
-      <ScrollDialogContent className="h-[80dvh] sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle>{t(($) => $.addPassages)}</DialogTitle>
-          <DialogDescription>
-            {t(($) => $.passageDescription, { document: path ?? "" })}
-          </DialogDescription>
-        </DialogHeader>
-        {content.isPending ? (
-          <LoadingPanel />
-        ) : (
-          <Textarea
-            ref={textarea}
-            readOnly
-            value={content.isError ? errorMessage(content.error) : content.data}
-            onSelect={selection.onSelect}
-            className="min-h-0 flex-1 resize-none font-mono text-sm"
-          />
-        )}
-        <DialogFooter>
-          <p aria-live="polite" className="text-sm text-muted-foreground sm:mr-auto sm:self-center">
-            {t(($) => $.passageCount, { count: passageCount })}
-          </p>
-          <AddButtons options={options.grades} disabled={!selection.text} onAdd={add} />
-          <DialogClose render={<Button />}>{t(($) => $.close)}</DialogClose>
-        </DialogFooter>
-      </ScrollDialogContent>
-    </Dialog>
+    <>
+      <DialogHeader>
+        <DialogTitle>{t(($) => $.addPassages)}</DialogTitle>
+        <DialogDescription>{t(($) => $.passageDescription, { document: name })}</DialogDescription>
+      </DialogHeader>
+      {source.isPending ? (
+        <LoadingPanel />
+      ) : source.isError ? (
+        <ErrorAlert error={source.error} />
+      ) : (
+        <Textarea
+          ref={textarea}
+          readOnly
+          aria-label={name}
+          value={source.data.text}
+          onSelect={selection.onSelect}
+          className="min-h-0 flex-1 resize-none text-sm"
+        />
+      )}
+      <DialogFooter className="flex-wrap">
+        <p aria-live="polite" className="text-sm text-muted-foreground sm:mr-auto sm:self-center">
+          {t(($) => $.passageCount, { count: passageCount })}
+        </p>
+        <AddButtons
+          options={grades}
+          disabled={!selection.text || !source.data}
+          onAdd={(grade) => {
+            if (!source.data) return;
+
+            onAdd({ ...selectedPassage(source.data, selection.start, selection.end), grade });
+            selection.clear();
+          }}
+        />
+        <DialogClose render={<Button />}>{t(($) => $.close)}</DialogClose>
+      </DialogFooter>
+    </>
   );
 }
 
-/** A shipped document with its passages, whose grades can change, and actions to add or drop them. */
+/**
+ * A shipped document by the name of its file, with actions to pick its passages or drop it,
+ * or a web page, whose passages are the cited snippets only.
+ */
 export function DocumentItem({
-  path,
-  passages,
-  setDraft,
-  onAddPassages,
+  document,
+  onAdd,
+  onRemove,
 }: {
-  path: string;
-  passages: RagoldDraftPassage[];
-  setDraft: (update: (prev: RagoldDraft) => RagoldDraft) => void;
-  onAddPassages: () => void;
+  document: RagoldDraftDocument;
+  onAdd: AddPassage;
+  onRemove: () => void;
 }) {
   const { t } = useTranslation(undefined, T_OPTIONS);
-  const options = useOptions();
-  const updatePassages = (update: (passages: RagoldDraftPassage[]) => RagoldDraftPassage[]) =>
-    setDraft((prev) => ({ ...prev, passages: update(prev.passages) }));
+  const name = useShippedName(document);
+  const [picking, setPicking] = useState(false);
 
   return (
-    <Item variant="outline" size="sm" className="flex-col items-stretch">
-      <div className="flex items-center gap-2">
-        <ItemMedia variant="icon">
-          <FileTextIcon />
-        </ItemMedia>
-        <ItemContent className="min-w-0">
-          <ItemTitle>{basename(path)}</ItemTitle>
-          <ItemDescription className="truncate">{path}</ItemDescription>
-        </ItemContent>
-        <ItemActions>
-          <TooltipButton label={t(($) => $.addPassages)} onClick={onAddPassages}>
-            <PlusIcon />
-          </TooltipButton>
-          <TooltipButton
-            label={t(($) => $.removeDocument)}
-            destructive
-            onClick={() =>
-              setDraft((prev) => ({
-                ...prev,
-                documents: prev.documents.filter((item) => item !== path),
-                passages: prev.passages.filter((item) => item.path !== path),
-              }))
-            }
-          >
-            <Trash2Icon />
-          </TooltipButton>
-        </ItemActions>
-      </div>
-      {passages.map((passage, index) => (
-        <ExcerptRow
-          key={index}
-          className="pl-6"
-          text={passage.text}
-          value={passage.grade}
-          options={options.grades}
-          label={t(($) => $.grade)}
-          removeLabel={t(($) => $.removePassage)}
-          onChange={(grade) =>
-            updatePassages((prev) =>
-              prev.map((item) => (item === passage ? { ...item, grade } : item)),
-            )
-          }
-          onRemove={() => updatePassages((prev) => prev.filter((item) => item !== passage))}
-        />
-      ))}
+    <Item variant="outline" size="sm">
+      <ItemMedia variant="icon">
+        <DocumentIcon kind={document.kind} />
+      </ItemMedia>
+      <ItemContent className="min-w-0">
+        <ItemTitle>{name}</ItemTitle>
+        <ItemDescription className="truncate">{documentLocator(document)}</ItemDescription>
+      </ItemContent>
+      <ItemActions>
+        {document.kind === "file" && (
+          <>
+            <TooltipButton label={t(($) => $.addPassages)} onClick={() => setPicking(true)}>
+              <PlusIcon />
+            </TooltipButton>
+            {/* Each document has its own picker, so a selection never carries over to another. */}
+            <Dialog open={picking} onOpenChange={setPicking}>
+              <ScrollDialogContent className="h-[80dvh] sm:max-w-3xl">
+                <PassagePicker
+                  document={document}
+                  passageCount={document.passages.length}
+                  onAdd={onAdd}
+                />
+              </ScrollDialogContent>
+            </Dialog>
+          </>
+        )}
+        <TooltipButton label={t(($) => $.removeDocument)} destructive onClick={onRemove}>
+          <Trash2Icon />
+        </TooltipButton>
+      </ItemActions>
     </Item>
   );
 }

@@ -7,6 +7,7 @@ import { CaseBaseSchema } from "@/api/case-bases";
 import { AGENT_MODES, REASONING_EFFORTS } from "@/api/conversations";
 import { ChunkedDocumentResponseSchema, DirectoryTreeResponseSchema } from "@/api/documents";
 import { FeedEventSchema } from "@/api/jobs";
+import { RagoldCitedPassageSchema, RagoldRequestSchema, RagoldSourceSchema } from "@/lib/ragold";
 import { DelegatedTaskSchema } from "@/api/tasks";
 import { BackendSettingsSchema } from "@/api/settings";
 import { TransparencyDetectionResponseSchema } from "@/api/transparency";
@@ -108,6 +109,9 @@ const MIRRORS: [string, ZodType][] = [
   ["McpIntegration", McpIntegrationSchema],
   ["Mode", z.enum(AGENT_MODES)],
   ["PluginInfo", PluginInfoSchema],
+  ["RagoldCitedPassage", RagoldCitedPassageSchema],
+  ["RagoldRequest", RagoldRequestSchema],
+  ["RagoldSource", RagoldSourceSchema],
   ["ReasoningEffort", z.enum(REASONING_EFFORTS)],
   ["SettingsResponse", BackendSettingsSchema],
   ["TransparencyDetectionResponse", TransparencyDetectionResponseSchema],

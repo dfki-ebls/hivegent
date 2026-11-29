@@ -29,7 +29,13 @@ from ..tools.entries import (
 )
 from .paths import document_not_found, no_original
 
-__all__ = ["current_entry_metadata", "find_original", "find_source", "resolve_entry"]
+__all__ = [
+    "current_entry_metadata",
+    "find_described_source",
+    "find_original",
+    "find_source",
+    "resolve_entry",
+]
 
 
 def _merge_entry_paths(
@@ -130,6 +136,20 @@ async def find_original(store: Workspace, reference: str) -> Path:
     entry = await resolve_entry(store, reference)
 
     return await _find_file(store, reference, entry.original_path, no_original)
+
+
+async def find_described_source(store: Workspace, reference: str) -> tuple[Path, Path]:
+    """The absolute paths of *reference*'s source, as `find_source` finds it, and of its description.
+
+    Raises:
+        ChangeRefused: When the entry lacks either on disk.
+    """
+    entry = await resolve_entry(store, reference)
+
+    return await asyncio.gather(
+        _find_file(store, reference, entry.source_path, document_not_found),
+        _find_file(store, reference, entry.description_path, document_not_found),
+    )
 
 
 async def find_source(store: Workspace, reference: str) -> Path:

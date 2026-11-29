@@ -120,6 +120,7 @@ export const app = {
       fetchTaskMessages: "Failed to load the task",
       stopTask: "Stopping the task failed",
       exportRagold: "Failed to export to RAGold",
+      fetchRagoldSource: "Failed to open the document",
       fetchPipelines: "Failed to fetch pipelines",
       fetchChunks: "Failed to fetch chunks",
       fetchLineCounts: "Failed to fetch line counts",

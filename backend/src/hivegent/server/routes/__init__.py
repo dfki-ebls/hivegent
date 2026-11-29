@@ -16,6 +16,7 @@ from .documents import router as documents_router
 from .jobs import router as jobs_router
 from .meta import router as meta_router
 from .principal import router as principal_router
+from .ragold import router as ragold_router
 from .skills import router as skills_router
 from .transcription import router as transcription_router
 from .transparency import router as transparency_router
@@ -33,6 +34,7 @@ people_router = APIRouter(dependencies=[Depends(get_current_user)])
 people_router.include_router(meta_router)
 people_router.include_router(jobs_router)
 people_router.include_router(conversations_router)
+people_router.include_router(ragold_router)
 people_router.include_router(transcription_router)
 people_router.include_router(transparency_router)
 people_router.include_router(documents_router)

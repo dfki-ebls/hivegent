@@ -119,6 +119,8 @@ An unknown name stops the server at startup with an error listing the valid ones
 
 `HIVEGENT_RAGOLD__URL` names where a RAGold instance is served, which lets users transfer a reply with its documents as a gold benchmark entry.
 `HIVEGENT_RAGOLD__PROJECT` names the RAGold project these entries are filed under (default `Hivegent`).
+The URL must be the exact origin RAGold answers under, reachable from the user's browser without redirects, since the transfer only accepts messages from that origin.
+An entry ships at most `HIVEGENT_RAGOLD__MAX_DOCUMENTS` documents (default 100), each of at most `HIVEGENT_RAGOLD__MAX_FILE_BYTES` (default 50 MiB, the cap of RAGold) and together of at most `HIVEGENT_RAGOLD__MAX_BYTES` (default 500 MB), larger ones are refused.
 
 Skills are folders of instructions and scripts following the [Agent Skills](https://agentskills.io) format, which the assistant loads for matching tasks.
 `skills.dir` names a directory of global skills, one folder with a `SKILL.md` each, which every user sees under `/skills/srv` and nobody changes through Hivegent, so it may lie in the Nix store.

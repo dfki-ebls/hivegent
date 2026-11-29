@@ -688,17 +688,30 @@ A chat turn attaches only images in `formats.INGESTIBLE_IMAGE_MEDIA_TYPES`, so n
 
 ### RAGold entries are built from what the turn stored
 
-`POST /conversations/{id}/ragold` turns one edited turn into a RAGold zip (schema version 3): `annotations.json` with one entry and every listed document under `files/<documentId>/<name>`.
-The client sends canonical workspace paths, which resolve with the caller's access like any document route, and ships the original file, or the markdown of a markdown-only entry (`find_source`).
-Passage text comes from the markdown projection, so it carries no `location`.
-The author is the user's name, falling back to their ID, and the project is `settings.ragold.project`.
-The entry is complete when it leaves hivegent: question type, answerability, and every passage grade are picked by the user without defaults, and key facts are marked in the response, which `RagoldRequest` checks to be verbatim excerpts.
-The archive models live in `ragold`, whose `load` also reads such an archive as a pydantic-evals dataset scored by exar's `KeyFacts` and `AnswerabilityJudge` (`exar.eval.evaluators`).
-Since RAGold matches passages against the rendered original, `RagoldPassage` turns their markdown into plain text (`plain_text`), one block per line with table cells joined by tabs, and refuses a passage of markdown syntax alone with a 422.
-The text still differs from RAGold's rendering in whitespace and line breaks, which RAGold and its evaluators tolerate by normalizing both sides as its README specifies.
-The zip is spooled in full, hashing each file while it is copied, before the first byte is sent, so a failure is an HTTP error rather than a truncated archive.
-`schemas/ragold.json` at the repo root is RAGold's published schema, which the contract test validates against, so refresh it when RAGold changes the format.
-The route and the client action are hidden while `settings.ragold.url` is unset.
+`POST /conversations/{id}/ragold` (`server/routes/ragold.py`) turns one reply into a RAGold zip (format version 4): `annotations.json` with one entry and the content of every listed document once under `files/<sha256>`, so documents of identical bytes share one member.
+The request lists its `documents` tagged by `kind`, each with its passages: a `file` names a canonical workspace path, which resolves with the caller's access like any document route, and ships the original file, or the markdown of a markdown-only entry (`find_source`), and only its passages may carry a location.
+The file name is trimmed of whitespace and byte order marks, and one that trims to nothing ships as `document`.
+A cited `web` page ships as a document with its `url` and without file, any http(s) URL (`AnyHttpUrl`) without the 2083 character cap of `HttpUrl`, as the client and RAGold cap none.
+Ids are UUIDv5 in one namespace per kind of record, so they are stable and hide what they hash: the annotation's of the conversation's id and the reply's UI id, so a restored copy of a chat adds its own entry, a workspace document's of its scope's key and local path, unique across users unlike `~/...`, and the shipped file's SHA-256, so a changed file becomes a new document while earlier entries keep the file their passages were cut from, and a web page's of its normalized URL.
+RAGold keeps the ids on import and replaces a record by one updated at the same time or later, and the annotation and its documents are stamped with the time of the reply (its latest message, from pydantic-ai's message metadata), not of the export.
+So exporting a reply again updates what was not edited in RAGold since instead of adding copies, while edits made there are kept.
+The route spends the generation rate limit like the conversation archive, and refuses more than `ragold.max_documents` documents, one over `ragold.max_file_bytes`, or more than `ragold.max_bytes` of them together with a 413 before it reads any.
+The annotation and every document carry an `origin` naming `hivegent` and the installed version of `hivegent-backend`, built once per export, and the annotation's also carries the reply's `url`, built here, the app's page of the conversation with the reply's UI id as fragment, on the origin the browser names, and the reply must be in the conversation's active history.
+A web page keeps its address in the document's `url`, so the origin of a document only names the tool, and RAGold reads a missing `origin` as a record created by hand.
+The author is the user's name, else `Anonymous`, never the opaque account id, the project is `settings.ragold.project`, and `language` is left out rather than guessed.
+The entry is complete when it leaves hivegent: question type, answerability, and every passage grade are picked by the user without defaults, and key facts are unique verbatim excerpts of the response, which `RagoldRequest` checks, as it trims every text and refuses a blank one.
+
+Passage text is what the user saw: `GET /ragold/documents/{path}` renders the document's markdown as plain text once (`ragold.plain_lines`), one block per line with table cells joined by tabs, with the markdown lines each line renders and the name of the file the archive ships.
+The picker shows that text and passages ship as selected, so the export cleans nothing up.
+A cited passage is the text the reply's tool output captured, not what the document holds now: `POST /ragold/passages/{path}` (`ragold.cited_passages`) renders the captured markdown lines in place of the current ones, so they keep their context such as a fence, and locates them only while the document still holds them at those lines.
+A passage carries a `line` location only when the lines of the shipped file are provably those of the text (`fileLines`), when it is that very markdown or the text or code original whose description fences it verbatim, and otherwise none.
+A converted PDF gets no `page` location, since its markdown records no page boundaries: Docling exports it without page breaks, the pdftotext fallback turns form feeds into blank lines, pdf_oxide separates pages by `---` like any thematic break, or by blank lines with OCR, and only pdf-inspector's opt-in `page_markers` writes them, as comments that page text could repeat.
+
+The models in `ragold` read every valid version 4 archive, every optional field and `metadata` included, and write with `exclude_none`, so an absent field is omitted.
+`load` reads such an archive as a pydantic-evals dataset scored by exar's `KeyFacts` and `AnswerabilityJudge` (`exar.eval.evaluators`), and `Annotation.qrels` grades its documents by `GRADES`: needed 2, helpful 1, irrelevant 0, and misleading, a distractor, 0 too.
+The zip is spooled in full, hashing each file before it is copied, before the first byte is sent, so a failure is an HTTP error rather than a truncated archive.
+`schemas/ragold.json` at the repo root is a copy of RAGold's `schema.json`, which `tests/unit/test_ragold.py` validates the export against and compares the literal types with, so copy it again when RAGold changes the format.
+The routes and the client action are hidden while `settings.ragold.url` is unset.
 
 ## Skills
 

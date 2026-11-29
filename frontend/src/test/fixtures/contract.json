@@ -2582,10 +2582,18 @@
     },
     "KeyFact": {
       "properties": {
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Metadata"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "text": {
-          "type": "string",
-          "minLength": 1,
-          "title": "Text"
+          "$ref": "#/components/schemas/Text"
         },
         "importance": {
           "$ref": "#/components/schemas/KeyFactImportance"
@@ -2606,6 +2614,44 @@
         "must",
         "nice"
       ]
+    },
+    "LineLocation": {
+      "properties": {
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Metadata"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from": {
+          "type": "integer",
+          "exclusiveMinimum": 0.0,
+          "title": "From"
+        },
+        "to": {
+          "type": "integer",
+          "exclusiveMinimum": 0.0,
+          "title": "To"
+        },
+        "type": {
+          "type": "string",
+          "const": "line",
+          "title": "Type",
+          "default": "line"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "LineLocation",
+      "description": "A line range of a text document."
     },
     "McpIntegration": {
       "properties": {
@@ -2683,6 +2729,12 @@
       ],
       "title": "MemoryPage",
       "description": "The user's memory page, which the model writes with their approval and they edit themselves."
+    },
+    "Metadata": {
+      "additionalProperties": {
+        "$ref": "#/components/schemas/JsonValue"
+      },
+      "type": "object"
     },
     "Mode": {
       "type": "string",
@@ -2846,6 +2898,7 @@
       "enum": [
         "needed",
         "helpful",
+        "irrelevant",
         "misleading"
       ]
     },
@@ -3078,17 +3131,136 @@
         "false_premise"
       ]
     },
-    "RagoldPassage": {
+    "RagoldCitedPassage": {
       "properties": {
+        "text": {
+          "type": "string",
+          "title": "Text"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/LineLocation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "text"
+      ],
+      "title": "RagoldCitedPassage",
+      "description": "A passage of captured lines as the picker shows them, located when the document still has them there."
+    },
+    "RagoldDocument": {
+      "oneOf": [
+        {
+          "$ref": "#/components/schemas/RagoldFile"
+        },
+        {
+          "$ref": "#/components/schemas/RagoldWebPage"
+        }
+      ],
+      "discriminator": {
+        "propertyName": "kind",
+        "mapping": {
+          "file": "#/components/schemas/RagoldFile",
+          "web": "#/components/schemas/RagoldWebPage"
+        }
+      }
+    },
+    "RagoldExcerpt": {
+      "properties": {
+        "from": {
+          "type": "integer",
+          "exclusiveMinimum": 0.0,
+          "title": "From",
+          "description": "The first markdown line"
+        },
+        "text": {
+          "type": "string",
+          "title": "Text",
+          "description": "The captured markdown lines, joined by newlines"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "from",
+        "text"
+      ],
+      "title": "RagoldExcerpt",
+      "description": "Lines of a document's markdown a reply cites, as the tool output the model saw captured them."
+    },
+    "RagoldFile": {
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "file",
+          "title": "Kind"
+        },
         "path": {
           "type": "string",
           "title": "Path",
           "description": "Canonical workspace path of the document"
         },
+        "passages": {
+          "items": {
+            "$ref": "#/components/schemas/RagoldFilePassage"
+          },
+          "type": "array",
+          "title": "Passages",
+          "default": []
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "kind",
+        "path"
+      ],
+      "title": "RagoldFile",
+      "description": "A workspace document, shipped with its file."
+    },
+    "RagoldFilePassage": {
+      "properties": {
         "text": {
-          "type": "string",
-          "title": "Text",
-          "description": "Markdown, shipped as plain text"
+          "$ref": "#/components/schemas/Text",
+          "description": "Plain text as the picker shows it, shipped as given"
+        },
+        "grade": {
+          "$ref": "#/components/schemas/PassageGrade"
+        },
+        "location": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/LineLocation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Lines of the shipped file, only when it is the text they refer to"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "text",
+        "grade"
+      ],
+      "title": "RagoldFilePassage",
+      "description": "A passage of a workspace document, which may locate it in the shipped file."
+    },
+    "RagoldPassage": {
+      "properties": {
+        "text": {
+          "$ref": "#/components/schemas/Text",
+          "description": "Plain text as the picker shows it, shipped as given"
         },
         "grade": {
           "$ref": "#/components/schemas/PassageGrade"
@@ -3097,41 +3269,25 @@
       "additionalProperties": false,
       "type": "object",
       "required": [
-        "path",
         "text",
         "grade"
       ],
       "title": "RagoldPassage",
-      "description": "A passage of a document that bears on the answer, named by its workspace path."
+      "description": "A passage of a requested document graded for the query."
     },
     "RagoldRequest": {
       "properties": {
         "query": {
-          "type": "string",
-          "minLength": 1,
-          "title": "Query"
+          "$ref": "#/components/schemas/Text"
         },
         "response": {
-          "type": "string",
-          "minLength": 1,
-          "title": "Response"
+          "$ref": "#/components/schemas/Text"
         },
         "questionType": {
           "$ref": "#/components/schemas/QuestionType"
         },
         "answerability": {
           "$ref": "#/components/schemas/Answerability"
-        },
-        "origin": {
-          "type": "string",
-          "minLength": 1,
-          "title": "Origin",
-          "description": "URL of the conversation the entry comes from"
-        },
-        "notes": {
-          "type": "string",
-          "title": "Notes",
-          "default": ""
         },
         "keyFacts": {
           "items": {
@@ -3141,20 +3297,29 @@
           "title": "Keyfacts",
           "default": []
         },
-        "passages": {
-          "items": {
-            "$ref": "#/components/schemas/RagoldPassage"
-          },
-          "type": "array",
-          "title": "Passages"
+        "notes": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "title": "Messageid",
+          "description": "UI id of the reply, which the entry's origin points to"
         },
         "documents": {
           "items": {
-            "type": "string"
+            "$ref": "#/components/schemas/RagoldDocument"
           },
           "type": "array",
           "title": "Documents",
-          "description": "Canonical workspace paths of the shipped documents"
+          "default": []
         }
       },
       "additionalProperties": false,
@@ -3164,10 +3329,117 @@
         "response",
         "questionType",
         "answerability",
-        "origin"
+        "messageId"
       ],
       "title": "RagoldRequest",
-      "description": "One conversation turn as a RAGold entry, with the documents it ships."
+      "description": "One reply of a conversation as a RAGold entry, with the documents it ships."
+    },
+    "RagoldSource": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "title": "Name",
+          "description": "Name of the file the archive ships"
+        },
+        "text": {
+          "type": "string",
+          "title": "Text",
+          "description": "Plain text of the document's markdown, lines joined by newlines"
+        },
+        "lines": {
+          "items": {
+            "prefixItems": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              }
+            ],
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2
+          },
+          "type": "array",
+          "title": "Lines",
+          "description": "Per line of the text, the first and last markdown line it renders, one-based and inclusive"
+        },
+        "fileLines": {
+          "anyOf": [
+            {
+              "items": {
+                "prefixItems": [
+                  {
+                    "type": "integer",
+                    "exclusiveMinimum": 0.0
+                  },
+                  {
+                    "type": "integer",
+                    "exclusiveMinimum": 0.0
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Filelines",
+          "description": "Per line of the text, the first and last line of the shipped file it is, only when they locate passages in it exactly"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "text",
+        "lines",
+        "fileLines"
+      ],
+      "title": "RagoldSource",
+      "description": "A document as the passage picker shows it, the plain text passages are cut from."
+    },
+    "RagoldWebPage": {
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "web",
+          "title": "Kind"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "format": "uri",
+          "title": "Url",
+          "description": "HTTP URL of the page, without the length cap of `HttpUrl`, as RAGold caps none"
+        },
+        "name": {
+          "$ref": "#/components/schemas/Text"
+        },
+        "passages": {
+          "items": {
+            "$ref": "#/components/schemas/RagoldPassage"
+          },
+          "type": "array",
+          "title": "Passages",
+          "default": []
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "kind",
+        "url",
+        "name"
+      ],
+      "title": "RagoldWebPage",
+      "description": "A cited web page, shipped as a document without file."
     },
     "ReasonAction": {
       "enum": [
@@ -3837,6 +4109,10 @@
       "type": "object",
       "title": "StepStartUIPart",
       "description": "A step boundary part of a message."
+    },
+    "Text": {
+      "type": "string",
+      "minLength": 1
     },
     "TextUIPart": {
       "properties": {

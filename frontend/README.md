@@ -162,13 +162,16 @@ A dismissal is an `output-error`, and an overtaken question reads as failed, as 
 
 ## Replies transfer to RAGold through its tab
 
-`RagoldAction` (`components/chat/ragold-dialog.tsx`) offers the last text of a reply to RAGold when `/settings` names a `ragold_url`.
-`draftFromTurn` (`lib/ragold.ts`) prefills the entry from the user turn, the reply without its tags, and the lines each citation names, resolved from the captured tool outputs like a citation chip (`lib/citations.ts`).
-Documents are added from those outputs or from the workspace trees through a combobox that renders a bounded number of matches, and a passage is the text selected in the document's markdown, where the dialog stays open so several passages of one document are added in one go.
-The transfer ships a complete entry, so nothing is preselected: the question type, the answerability, and every grade start unset, a selected passage or key fact is added through one button per grade or importance, and key facts are marked by selecting text of the response.
-`completeEntry` turns the draft into the request only once everything is picked and every key fact still appears in the response, and the transfer stays disabled until then.
-RAGold keeps its data in the browser, so Hivegent cannot upload to it: the click opens `<ragold_url>#import` synchronously, which popup blockers allow, while the backend builds the zip.
-`sendToRagold` waits for `ragold:ready` from that tab and origin, posts `ragold:import` with the zip, and reports `ragold:result`, failing when the tab closes, stays silent for 30 seconds, or the zip fails, which also closes the tab.
+`RagoldAction` (`components/chat/ragold-dialog.tsx`) offers a whole reply to RAGold once, after its last text, when `/settings` names a `ragold_url`: the response joins all text parts and the passages come from all their citations.
+Passages are WYSIWYG: `GET /ragold/documents/{path}` renders a document's markdown to plain text once, the picker shows exactly that text under the name of the file the archive ships, and a passage ships as selected.
+`draftFromReply` (`lib/ragold.ts`) prefills the lines each citation names as the captured tool outputs show them, kept only where they support them like a citation chip (`lib/citations.ts`), which `POST /ragold/passages/{path}` renders as whole plain lines, so an edited document never swaps in other text.
+A passage carries a `line` location only when the document still holds it at those lines and the backend maps them to lines of the shipped file (`fileLines`), for the markdown itself or a text or code original, and `PassageCard` warns about a passage the current text no longer contains.
+The draft mirrors the request: `documents` is a list tagged by `kind`, a workspace `file` by its path or a `web` page by its URL and name, each holding its own passages, so nothing tells paths and URLs apart by their text.
+A cited web page becomes a document of its own, named by `formatWebUrl` and shipped without file, whose passages are the captured lines each citation names, or the captured search results of a citation without lines, without location and without a picker.
+The dialog follows RAGold's form, its labels and descriptions: nothing is preselected, a passage of the same document, text, and location takes the new grade, one without location matching any and gaining the other's, a key fact of the same text the new importance, and `checkDraft` validates the draft with `RagoldRequestSchema`, the mirror of the backend's request, whose issues show at their fields once a transfer is tried.
+RAGold keeps its data in the browser, so Hivegent cannot upload to it: the click opens `<ragold_url>#import` synchronously, which popup blockers allow, while the backend builds the zip and the dialog stays open until the transfer ends.
+`sendToRagold` waits for `ragold:ready` listing format version 4 from that tab and origin, posts `ragold:import` with the zip, again to a reloaded tab that announces itself again, and reports `ragold:result`, failing with the expected origin when RAGold stays silent for 30 seconds, answers from another origin, reads another version, or the zip fails, which all close the tab, or when the tab closes.
+The backend sets the entry's origin to `/conversations/<id>#<messageId>`, and `MessageList` scrolls to the message the decoded fragment names.
 
 ## Deployment settings are read at runtime
 

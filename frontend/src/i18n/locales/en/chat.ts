@@ -139,60 +139,120 @@ export const chat = {
   ragold: {
     action: "Transfer to RAGold",
     description:
-      "Turn this reply into a gold benchmark entry with its documents. Nothing is preselected, so pick every type and grade yourself.",
-    query: "Query",
-    response: "Response",
-    questionType: "Question type",
-    answerability: "Answerability",
+      "Turn this reply into a gold benchmark entry with its documents. Nothing is preselected, so pick every kind and grade yourself.",
+    query: "Question",
+    queryDescription: "Phrase the question as a user would type it into a chat system.",
+    questionType: "Kind of question",
+    questionTypeDescription: "What does it take to answer the question?",
+    answerability: "Can the documents answer it?",
     choose: "Choose …",
     questionTypes: {
-      simple: "Simple",
-      simple_w_condition: "Simple with condition",
-      comparison: "Comparison",
-      aggregation: "Aggregation",
-      set: "Set",
-      "multi-hop": "Multi-hop",
-      "post-processing": "Post-processing",
-      false_premise: "False premise",
+      simple: {
+        label: "A single fact",
+        description: "When was the plant in Hamburg opened?",
+      },
+      simple_w_condition: {
+        label: "A single fact under a condition",
+        description: "What did the annual maintenance cost in 2023?",
+      },
+      comparison: {
+        label: "Comparing two things",
+        description: "Which of the two pumps uses less energy?",
+      },
+      aggregation: {
+        label: "Counting or summing across several places",
+        description: "How many sites does the company operate in Germany?",
+      },
+      set: {
+        label: "Listing everything that matches",
+        description: "Which departments take part in the pilot project?",
+      },
+      "multi-hop": {
+        label: "Connecting several facts in sequence",
+        description: "Who leads the department responsible for the pilot project?",
+      },
+      "post-processing": {
+        label: "Calculating or transforming what was found",
+        description: "How many days are left until the contract ends?",
+      },
+      false_premise: {
+        label: "The question assumes something wrong",
+        description: "Why was the pilot project stopped? (It never was.)",
+      },
     },
     answerabilities: {
-      answerable: "Answerable",
-      partial: "Partially answerable",
-      unanswerable: "Unanswerable",
+      answerable: {
+        label: "Fully answerable",
+        description: "The documents contain everything needed for a complete answer.",
+      },
+      partial: {
+        label: "Partly answerable",
+        description: "The documents answer only some parts of the question.",
+      },
+      unanswerable: {
+        label: "Not answerable",
+        description: "The documents do not contain the answer. The ideal answer should say so.",
+      },
     },
-    grade: "Grade",
-    grades: { needed: "Needed", helpful: "Helpful", misleading: "Misleading" },
-    keyFacts: "Key facts",
-    keyFactsDescription:
-      "Select words in the response and add them as the facts a good answer must or should mention.",
-    importance: "Importance",
-    importances: { must: "Must mention", nice: "Nice to mention" },
-    removeKeyFact: "Remove key fact",
-    staleKeyFact: "No longer in the response, restore the wording or remove the key fact.",
-    documents: "Documents and passages",
+    passages: "Passages",
+    passagesDescription:
+      "Mark the parts of your documents that matter for the question and grade each one.",
+    noPassages: "No passages yet.",
+    grade: "How relevant is this passage?",
+    grades: {
+      needed: { label: "Needed", description: "Required to answer the question." },
+      helpful: { label: "Helpful", description: "Adds useful context but is not required." },
+      irrelevant: { label: "Irrelevant", description: "Does not help to answer the question." },
+      misleading: {
+        label: "Misleading",
+        description: "Looks relevant but would lead to a wrong answer.",
+      },
+    },
+    gradeMissing: "Choose how relevant this passage is.",
+    noLocation: "No location",
+    stalePassage:
+      "The document changed since the reply cited this text and no longer contains it. Select the passage again or remove it.",
     noDocuments:
-      "No documents yet. Cited lines appear here, and documents can be added from this conversation or a collection.",
+      "No documents yet. Cited documents and web pages appear here, and documents can be added from this conversation or a collection.",
     searchDocuments: "Search documents …",
     used: "Used in this conversation",
     noMatches: "No matching documents",
     addPassages: "Add passages",
     passageDescription:
-      "Select text of {{document}} and add it as a passage. Several passages can be added one after another.",
+      "Select text of {{document}}, then grade it. Several passages can be added one after another.",
     passageCount_one: "{{count}} passage from this document",
     passageCount_other: "{{count}} passages from this document",
     close: "Done",
     removeDocument: "Remove the document and its passages",
     removePassage: "Remove the passage",
-    notes: "Notes",
+    response: "Ideal answer",
+    responseDescription:
+      "Write the answer the chat system should give, then select words in it to mark them as key facts.",
+    keyFacts: "Key facts",
+    keyFactsDescription: "The parts of the answer that a good response has to contain.",
+    noKeyFacts: "No key facts yet.",
+    importance: "Importance",
+    importances: {
+      must: { label: "Must mention", description: "An answer without this fact is incomplete." },
+      nice: { label: "Nice to mention", description: "Improves the answer but is optional." },
+    },
+    removeKeyFact: "Remove key fact",
+    staleKeyFact: "No longer part of the answer. Remove it or restore the wording.",
+    notes: "Notes (optional)",
+    notesDescription:
+      "Special considerations such as ambiguous terms, time dependencies, or unusual phrasings.",
+    required: "Please fill in this field.",
     transfer: "Transfer",
-    incomplete:
-      "Fill in the query and response, and pick the type, answerability, and every grade.",
     done_one: "RAGold imported {{count}} entry",
     done_other: "RAGold imported {{count}} entries",
     popupBlocked: "The browser blocked the RAGold tab. Allow pop-ups for this site and try again.",
-    timeout: "RAGold did not answer. Check that it is reachable.",
+    timeout:
+      "RAGold did not answer at {{origin}}. Check that it is reachable there without redirects.",
+    origin:
+      "RAGold answered from {{detail}} instead of {{origin}}. Its configured URL must not redirect.",
+    incompatible: "RAGold at {{origin}} does not read the format Hivegent sends. Update RAGold.",
     closed: "The RAGold tab was closed before the import finished.",
-    rejected: "RAGold refused the import",
+    rejected: "RAGold refused the import: {{detail}}",
   },
   image: {
     unavailable: "[Image not available: {{src}}]",

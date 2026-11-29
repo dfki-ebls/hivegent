@@ -5,7 +5,7 @@ The extended timestamp field of Info-ZIP carries the exact UTC second,
 which zip, 7-Zip, and macOS write beside a DOS date in local time.
 """
 
-import hashlib
+import shutil
 import struct
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
@@ -65,8 +65,8 @@ def extended_timestamp(mtime: float) -> bytes:
     return _HEADER.pack(_EXTENDED_TIMESTAMP, _MTIME.size) + _MTIME.pack(1, second)
 
 
-def write_file(archive: ZipFile, file: Path, arcname: str) -> tuple[int, str]:
-    """Copy *file* into *archive* as *arcname*, returning its size and SHA-256 digest.  Blocking.
+def write_file(archive: ZipFile, file: Path, arcname: str) -> int:
+    """Copy *file* into *archive* as *arcname*, returning its size.  Blocking.
 
     Its DOS date is in the server's local time, so the extended timestamp carries the exact one.
     The file is opened before the member, so a file that is gone raises
@@ -75,15 +75,12 @@ def write_file(archive: ZipFile, file: Path, arcname: str) -> tuple[int, str]:
     info = ZipInfo.from_file(file, arcname, strict_timestamps=False)
     info.compress_type = archive.compression
     info.extra = extended_timestamp(file.stat().st_mtime)
-    digest = hashlib.sha256()
 
     with file.open("rb") as source, archive.open(info, "w") as target:
-        while chunk := source.read(_CHUNK_SIZE):
-            digest.update(chunk)
-            target.write(chunk)
+        shutil.copyfileobj(source, target, _CHUNK_SIZE)
 
     # Writing sets the size to the bytes actually copied.
-    return info.file_size, digest.hexdigest()
+    return info.file_size
 
 
 def build_zip(

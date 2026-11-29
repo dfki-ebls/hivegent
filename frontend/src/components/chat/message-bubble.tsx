@@ -118,9 +118,7 @@ function AssistantMessage({ message, processing }: AssistantMessageProps) {
                   {block.part.type === "text" && live !== "streaming" && (
                     <MessageFooter className="px-0">
                       <CopyAction text={block.part.text} />
-                      {index === lastText && (
-                        <RagoldAction messageId={message.id} reply={block.part.text} />
-                      )}
+                      {index === lastText && <RagoldAction message={message} />}
                       {index === lastText && retry}
                     </MessageFooter>
                   )}

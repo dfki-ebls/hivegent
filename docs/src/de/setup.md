@@ -119,6 +119,8 @@ Ein unbekannter Name verhindert den Serverstart mit einem Fehler, der die gülti
 
 `HIVEGENT_RAGOLD__URL` gibt an, wo eine RAGold-Instanz läuft, wodurch Nutzer eine Antwort mit ihren Dokumenten als Goldstandard-Eintrag übertragen können.
 `HIVEGENT_RAGOLD__PROJECT` benennt das RAGold-Projekt, dem diese Einträge zugeordnet werden (Standard `Hivegent`).
+Die URL muss genau der Origin sein, unter dem RAGold antwortet, und vom Browser der Nutzer:innen ohne Weiterleitungen erreichbar sein, da die Übertragung nur Nachrichten von diesem Origin annimmt.
+Ein Eintrag enthält höchstens `HIVEGENT_RAGOLD__MAX_DOCUMENTS` Dokumente (Standard 100), jedes mit höchstens `HIVEGENT_RAGOLD__MAX_FILE_BYTES` (Standard 50 MiB, die Grenze von RAGold) und zusammen mit höchstens `HIVEGENT_RAGOLD__MAX_BYTES` (Standard 500 MB), größere werden abgelehnt.
 
 Skills sind Ordner mit Anweisungen und Skripten im Format [Agent Skills](https://agentskills.io), die der Assistent für passende Aufgaben lädt.
 `skills.dir` nennt ein Verzeichnis globaler Skills, je ein Ordner mit einer `SKILL.md`, die alle Benutzer:innen unter `/skills/srv` sehen und niemand über Hivegent ändert, es darf also im Nix-Store liegen.

@@ -4,27 +4,25 @@
   "properties": {
     "version": {
       "type": "number",
-      "const": 3
+      "const": 4
     },
     "author": {
-      "type": "string",
-      "minLength": 1
+      "description": "Name of the annotator.",
+      "$ref": "#/$defs/Text"
     },
     "project": {
-      "type": "string",
-      "minLength": 1
-    },
-    "notes": {
-      "default": "",
-      "type": "string"
+      "description": "Name of the dataset.",
+      "$ref": "#/$defs/Text"
     },
     "language": {
-      "default": "en",
-      "type": "string",
-      "enum": [
-        "en",
-        "de"
-      ]
+      "description": "BCP 47 tag of the content language, not validated.",
+      "$ref": "#/$defs/Text"
+    },
+    "notes": {
+      "$ref": "#/$defs/Text"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
     },
     "createdAt": {
       "$ref": "#/$defs/Timestamp"
@@ -33,24 +31,24 @@
       "$ref": "#/$defs/Timestamp"
     },
     "annotations": {
-      "default": {},
       "type": "object",
       "propertyNames": {
-        "type": "string"
+        "$ref": "#/$defs/Id"
       },
       "additionalProperties": {
         "$ref": "#/$defs/Annotation"
-      }
+      },
+      "description": "Annotations by id."
     },
     "documents": {
-      "default": {},
       "type": "object",
       "propertyNames": {
-        "type": "string"
+        "$ref": "#/$defs/Id"
       },
       "additionalProperties": {
         "$ref": "#/$defs/Document"
-      }
+      },
+      "description": "Documents by id."
     }
   },
   "required": [
@@ -58,20 +56,81 @@
     "author",
     "project",
     "createdAt",
-    "updatedAt"
+    "updatedAt",
+    "annotations",
+    "documents"
   ],
-  "title": "AnnotationData",
+  "additionalProperties": false,
+  "title": "RAGold dataset",
+  "description": "Rules beyond this schema: key facts are verbatim, case-sensitive excerpts of the response and unique by text, every passage documentId is a key of documents, and locations have from <= to.",
   "$defs": {
+    "Text": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Text that is trimmed when read and must not be blank."
+    },
+    "Metadata": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/Json"
+      },
+      "description": "Data of other tools, preserved on round trips and ignored by RAGold."
+    },
+    "Json": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Json"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/Json"
+          }
+        }
+      ]
+    },
     "Timestamp": {
       "type": "string",
-      "format": "date-time"
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+      "description": "UTC ISO 8601 timestamp, written with milliseconds."
+    },
+    "Id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Record key, trimmed when read and not blank."
     },
     "Annotation": {
       "type": "object",
       "properties": {
         "query": {
-          "type": "string",
-          "minLength": 1
+          "description": "Question as a user would ask it.",
+          "$ref": "#/$defs/Text"
+        },
+        "response": {
+          "description": "Ideal answer.",
+          "$ref": "#/$defs/Text"
         },
         "questionType": {
           "type": "string",
@@ -84,7 +143,8 @@
             "multi-hop",
             "post-processing",
             "false_premise"
-          ]
+          ],
+          "description": "CRAG question type."
         },
         "answerability": {
           "type": "string",
@@ -92,41 +152,32 @@
             "answerable",
             "partial",
             "unanswerable"
-          ]
+          ],
+          "description": "MTRAG answerability."
         },
         "passages": {
-          "default": [],
           "type": "array",
           "items": {
             "$ref": "#/$defs/Passage"
-          }
-        },
-        "response": {
-          "type": "string",
-          "minLength": 1
+          },
+          "description": "Passages of the documents graded for the query."
         },
         "keyFacts": {
-          "default": [],
           "type": "array",
           "items": {
             "$ref": "#/$defs/KeyFact"
-          }
+          },
+          "description": "Parts of the response a good answer contains."
         },
         "origin": {
-          "default": null,
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/Origin"
         },
         "notes": {
-          "default": "",
-          "type": "string"
+          "description": "Free-text notes.",
+          "$ref": "#/$defs/Text"
+        },
+        "metadata": {
+          "$ref": "#/$defs/Metadata"
         },
         "createdAt": {
           "$ref": "#/$defs/Timestamp"
@@ -137,97 +188,209 @@
       },
       "required": [
         "query",
+        "response",
         "questionType",
         "answerability",
-        "response",
+        "passages",
+        "keyFacts",
         "createdAt",
         "updatedAt"
-      ]
+      ],
+      "additionalProperties": false
     },
     "Passage": {
       "type": "object",
       "properties": {
         "documentId": {
-          "default": null,
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "description": "Key of the document in `documents`, which must exist.",
+          "$ref": "#/$defs/Id"
         },
         "text": {
-          "type": "string",
-          "minLength": 1
-        },
-        "location": {
-          "default": null,
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "description": "Plain text of the passage as found in the document.",
+          "$ref": "#/$defs/Text"
         },
         "grade": {
           "type": "string",
           "enum": [
             "needed",
             "helpful",
+            "irrelevant",
             "misleading"
-          ]
+          ],
+          "description": "Graded relevance, as qrels needed=2, helpful=1, irrelevant=0. misleading marks a distractor, 0 for retrieval metrics."
+        },
+        "location": {
+          "$ref": "#/$defs/Location"
+        },
+        "metadata": {
+          "$ref": "#/$defs/Metadata"
         }
       },
       "required": [
+        "documentId",
         "text",
         "grade"
-      ]
+      ],
+      "additionalProperties": false
+    },
+    "Location": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "page"
+            },
+            "from": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "to": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "metadata": {
+              "$ref": "#/$defs/Metadata"
+            }
+          },
+          "required": [
+            "type",
+            "from",
+            "to"
+          ],
+          "additionalProperties": false,
+          "description": "One-based, inclusive page range, `from <= to`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "line"
+            },
+            "from": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "to": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "metadata": {
+              "$ref": "#/$defs/Metadata"
+            }
+          },
+          "required": [
+            "type",
+            "from",
+            "to"
+          ],
+          "additionalProperties": false,
+          "description": "One-based, inclusive line range, `from <= to`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "heading"
+            },
+            "text": {
+              "$ref": "#/$defs/Text"
+            },
+            "metadata": {
+              "$ref": "#/$defs/Metadata"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "Nearest heading before the passage, or the sheet of a workbook."
+        }
+      ],
+      "description": "Where the passage is found in its document."
     },
     "KeyFact": {
       "type": "object",
       "properties": {
         "text": {
-          "type": "string",
-          "minLength": 1
+          "description": "Verbatim, case-sensitive excerpt of the response, unique per annotation.",
+          "$ref": "#/$defs/Text"
         },
         "importance": {
           "type": "string",
           "enum": [
             "must",
             "nice"
-          ]
+          ],
+          "description": "must: an answer without it is incomplete, nice: improves the answer."
+        },
+        "metadata": {
+          "$ref": "#/$defs/Metadata"
         }
       },
       "required": [
         "text",
         "importance"
-      ]
+      ],
+      "additionalProperties": false
+    },
+    "Origin": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name of the producing system, such as hivegent.",
+          "$ref": "#/$defs/Text"
+        },
+        "version": {
+          "description": "Version of the producing system.",
+          "$ref": "#/$defs/Text"
+        },
+        "url": {
+          "description": "URI of the exact source, such as a message.",
+          "type": "string",
+          "format": "uri"
+        },
+        "metadata": {
+          "$ref": "#/$defs/Metadata"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "description": "System that produced the record, absent if it was created in RAGold. Edits in RAGold keep it."
     },
     "Document": {
       "type": "object",
       "properties": {
         "name": {
-          "type": "string",
-          "minLength": 1
+          "description": "Display name.",
+          "$ref": "#/$defs/Text"
         },
-        "size": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9007199254740991
-        },
-        "sha256": {
+        "url": {
+          "description": "Web source of the document, an HTTP(S) URL.",
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+          "format": "uri"
         },
         "notes": {
-          "default": "",
-          "type": "string"
+          "$ref": "#/$defs/Text"
+        },
+        "file": {
+          "$ref": "#/$defs/File"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "metadata": {
+          "$ref": "#/$defs/Metadata"
         },
         "createdAt": {
           "$ref": "#/$defs/Timestamp"
@@ -238,11 +401,42 @@
       },
       "required": [
         "name",
-        "size",
-        "sha256",
         "createdAt",
         "updatedAt"
-      ]
+      ],
+      "additionalProperties": false,
+      "description": "Source of passages, a lightweight reference unless it has a file."
+    },
+    "File": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Original file name, which chooses the viewer by its extension.",
+          "$ref": "#/$defs/Text"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 52428800,
+          "description": "Size in bytes."
+        },
+        "sha256": {
+          "type": "string",
+          "format": "sha256_hex",
+          "pattern": "^[0-9a-fA-F]{64}$",
+          "description": "Hex SHA-256 of the content, lowercased when read."
+        },
+        "metadata": {
+          "$ref": "#/$defs/Metadata"
+        }
+      },
+      "required": [
+        "name",
+        "size",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "description": "Content shipped in archives as `files/<sha256>`, once for all documents with it."
     }
   }
 }

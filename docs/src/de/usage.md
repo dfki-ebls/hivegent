@@ -82,9 +82,9 @@ Die Seitenleiste listet frühere Unterhaltungen auf.
 - Bearbeiten Sie eine frühere Nachricht oder erzeugen Sie eine Antwort neu, um eine andere Richtung auszuprobieren.
 - Exportieren Sie eine Unterhaltung in eine Datei und importieren Sie sie später wieder.
 - Übertragen Sie eine Antwort als Goldstandard-Eintrag an RAGold, sofern Ihre Installation das anbietet.
-  Der Dialog beginnt mit der Frage, der Antwort und den zitierten Zeilen, die Sie bearbeiten, als Passagen bewerten und um Dokumente und weitere Passagen ergänzen können, auch mehrere aus einem Dokument nacheinander.
-  Nichts ist vorausgewählt, Sie wählen also Fragetyp, Beantwortbarkeit und jede Bewertung selbst und markieren Kernaussagen, indem Sie Wörter in der Antwort auswählen.
-  Sobald alles ausgefüllt ist, öffnet sich RAGold in einem neuen Tab mit dem geladenen Eintrag.
+  Der Dialog beginnt mit der Frage, der ganzen Antwort und den zitierten Passagen, zitierte Webseiten mit ihren zitierten Ausschnitten eingeschlossen, die Sie bearbeiten, entfernen, einstufen und um Dokumente und weitere Passagen ergänzen können, indem Sie deren Text markieren, auch mehrere aus einem Dokument nacheinander.
+  Er verwendet die Bezeichnungen und Beschreibungen von RAGold, nichts ist vorausgewählt, Sie wählen also die Art der Frage, ob die Dokumente sie beantworten können, und jede Einstufung selbst und markieren Kernaussagen, indem Sie Wörter in der Antwort auswählen.
+  Sobald alles ausgefüllt ist, öffnet sich RAGold in einem neuen Tab mit dem geladenen Eintrag, der auf die Antwort zurückverweist.
   Erlauben Sie Pop-ups für Hivegent, falls der Browser diesen Tab blockiert.
 
 Mit Komprimieren fassen Sie eine lange Unterhaltung zusammen, damit sie in den Kontext des Modells passt.

@@ -1,16 +1,11 @@
 """Routes reading, renaming, deleting, exporting, and replacing the stored conversations."""
 
-import asyncio
-from typing import Annotated
-
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, HTTPException, status
 from pydantic_ai.ui.vercel_ai.request_types import UIMessage
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import Response
 
-from .... import conversation_files, workspace
+from .... import conversation_files
 from ....auth import CurrentUser
-from ....config import settings
-from ....config.integrations import RagoldSettings
 from ....db.conversations import (
     ConversationSummary,
     OwnedConversation,
@@ -19,17 +14,15 @@ from ....db.conversations import (
     load_conversation_summary,
     set_conversation_title,
 )
-from ....ragold import RagoldRequest, build_archive
 from ....runs import Run, runs
-from ....shared.l10n import Localized, current_language
 from ....types import (
     ConversationArchive,
     ConversationListResponse,
     UpdateTitleRequest,
 )
-from ...common import CONVERSATION_NOT_FOUND, found, resolve_workspace_path
+from ...common import CONVERSATION_NOT_FOUND, found
 from ...export import conversation_archive
-from ...operations import attachment_disposition, zip_response
+from ...operations import attachment_disposition
 from ...rate_limit import GENERATION_LIMIT, UPLOAD_LIMIT
 from ...vercel import dump_transcript, load_archived
 from .attachments import accept_imported
@@ -38,22 +31,6 @@ from .deps import TURN_RUNNING, Opened, Owned
 __all__ = ["active_messages", "router"]
 
 router = APIRouter()
-
-
-_RAGOLD_DISABLED = Localized(
-    en="RAGold export is disabled", de="Der RAGold-Export ist deaktiviert"
-)
-
-
-def _require_ragold() -> RagoldSettings:
-    """Hide the RAGold transfer while it is not configured."""
-    if settings.ragold.url is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, _RAGOLD_DISABLED.current)
-
-    return settings.ragold
-
-
-type RagoldConfigured = Annotated[RagoldSettings, Depends(_require_ragold)]
 
 
 @router.get("/conversations")
@@ -160,39 +137,6 @@ async def get_conversation_archive(conversation: Owned) -> Response:
             )
         },
     )
-
-
-@router.post("/conversations/{conversation_id}/ragold")
-async def export_ragold_route(
-    conversation: Owned,
-    user: CurrentUser,
-    request: RagoldRequest,
-    ragold: RagoldConfigured,
-) -> StreamingResponse:
-    """Build one RAGold gold entry with its original documents as a zip.
-
-    Every document resolves with the caller's access and the zip is complete
-    before the first byte is sent, so a failure is an HTTP error, never a
-    truncated archive.
-    """
-    paths = list(dict.fromkeys(request.documents))
-    # Every scope is checked before any document is read.
-    located = [resolve_workspace_path(user, path) for path in paths]
-    sources = await asyncio.gather(
-        *(workspace.find_source(store, safe) for store, safe in located)
-    )
-    files = dict(zip(paths, sources, strict=True))
-
-    spool = await asyncio.to_thread(
-        build_archive,
-        request,
-        files,
-        author=user.name or user.id,
-        project=ragold.project,
-        language=current_language(),
-    )
-
-    return zip_response(spool, "ragold.zip")
 
 
 @router.put("/conversations/{conversation_id}/archive", dependencies=[UPLOAD_LIMIT])
