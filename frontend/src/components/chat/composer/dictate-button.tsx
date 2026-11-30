@@ -20,8 +20,11 @@ interface SpeechRecognition extends EventTarget {
 
 interface SpeechRecognitionConstructor {
   new (): SpeechRecognition;
-  /** Missing where the browser cannot promise to keep the audio on the device. */
-  install?: (options: { langs: string[]; quality: "dictation" }) => Promise<boolean>;
+  available?: (options: {
+    langs: string[];
+    processLocally: true;
+    quality: "dictation";
+  }) => Promise<"unavailable" | "downloadable" | "downloading" | "available">;
 }
 
 declare global {
@@ -34,7 +37,8 @@ declare global {
 const Recognition = window.SpeechRecognition ?? window.webkitSpeechRecognition;
 
 /** The browser's speech recognition, only where it never streams audio to a vendor's service. */
-const OnDeviceRecognition = Recognition?.install ? Recognition : undefined;
+const OnDeviceRecognition =
+  Recognition?.available && "processLocally" in Recognition.prototype ? Recognition : undefined;
 
 const canRecord = "MediaRecorder" in window && "mediaDevices" in navigator;
 
@@ -52,10 +56,15 @@ export function DictateButton({ onText, transcribe }: DictateButtonProps) {
   const { t } = useTranslation();
   const [listening, setListening] = useState(false);
   const canTranscribe = canRecord && transcribe !== undefined;
-  // Resolves at once for an installed language pack, a missing one downloads only on a click.
-  const installation = useMutation({
+  const availability = useMutation({
     mutationFn: async (Constructor: SpeechRecognitionConstructor) => {
-      if (!(await Constructor.install?.({ langs: [LANGUAGE], quality: "dictation" }))) {
+      const status = await Constructor.available?.({
+        langs: [LANGUAGE],
+        processLocally: true,
+        quality: "dictation",
+      });
+
+      if (status !== "available") {
         throw new Error(
           canTranscribe
             ? t(($) => $.chat.composer.dictationRecordInstead)
@@ -84,8 +93,8 @@ export function DictateButton({ onText, transcribe }: DictateButtonProps) {
     };
   }, []);
 
-  // Once the language pack failed to install, a click records for the server to transcribe.
-  const onDevice = installation.isError && canTranscribe ? undefined : OnDeviceRecognition;
+  // If on-device recognition is unavailable, the next click uses the configured server.
+  const onDevice = availability.isError && canTranscribe ? undefined : OnDeviceRecognition;
 
   const recognize = (Constructor: SpeechRecognitionConstructor) => {
     setListening(true);
@@ -140,7 +149,7 @@ export function DictateButton({ onText, transcribe }: DictateButtonProps) {
 
     if (onDevice) {
       // A callback of `mutate` is dropped once the composer unmounted.
-      installation.mutate(onDevice, { onSuccess: recognize });
+      availability.mutate(onDevice, { onSuccess: recognize });
       return;
     }
 
@@ -150,7 +159,7 @@ export function DictateButton({ onText, transcribe }: DictateButtonProps) {
 
   if (!onDevice && !canTranscribe) return null;
 
-  const pending = installation.isPending || transcription.isPending;
+  const pending = availability.isPending || transcription.isPending;
 
   return (
     <WithTooltip label={t(($) => $.chat.composer.dictate)}>
