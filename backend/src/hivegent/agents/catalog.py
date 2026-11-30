@@ -19,7 +19,7 @@ scope's, the only one a service principal sees.
 """
 
 from collections.abc import AsyncGenerator, Callable, Collection, Mapping
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, aclosing
 from dataclasses import dataclass
 from functools import partial
 from typing import Self, override
@@ -116,16 +116,16 @@ class _ServerAuth(httpx2.Auth):
 
             return
 
-        flow = self.oauth.async_auth_flow(request)
-        request = await anext(flow)
+        async with aclosing(self.oauth.async_auth_flow(request)) as flow:
+            request = await anext(flow)
 
-        while True:
-            response = yield request
+            while True:
+                response = yield request
 
-            try:
-                request = await flow.asend(response)
-            except StopAsyncIteration:
-                return
+                try:
+                    request = await flow.asend(response)
+                except StopAsyncIteration:
+                    return
 
 
 def _stdio_toolset(server_id: str, config: StdioMcpServer) -> MCPToolset[UserDeps]:
