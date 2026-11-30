@@ -24,7 +24,7 @@ type QuestionType = (typeof QUESTION_TYPES)[number];
 export const ANSWERABILITIES = ["answerable", "partial", "unanswerable"] as const;
 type Answerability = (typeof ANSWERABILITIES)[number];
 
-export const PASSAGE_GRADES = ["needed", "helpful", "irrelevant", "misleading"] as const;
+export const PASSAGE_GRADES = ["needed", "helpful", "misleading"] as const;
 export type PassageGrade = (typeof PASSAGE_GRADES)[number];
 
 export const KEY_FACT_IMPORTANCES = ["must", "nice"] as const;

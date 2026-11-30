@@ -94,7 +94,7 @@ type QuestionType = Literal[
 ]
 """CRAG question types (Yang et al. 2024, https://doi.org/10.52202/079017-0335)."""
 
-type PassageGrade = Literal["needed", "helpful", "irrelevant", "misleading"]
+type PassageGrade = Literal["needed", "helpful", "misleading"]
 """How a passage bears on the answer, ``misleading`` marking a distractor."""
 
 type KeyFactImportance = Literal["must", "nice"]
@@ -105,10 +105,9 @@ SCHEMA_VERSION = 4
 GRADES: Mapping[PassageGrade, int] = {
     "needed": 2,
     "helpful": 1,
-    "irrelevant": 0,
     "misleading": 0,
 }
-"""The grades as the common 0 to 2 graded qrels, a distractor counting as irrelevant."""
+"""The grades as the common 0 to 2 graded qrels, a distractor counting as not relevant."""
 
 type Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 """Trimmed text with at least one non-whitespace character."""

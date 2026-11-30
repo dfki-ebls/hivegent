@@ -716,7 +716,7 @@ A passage carries a `line` location only when the lines of the shipped file are 
 A converted PDF gets no `page` location, since its markdown records no page boundaries: Docling exports it without page breaks, the pdftotext fallback turns form feeds into blank lines, pdf_oxide separates pages by `---` like any thematic break, or by blank lines with OCR, and only pdf-inspector's opt-in `page_markers` writes them, as comments that page text could repeat.
 
 The models in `ragold` read every valid version 4 archive, every optional field and `metadata` included, and write with `exclude_none`, so an absent field is omitted.
-`load` reads such an archive as a pydantic-evals dataset scored by exar's `KeyFacts` and `AnswerabilityJudge` (`exar.eval.evaluators`), and `Annotation.qrels` grades its documents by `GRADES`: needed 2, helpful 1, irrelevant 0, and misleading, a distractor, 0 too.
+`load` reads such an archive as a pydantic-evals dataset scored by exar's `KeyFacts` and `AnswerabilityJudge` (`exar.eval.evaluators`), and `Annotation.qrels` grades its documents by `GRADES`: needed 2, helpful 1, and misleading, a distractor, 0.
 The zip is spooled in full, hashing each file before it is copied, before the first byte is sent, so a failure is an HTTP error rather than a truncated archive.
 `schemas/ragold.json` at the repo root is a copy of RAGold's `schema.json`, which `tests/unit/test_ragold.py` validates the export against and compares the literal types with, so copy it again when RAGold changes the format.
 The routes and the client action are hidden while `settings.ragold.url` is unset.

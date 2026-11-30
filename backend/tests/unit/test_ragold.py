@@ -90,7 +90,7 @@ def _request(**changes: object) -> RagoldRequest:
                 {
                     "kind": "file",
                     "path": "~/report.md",
-                    "passages": [{"text": "Wasps", "grade": "irrelevant"}],
+                    "passages": [{"text": "Wasps", "grade": "misleading"}],
                 },
                 {
                     "kind": "file",
@@ -453,14 +453,14 @@ async def test_load_reads_a_full_ragold_export() -> None:
                 {
                     "documentId": "d2",
                     "text": "Bees",
-                    "grade": "irrelevant",
+                    "grade": "misleading",
                     "location": {"type": "heading", "text": "Fauna"},
                 },
                 {"documentId": "d2", "text": "Paris", "grade": "helpful"} | metadata,
                 {
                     "documentId": "wiki/3",
                     "text": "Paris",
-                    "grade": "irrelevant",
+                    "grade": "misleading",
                     "location": {"type": "line", "from": 3, "to": 4},
                 },
             ],

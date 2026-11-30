@@ -214,10 +214,9 @@
           "enum": [
             "needed",
             "helpful",
-            "irrelevant",
             "misleading"
           ],
-          "description": "Graded relevance, as qrels needed=2, helpful=1, irrelevant=0. misleading marks a distractor, 0 for retrieval metrics."
+          "description": "Graded relevance, as qrels needed=2 and helpful=1. misleading marks a distractor, 0 for retrieval metrics."
         },
         "location": {
           "$ref": "#/$defs/Location"

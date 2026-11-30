@@ -25,7 +25,6 @@ import {
 const GRADE_BORDERS: Record<PassageGrade, string> = {
   needed: "border-l-emerald-500",
   helpful: "border-l-sky-500",
-  irrelevant: "border-l-muted-foreground/40",
   misleading: "border-l-destructive",
 };
 
