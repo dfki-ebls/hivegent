@@ -187,7 +187,9 @@ async def test_a_model_without_vision_is_sent_no_image() -> None:
     messages: list[ModelMessage] = [
         ModelRequest(parts=[UserPromptPart(content=["look", _image()])])
     ]
-    blind = UserDeps(user=User(id="u"), mode="read", llm=LlmConfig(model="m", provider=PROVIDER))
+    blind = UserDeps(
+        user=User(id="u"), mode="read", llm=LlmConfig(model="m", provider=PROVIDER)
+    )
 
     sent = await _sent(VISIONLESS_IMAGES, messages, blind)
 

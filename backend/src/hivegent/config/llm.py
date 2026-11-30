@@ -34,6 +34,7 @@ __all__ = [
     "ThinkingBudgets",
 ]
 
+
 class InferenceProvider(StrEnum):
     """Inference server providing the LLM endpoint.
 

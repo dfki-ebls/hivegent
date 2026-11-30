@@ -174,9 +174,7 @@ def catalog() -> LlmSettings:
     """A model catalog of one chat model beside a transcription one."""
     return LlmSettings(
         providers={
-            "local": PROVIDER.model_copy(
-                update={"api_key": SecretStr("operator-key")}
-            )
+            "local": PROVIDER.model_copy(update={"api_key": SecretStr("operator-key")})
         },
         models={
             "big": LlmModelSettings(provider="local", model="big-27b", max_tokens=4096),

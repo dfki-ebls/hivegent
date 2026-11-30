@@ -201,7 +201,9 @@ async def test_coref_chunking_needs_the_decision_model(
     async def pronoun(question: Question) -> float:
         return float("<current>\nIt " in question.text)
 
-    monkeypatch.setattr(coref, "decision_llm", lambda: LlmConfig(model="judge", provider=PROVIDER))
+    monkeypatch.setattr(
+        coref, "decision_llm", lambda: LlmConfig(model="judge", provider=PROVIDER)
+    )
     monkeypatch.setattr(coref, "judge_from_config", lambda _: pronoun)
     paris = "Paris is a large city in the north of France."
     museums = "It is old and famous for its many museums."
