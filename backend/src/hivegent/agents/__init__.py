@@ -2,7 +2,6 @@
 
 from .app import (
     chat_agent,
-    summary_agent,
     title_agent,
     turn_usage_limits,
 )
@@ -41,7 +40,6 @@ __all__ = [
     "record_known_urls",
     "report_agent",
     "retain_awaited_changes",
-    "summary_agent",
     "title_agent",
     "turn_usage_limits",
     "web_toolset",

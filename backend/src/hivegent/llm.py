@@ -53,6 +53,7 @@ from .llm_config import LlmConfig, clamp_reasoning
 
 __all__ = [
     "MODEL_RETRIES",
+    "RETRIED_MODEL_ERRORS",
     "SUMMARY_MAX_TOKENS",
     "complete",
     "create_openai_chat_model",
@@ -158,13 +159,14 @@ _SELF_HOSTED_PROFILE = OpenAIModelProfile(
 # call grammar that rejects calls the model's own template writes, see README.
 _VLLM_PROFILE = OpenAIModelProfile(openai_supports_strict_tool_definition=False)
 
-MODEL_RETRIES = RetryOnModelErrors[Any](
-    retry_on=(*TRANSIENT_MODEL_ERRORS, ModelEmptyResponseError)
-)
-"""Retries a request on a transient model error and on a self-hosted runtime's empty reply, which every agent carries.
+RETRIED_MODEL_ERRORS = (*TRANSIENT_MODEL_ERRORS, ModelEmptyResponseError)
+"""A transient model error and a self-hosted runtime's empty reply, which a request is retried on.
 
-Not on an unusable reply, which the same request mostly gets again.
+Not an unusable reply, which the same request mostly gets again.
 """
+
+MODEL_RETRIES = RetryOnModelErrors[Any](retry_on=RETRIED_MODEL_ERRORS)
+"""Retries a request on :data:`RETRIED_MODEL_ERRORS`, which every agent carries."""
 
 # The `<system>` framing is announced from a conversation's first request, so
 # the cached prompt prefix never changes once a turn first needs it.

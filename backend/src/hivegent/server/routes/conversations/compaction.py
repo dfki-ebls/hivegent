@@ -6,16 +6,14 @@ from dataclasses import dataclass
 
 from exar.agents import session
 from exar.helpers import shield_to_completion
-from exar.pydantic_ai.compaction import Compacted, compaction_cut
+from exar.pydantic_ai.compaction import compaction_cut, place_compactions
 from fastapi import HTTPException
 from pydantic_ai.conversation import Conversation as RunConversation
-from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.messages import CompactionEndEvent, ModelMessage
 from pydantic_ai.ui import NativeEvent
 from pydantic_ai.ui.vercel_ai.response_types import BaseChunk
-from pydantic_ai.usage import RunUsage
 
-from ....agents import RunPrefix
-from ....agents.compaction import PrefixSummary
+from ....agents import RunPrefix, chat_agent
 from ....db.conversations import OwnedConversation, store
 from ....shared.l10n import Localized
 from ....tmp import open_tmp
@@ -86,44 +84,43 @@ def compact_history(
     reply_id: str,
     saved: SavedTurn,
 ) -> AsyncIterator[BaseChunk]:
-    """Stream the compaction of *history*, saved at its cut once made.
+    """Stream the compaction of *history*, saved after what it summarized once made.
 
-    Asked for under the same prefix a turn would run under, so the provider
-    answers it from its cache.  The adapter frames it as the event a run's own
-    compaction streams as, so the client renders it as it renders the stored
+    A run of the chat agent that only compacts (``Agent.compact_history``),
+    under the same prefix a turn would run under, so the provider answers the
+    summary from its cache.  The adapter streams the event a run's compaction
+    ends with, so the client renders it as it renders the stored
     one on reload, and an error reaches it as a run error would.  It shows in
     the reply *reply_id*, the last one, or a new one after a failed prompt,
     which it is stored ahead of, on a new branch.
     """
-    cut = compaction_cut(history)
-
-    if cut is None:
+    if compaction_cut(history) is None:
         raise HTTPException(status_code=400, detail=NOTHING_TO_COMPACT.current)
 
     open_tmp(conversation)
 
     async def events() -> AsyncIterator[NativeEvent]:
         try:
-            usage = RunUsage()
-
             # The root of an exar run like a turn, whose policy the gate holds the declared tools to.
             async with session(
                 "", run_prefix.deps.run_config, name="compact", record=False
             ):
-                part = await PrefixSummary(prefix=run_prefix).compact(
-                    history[:cut], usage
+                result = await chat_agent.compact_history(
+                    history,
+                    **run_prefix.run_kwargs(),
+                    capabilities=run_prefix.capabilities,
                 )
 
-            loaded.usage = loaded.usage + usage
-            compaction = ModelResponse(parts=[part])
-            stamp([compaction], reply_id)
+            loaded.usage = loaded.usage + result.usage
+            compacted = result.new_messages()
+            stamp(compacted, reply_id)
             # Run to completion like a turn's write, so a cancel during it
             # neither loses a summary already paid for nor outlives the turn.
             await shield_to_completion(
                 save_turn(
                     conversation,
                     loaded,
-                    [*history[:cut], compaction, *history[cut:]],
+                    place_compactions([*history, *compacted], result.compactions),
                     saved,
                 )
             )
@@ -132,6 +129,7 @@ def compact_history(
             logger.exception("Failed to compact conversation %s", conversation.id)
             raise
 
-        yield Compacted(part=part)
+        for record in result.compactions:
+            yield CompactionEndEvent(record=record)
 
     return adapter.transform_stream(events())

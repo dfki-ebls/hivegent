@@ -24,17 +24,18 @@ from time import monotonic
 from typing import Any, Literal, override
 
 from exar.helpers import shield_to_completion
-from exar.pydantic_ai.compaction import Compacted
 from pydantic_ai import (
     AgentRunEvents,
     AgentRunResult,
     AgentRunResultEvent,
     BinaryContent,
-    capture_run_messages,
+    CapturedConversation,
+    capture_run_conversation,
 )
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import (
-    CapabilityEvent,
+    CompactionEndEvent,
+    CompactionRecord,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -42,7 +43,12 @@ from pydantic_ai.messages import (
     UserContent,
     UserPromptPart,
 )
-from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolDenied
+from pydantic_ai.tools import (
+    DeferredToolRequests,
+    DeferredToolResults,
+    ToolDenied,
+    ToolUIVisibility,
+)
 from pydantic_ai.ui import NativeEvent
 from pydantic_ai.ui.vercel_ai import VercelAIAdapter, VercelAIEventStream
 from pydantic_ai.ui.vercel_ai.request_types import (
@@ -137,9 +143,11 @@ class StaleAnswers(Exception):
 
 @dataclass(slots=True)
 class RunEnd:
-    """What a run ended on, set once it finished cleanly."""
+    """What a run ended on, its result set once it finished cleanly."""
 
     result: AgentRunResult[Any] | None = None
+    compactions: list[CompactionRecord] = field(default_factory=list[CompactionRecord])
+    """The compactions the run made, however it ended, which its stored turn places (`place_compactions`)."""
 
     @property
     def deferred(self) -> DeferredToolRequests | None:
@@ -164,12 +172,18 @@ async def agent_events[OutputT](
 ) -> AsyncIterator[NativeEvent]:
     """The events of *run*, an agent's ``run_stream_events``, for ``transform_stream``.
 
-    The run's result lands on *end* when it finishes.
+    The run's compactions land on *end* as they happen, its result when it finishes.
     """
     async with run as events:
         async for event in events:
-            if end is not None and isinstance(event, AgentRunResultEvent):
-                end.result = event.result
+            if end is not None:
+                match event:
+                    case AgentRunResultEvent():
+                        end.result = event.result
+                    case CompactionEndEvent():
+                        end.compactions.append(event.record)
+                    case _:
+                        pass
 
             yield event
 
@@ -247,13 +261,16 @@ class ChatEventStream[DepsT, OutputT](VercelAIEventStream[DepsT, OutputT]):
                 )
 
     @override
-    async def handle_capability_event(
-        self, event: CapabilityEvent
-    ) -> AsyncIterator[BaseChunk]:
-        """Show a compaction the run made, as the stored one reloads."""
-        if isinstance(event, Compacted):
-            async for chunk in self.handle_compaction(event.part):
+    async def handle_event(self, event: NativeEvent) -> AsyncIterator[BaseChunk]:
+        """Show a compaction the run made, as the stored one reloads, beside every other event."""
+        if isinstance(event, CompactionEndEvent):
+            async for chunk in self.handle_compaction(event.record.part):
                 yield chunk
+
+            return
+
+        async for chunk in super().handle_event(event):
+            yield chunk
 
     async def handle_thinking_start(
         self, part: ThinkingPart, follows_thinking: bool = False
@@ -352,6 +369,7 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
         ]
         | None = None,
         sdk_version: Literal[5, 6, 7] = 5,
+        default_ui_visibility: ToolUIVisibility = "public",
     ) -> list[UIMessage]:
         filenames = {
             item.data_uri: item.identifier
@@ -363,7 +381,10 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
             if isinstance(item, BinaryContent) and _filename(item)
         }
         dumped = super().dump_messages(
-            messages, generate_message_id=generate_message_id, sdk_version=sdk_version
+            messages,
+            generate_message_id=generate_message_id,
+            sdk_version=sdk_version,
+            default_ui_visibility=default_ui_visibility,
         )
 
         for message in dumped:
@@ -617,22 +638,29 @@ async def _persist_safely(
     return True
 
 
+def _messages(captured: CapturedConversation) -> list[ModelMessage]:
+    """The messages of the conversation *captured*, none before its run started."""
+    conversation = captured.conversation
+
+    return [] if conversation is None else list(conversation.messages)
+
+
 def run_and_persist[DepsT, OutputT](
     adapter: ChatAdapter[DepsT, OutputT],
     stream: AsyncIterator[BaseChunk],
     *,
     persist: PersistTurn,
 ) -> AsyncIterator[BaseChunk]:
-    """Stream a chat turn and persist the run's message list on every finish.
+    """Stream a chat turn and persist the run's conversation on every finish.
 
     *stream* is the still-unstarted chunk stream from ``adapter.transform_stream``;
-    iterating it inside ``capture_run_messages`` exposes the run's live message
-    list, so whatever exists when the stream ends is persisted: the full turn on
+    iterating it inside ``capture_run_conversation`` exposes the run's
+    conversation, which keeps every message a compaction replaced in the run,
+    so whatever exists when the stream ends is persisted: the full turn on
     a clean finish, or the prompt plus completed messages on an error (the
     Vercel adapter turns run errors into an in-band error chunk, so the stream
     still ends normally).  An answer cut off mid-stream is captured by
-    pydantic-ai upstream into ``capture_run_messages``, so this path persists
-    whatever it holds.
+    pydantic-ai upstream, so this path persists whatever it holds.
 
     On a run error (streamed in-band as an ``ErrorChunk``), the turn is
     normalized before persisting so reload mirrors what streamed:
@@ -657,7 +685,7 @@ def run_and_persist[DepsT, OutputT](
 
     async def relay() -> AsyncIterator[BaseChunk]:
         error_text: str | None = None
-        with capture_run_messages() as captured:
+        with capture_run_conversation() as captured:
             try:
                 # Closed in this task however the turn ends, so the generators
                 # of its run, which hold its session and context variables
@@ -679,13 +707,13 @@ def run_and_persist[DepsT, OutputT](
                     _persist_safely(
                         persist_turn,
                         close_orphan_tool_calls(
-                            list(captured), INTERRUPTED_TOOL_ERROR, "interrupted"
+                            _messages(captured), INTERRUPTED_TOOL_ERROR, "interrupted"
                         ),
                     )
                 )
                 raise
 
-            messages = list(captured)
+            messages = _messages(captured)
 
             if error_text is not None:
                 messages = close_orphan_tool_calls(messages, RUN_ERROR_CLOSED, "failed")

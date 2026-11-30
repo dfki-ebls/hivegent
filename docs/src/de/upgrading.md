@@ -153,6 +153,8 @@ Konversationen behalten ihre IDs, Links funktionieren also weiter.
 Zur Freigabe vorgemerkte Änderungen, die den Upgrade überdauern, werden verworfen und gelten als abgelaufen, sie müssen erneut angefordert werden.
 Anfragen speichern ihren System-Prompt nun nur noch, wo er sich von dem vor ihnen in ihrer Konversation unterscheidet, was den Speicherbedarf der Konversationen etwa halbiert.
 Die Migration schreibt jede Anfragezeile neu.
+Die Zusammenfassung einer Komprimierung wird nun als Anfrage gespeichert, wie sie der Komprimierungs-Hook von pydantic-ai erzeugt, und der erste Start schreibt die gespeicherten an Ort und Stelle um.
+Eine Zusammenfassung wird mit der Runde abgerechnet, die sie komprimiert, zählt aber nicht mehr zu `llm.request_limit`.
 Diese einmaligen Umschreibungen lassen `messages` bis zum Aufräumen etwa doppelt so groß.
 Führen Sie nach dem ersten Start einmal `VACUUM (ANALYZE) messages` aus, damit der Platz wiederverwendbar wird, was die Unterhaltungen verfügbar hält.
 `VACUUM FULL messages` oder pg_repack gibt ihn an das System zurück, doch das erste sperrt die Unterhaltungen währenddessen, planen Sie dafür also Ausfallzeit ein.

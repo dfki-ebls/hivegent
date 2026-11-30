@@ -1,6 +1,7 @@
 """Tests for context-window overflow classification of what pydantic-ai misses itself."""
 
 import pytest
+from exar.pydantic_ai.compaction import is_context_overflow
 from pydantic_ai import capture_run_messages
 from pydantic_ai.exceptions import (
     ModelContextWindowExceededError,
@@ -17,7 +18,6 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from hivegent.agents.app import title_agent
-from hivegent.agents.compaction import is_overflow as is_context_overflow
 
 
 async def _run_error(

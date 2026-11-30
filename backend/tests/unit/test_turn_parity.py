@@ -43,6 +43,7 @@ from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
 from hivegent.agents import RunPrefix, UserDeps, build_capabilities
+from hivegent.agents.compaction import summary_compaction
 from hivegent.db.conversations import OwnedConversation
 from hivegent.runs import runs
 from hivegent.server.routes.conversations import compaction, history, turn
@@ -78,7 +79,10 @@ class _Tree:
         return replace(
             self.run_prefix,
             model=_model(script),
-            capabilities=build_capabilities(deps, extra=extra),
+            capabilities=[
+                *build_capabilities(deps, extra=extra),
+                summary_compaction(self.run_prefix.llm),
+            ],
             **changes,
         )
 

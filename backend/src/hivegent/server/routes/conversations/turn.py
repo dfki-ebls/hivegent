@@ -11,6 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from exar.pydantic_ai import traced_events
+from exar.pydantic_ai.compaction import place_compactions
 from fastapi import APIRouter, HTTPException, status
 from pydantic_ai import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.conversation import Conversation as RunConversation
@@ -30,7 +31,6 @@ from ....agents import (
     retain_awaited_changes,
     turn_usage_limits,
 )
-from ....agents.compaction import compact_on_overflow
 from ....auth import (
     CurrentPrincipal,
     refuse_expired,
@@ -260,11 +260,7 @@ async def _stream(
                         model_settings=thinking_model_settings(run_prefix.llm),
                         usage_limits=turn_usage_limits,
                         usage=usage,
-                        capabilities=[
-                            *run_prefix.capabilities,
-                            compact_on_overflow(run_prefix),
-                            *reports,
-                        ],
+                        capabilities=[*run_prefix.capabilities, *reports],
                     ),
                     end,
                 ),
@@ -334,13 +330,15 @@ def _persister(
 ) -> Callable[[Sequence[ModelMessage]], Awaitable[None]]:
     """What saves the turn on top of the *kept* history once it ended.
 
+    Each summary the run made goes right after what it summarized, ahead of a
+    prompt it kept (:func:`~exar.pydantic_ai.compaction.place_compactions`).
     Its usage includes what the tasks of earlier turns spent since those were
     stored (:meth:`~hivegent.delegations.Delegations.usage_for_save`).
     """
     started = time.time()
 
     async def persist(messages: Sequence[ModelMessage]) -> None:
-        turn = replay.turn(messages)
+        turn = replay.turn(place_compactions(messages, end.compactions))
         spent, stored = delegations.usage_for_save(conversation, usage)
         loaded.usage += spent
 

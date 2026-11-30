@@ -194,16 +194,18 @@ def run_prefix() -> RunPrefix:
     from pydantic_ai.models.function import FunctionModel
 
     from hivegent.agents import UserDeps, build_capabilities
+    from hivegent.agents.compaction import summary_compaction
     from hivegent.llm_config import LlmConfig
     from hivegent.store import User
 
     deps = UserDeps(user=User("u"), mode="interactive")
+    llm = LlmConfig(model="test")
 
     return RunPrefix(
         deps=deps,
-        capabilities=build_capabilities(deps),
+        capabilities=[*build_capabilities(deps), summary_compaction(llm)],
         instructions="chat instructions",
-        llm=LlmConfig(model="test"),
+        llm=llm,
         model=FunctionModel(lambda messages, info: ModelResponse(parts=[])),
     )
 

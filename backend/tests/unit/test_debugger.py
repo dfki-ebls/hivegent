@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 from pydantic_ai.messages import (
+    CompactionPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -22,7 +23,7 @@ _START = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def test_conversation_steps() -> None:
-    """Calls, failures, and run errors become timed steps."""
+    """Calls, failures, run errors, and summaries become timed steps."""
     messages: list[ModelMessage] = [
         ModelRequest(
             parts=[UserPromptPart("Find the invoice")],
@@ -47,6 +48,7 @@ def test_conversation_steps() -> None:
             instructions="Be helpful.",
         ),
         ModelResponse(parts=[TextPart("Sorry.")], metadata={CHAT_ERROR_KEY: "oops"}),
+        ModelRequest(parts=[CompactionPart(content="the gist")]),
     ]
 
     steps = list(conversation_steps(messages))
@@ -61,6 +63,7 @@ def test_conversation_steps() -> None:
         "model",
         "assistant",
         "error",
+        "compaction",
     ]
     assert [step.index for step in steps if step.failed] == [4, 5, 8]
     assert steps[2].took == timedelta(seconds=1)

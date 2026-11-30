@@ -125,7 +125,7 @@ def host_policy(
 ) -> Policy:
     """The host's policy on the tool calls of a run in *mode*, the policy of its exar run (``UserDeps.run_config``).
 
-    It allows the agent invocations the host makes itself, such as summaries and completions.
+    It allows the agent invocations the host makes itself, such as completions.
     It denies every tool the run *withheld* by name and a people-only tool for a
     *service* principal.
     A mode denies every tool whose effect it does not offer (:func:`offered`).
@@ -143,7 +143,7 @@ def host_policy(
     'ask'
     >>> host_policy("write", withheld=frozenset({"search"}))(Action(kind="tool", name="search", effect="read"))
     'deny'
-    >>> host_policy("read")(Action(kind="agent", name="summarize", effect="execute"))
+    >>> host_policy("read")(Action(kind="agent", name="complete", effect="execute"))
     'allow'
     """
 

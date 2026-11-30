@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from .. import workspace
 from ..agents import RunPrefix, UserDeps, build_capabilities
+from ..agents.compaction import summary_compaction
 from ..agents.integrations import integration_capabilities
 from ..agents.subagents import delegation
 from ..config import model_settings, parse_uuid, sanitize_document_path
@@ -165,7 +166,8 @@ async def build_run_prefix(
 
     A compaction asks for its summary as one more turn of the conversation,
     which only pays off while its instructions and tool schemas match the turn
-    before it token for token, so both run under the prefix built here.
+    before it token for token, so both run under the prefix built here, which
+    carries the capability that compacts (``agents.compaction``).
 
     It also owns the preconditions of that match, so no caller can compose a
     prefix that differs by forgetting one: the LLM config is resolved (and
@@ -203,7 +205,14 @@ async def build_run_prefix(
         model=model_from_config(llm),
     )
 
-    return replace(prefix, capabilities=[*prefix.capabilities, *delegation(prefix)])
+    return replace(
+        prefix,
+        capabilities=[
+            *prefix.capabilities,
+            *delegation(prefix),
+            summary_compaction(llm),
+        ],
+    )
 
 
 def safe_path(filepath: str) -> str:

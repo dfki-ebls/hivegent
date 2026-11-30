@@ -407,7 +407,7 @@ A prompt changes when pydantic-ai opens a new instruction window, at a compactio
 Stored messages never change, so the store keeps the messages it reads or writes, with the instructions in effect at each, in a `cachetools.LRUCache` bounded to 64 MiB of JSON and changed instructions, interned so a prompt is held once, and a read queries only the older messages the cache misses.
 The ownership check reads `user_id` alone.
 
-A turn loads its conversation, runs on its history, and saves it with the turn's messages appended (`routes.conversations.compaction._save`).
+A turn loads its conversation, runs on its history, and saves it with the turn's messages appended (`routes.conversations.compaction.save_turn`).
 The client sends only its new message plus `trigger` and `messageId`, and the history always comes from the store.
 An edit or a regenerate runs on the history that shows before the message it replaces (`turns.kept_before`), so the save finds the history rewritten and keeps the old turn as a branch.
 A compaction made for a prompt summarizes only the history before it, so an edit or a regenerate of that turn keeps it, on a copy in the new reply.
@@ -531,34 +531,43 @@ A dismissal or an abandoned question is a failed return worded by the server (`D
 
 ### Compaction is a turn of the conversation
 
-A compaction is a message of the conversation it compacts, a `ModelResponse` holding one provider-less `CompactionPart` whose `content` is the summary.
-The store keeps every message, so branches, exports, and the transcript stay whole, while pydantic-ai treats the part as the boundary of the instruction window and of the tools it derives from history, and the Vercel adapter round-trips it as a `data-compaction` part.
-It is stored as a response rather than the request pydantic-ai gives a summary the application wrote, since a run merges consecutive requests, which would merge the compaction with the prompt after it and the returns before it.
-An import loads a summary into the request after it, so `load_archived` splits it off as a response again.
+A compaction is a message of the conversation it compacts, a `ModelRequest` holding one provider-less `CompactionPart` whose `content` is the summary, as pydantic-ai's compaction hook makes it.
+The store keeps every message, so branches, exports, and the transcript stay whole, while pydantic-ai treats the part as the boundary of the instruction window and of the tools it derives from history.
+The transcript shows it as a `data-compaction` part of the reply it streamed in (`transcript._shown`), and an import loads a summary into the request after it, so `load_archived` splits it off again.
+A stored summary and the prompt after it are two requests, which a run merges, as `Replay` counts it.
 
-The mechanism is `exar.pydantic_ai.compaction`, and Hivegent supplies its summarizer, `PrefixSummary` (`agents/compaction.py`), which appends the localized `COMPACT_PROMPT` to the conversation's own message list under the same `RunPrefix` as its chat turns, so the provider's KV prefix cache covers everything but the prompt.
-That is why a compaction runs inside the chat route, `build_run_prefix` composes the prefix for both, and the history is loaded from the database rather than the browser.
+The mechanism is exar's `SummaryCompaction`, a `compact_history` hook of pydantic-ai, which Hivegent adds to every run over the user's deps with its localized `COMPACT_PROMPT` and summary settings (`agents/compaction.py`).
+It asks for the summary with the messages, instructions, tools, and model of the conversation's own request (`CompactionRequest.conversation_request`), the prompt one more user turn after them, so the provider's KV prefix cache covers everything but the prompt.
 
 Room is made by dropping messages from the tail, which keeps a shorter prefix of the cached block.
 Sizes come from `ModelResponse.usage`, so no tokenizer or context window setting is needed, and only prefixes where every tool call is answered and that do not end on a fresh user prompt are offered.
 The first attempt sends the longest prefix the endpoint has served, and only a refusal sheds the summary's completion cap plus a prompt reserve, for at most three attempts.
-A subagent's history is compacted the same way, under the subagent's own prefix.
+What a summary shed is summarized again after it, so the summary stands in for every message ahead of its cut and is stored there, never inside the history a turn replays.
+A subagent's history is compacted the same way, as its own requests send it.
 `SUMMARY_MAX_TOKENS` is clamped to the request's own `max_tokens`, the summary runs with reasoning off, and `COMPACT_PROMPT` bounds the summary by structure, since a length cap makes the model drop sections.
 The tools stay declared so the prefix stays cached, and a summary that calls one anyway is asked once more with the tools withheld, at the cost of that request's cache, rather than failing the compaction.
+The summary is billed with the run, which counts only its own requests against `llm.request_limit`.
+pydantic-ai fails a refused request whose compaction failed with the refusal, which `MODEL_RETRIES` does not retry, so a summary request retries the same errors itself (`RETRIED_MODEL_ERRORS`), giving up on a wait longer than 30 seconds as `MODEL_RETRIES` does.
 
-A compaction fires only after the provider refused a request (`compaction.is_overflow`, exar's `is_context_overflow` or `is_server_overflow` for llama.cpp and SGLang), never on a forecast, since the window, reserve, and threshold are not reliably known.
-`compact_on_overflow` then compacts the run's history at `compaction_cut` and retries, and exar's `Compacted` event shows it live.
-The cut goes after the refused request where that closes the history, so the summary covers everything the client has seen and the retry continues from it with an empty request.
+A compaction fires only after the provider refused a request, never on a forecast, since the window, reserve, and threshold are not reliably known.
+pydantic-ai then compacts the run's history at exar's `compaction_cut` and sends the request once more, and its `CompactionEndEvent` shows the summary live.
+It recognizes vLLM's overflow, and `SummaryCompaction` raises those of llama.cpp and SGLang as the `ModelContextWindowExceededError` it compacts on.
+The cut goes after the refused request where that closes the history, so the summary covers everything the client has seen and the retry continues from it alone.
 A refused prompt is never summarized, so the cut goes ahead of it and the retry sends it again.
+The run replaces its history with the compacted one, while the turn saves the run's conversation, which keeps every message, with each summary right after what it summarized (`place_compactions`).
+pydantic-ai drops a summary whose retry then failed, which the turn saves anyway, since it streamed and is paid for, so a later turn continues from it.
 A regenerated prompt is stored already, so its compaction is stored ahead of a copy of it, on a new branch, since stored messages never move.
+Wherever it goes, the summary moves with the notes reported after it, so a turn stores them in the order the retry sent them and the next turn sends them again from the cache.
+The retry is not prepared again, so the summary is followed by what every `ToolNote` of the run reports for the new window, such as the memory and the loaded skills, hidden notes the transcript looks past (`turns.display_order`).
 Wherever a compaction made for a prompt is stored, the transcript shows it in the reply to that prompt, where it streamed.
 A cut is one of those same prefixes, so the summary and the window agree on where history can be cut.
-A window that overflows on its own is not compacted again, and a cut past the latest prompt waits for a model to answer it, so a prompt is never summarized with only the memory read reported beside it.
+A window that overflows on its own, or holds only the notes reported after its summary, is not compacted again, and a cut past the latest prompt waits for a model to answer it, so a prompt is never summarized with only the memory read reported beside it.
 A response cut short mid tool call has already streamed, so it fails the turn instead.
-A chat request flagged `compact` carries no message and compacts the history at the same cut, which is the header's button, and streams it as the `Compacted` event a run's own compaction streams as.
+A chat request flagged `compact` carries no message and compacts the history at the same cut with `Agent.compact_history`, which is the header's button, and streams its `CompactionEndEvent` as a run's own compaction streams it.
 A history ending on a failed prompt is compacted ahead of it, on a new branch, and one ending on an open approval or question is not compacted, so the request leaves it pending.
 
-exar's `CompactionWindow`, carried by every agent over the user's deps, sends every request the window from the latest compaction onward, with the compaction as a request, which pydantic-ai renders for every model as user text in `<conversation_summary>` tags behind a provenance line (#10573).
+exar's `CompactionWindow`, carried by every agent over the user's deps, sends every request the window from the latest summary onward, which pydantic-ai renders for every model as user text in `<conversation_summary>` tags behind a provenance line (#10573).
+The window starts at the summary itself, not at the requests ahead of it, whose tool returns answer calls it summarized.
 It renders from the stored message alone, so every later turn sends the window byte for byte and the provider caches it like any other prefix.
 The window stays, since only an adapter that honors compaction boundaries drops the history before one, which `OpenAIChatModel` does not (#7289).
 
@@ -641,7 +650,7 @@ It also bounds a retry prompt to `llm.tool_output_max_chars`, which `ToolOutputL
 It rides on every agent, so a subagent is warned too.
 Every agent toolset is built by `AgentTools.build`, whose `timeout` defaults to `llm.tool_timeout_seconds`, since pydantic-ai applies an agent's `tool_timeout` to its own tools alone, and a tool's own timeout overrides it, which is how `run_python` declares `SELF_BOUNDED` to bound its host calls.
 `invoke_agent_tool` runs a tool through its feature's toolset, so the MCP endpoint and the debug route are bounded the same way.
-Each purpose runs its own named agent (`chat`, every subagent by its name, `summarize`, `title`, `complete`, `debug`, `report`), since the name is what Logfire attributes spend to.
+Each purpose runs its own named agent (`chat`, every subagent by its name, `title`, `complete`, `debug`, `report`), since the name is what Logfire attributes spend to, and a compaction is billed to the agent whose history it compacts.
 Every one retries a transient model error, a rate limit, an overloaded or failing endpoint, or a dropped connection, with `RetryOnModelErrors`, which waits as long as the endpoint asks and replaces the OpenAI SDK's own retries.
 Every agent over the user's deps also tells its model when earlier turns came from another one (`LabelCrossModelHistory`), since a turn may pick another model of the catalog than the turns before it.
 Every one also tells its model to change its approach when it repeats itself across its responses (`DetectLoops`), but not within one response, since acting on that rejects a response that already streamed, which nothing in the stream retracts, refuses a web search or fetch it already made in the run, and caps the tools `tools.budgets` names (`ToolBudgets`), each refusal a tool result the model reads rather than the end of the run.

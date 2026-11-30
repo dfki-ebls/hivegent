@@ -55,7 +55,7 @@ from ..prompts import (
 from ..shared.l10n import Localized
 from .app import default_model_settings, user_agent
 from .common import AgentTools, RunPrefix, UserDeps, static_tools
-from .compaction import compact_on_overflow
+from .compaction import summary_compaction
 from .context import DOCUMENT_SCOPE
 from .guards import spill_text
 from .tools.conversation import conversation_toolset
@@ -309,10 +309,10 @@ class Subagent:
 
         It delegates on to *subagents* in turn.
 
-        Its own capabilities and the shared ones are the prefix its history
-        is compacted under, so the summary keeps the cached prefix.  It
-        reports after ``subagents.max_steps`` requests or 80% of the timeout
-        (:class:`ReportDeadline`), and its report is bounded (:class:`BoundedReport`).
+        Its history is compacted as its own requests send it, so the summary
+        keeps their cached prefix.  It reports after ``subagents.max_steps``
+        requests or 80% of the timeout (:class:`ReportDeadline`), and its
+        report is bounded (:class:`BoundedReport`).
         """
         timeout = settings.subagents.timeout_seconds
         own = [
@@ -329,7 +329,6 @@ class Subagent:
             seconds=None if timeout is None else _REPORT_SHARE * timeout,
             clock=self.clock,
         )
-        summary = replace(prefix, capabilities=[*own, *shared], instructions=None)
 
         return SubAgent(
             user_agent(
@@ -339,7 +338,7 @@ class Subagent:
                     *own,
                     deadline,
                     BoundedReport(),
-                    compact_on_overflow(summary),
+                    summary_compaction(prefix.llm),
                 ],
                 request_settings=default_model_settings
                 | thinking_model_settings(prefix.llm),

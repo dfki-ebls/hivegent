@@ -152,6 +152,8 @@ Conversations keep their ids, so links keep working.
 Changes staged for approval and still pending across the upgrade are dropped and answer as expired, so ask for them again.
 Requests now store their system prompt only where it differs from the one before them in their conversation, which roughly halves the storage of conversations.
 Its migration rewrites every request row.
+A summary of a compaction is now stored as a request, as pydantic-ai's compaction hook makes it, and the first boot rewrites the stored ones in place.
+A summary is billed with the turn it compacts but no longer counts toward `llm.request_limit`.
 These one-time rewrites leave `messages` about twice its size until vacuumed.
 Run `VACUUM (ANALYZE) messages` once after the first boot to make the space reusable, which keeps conversations available.
 `VACUUM FULL messages` or pg_repack returns it to the system, but the first locks conversations while it runs, so plan downtime for it.

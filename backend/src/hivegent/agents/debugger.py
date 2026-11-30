@@ -180,6 +180,9 @@ def conversation_steps(messages: Iterable[ModelMessage]) -> Iterator[Step]:
                     case UserPromptPart():
                         yield Step(next(n), "user", render_prompt(part))
 
+                    case CompactionPart(content=content):
+                        yield Step(next(n), "compaction", content or "(opaque)")
+
                     case BaseToolReturnPart():
                         yield Step(
                             next(n),

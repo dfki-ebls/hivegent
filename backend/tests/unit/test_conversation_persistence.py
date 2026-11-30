@@ -9,6 +9,7 @@ per UI message id.
 import asyncio
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
+from dataclasses import replace
 from time import monotonic
 from typing import TypedDict, Unpack
 
@@ -16,13 +17,15 @@ import pytest
 from exar.agents import RunConfig
 from exar.policy import allow_all
 from exar.pydantic_ai import traced_events
-from exar.pydantic_ai.compaction import Compacted, is_compaction
+from exar.pydantic_ai.compaction import is_compaction
 from fastapi import HTTPException
 from pydantic import ValidationError
 from pydantic_ai import Agent, BinaryContent, DeferredToolRequests, RunContext
 from pydantic_ai.exceptions import ApprovalRequired
 from pydantic_ai.messages import (
+    CompactionEndEvent,
     CompactionPart,
+    CompactionRecord,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -72,7 +75,9 @@ from hivegent.agents.tools.ask import DISMISSED_QUESTIONS, ask_user
 from hivegent.config import model_settings
 from hivegent.db.conversations import (
     CHAT_ERROR_KEY,
+    HIDDEN_KEY,
     import_conversation,
+    is_hidden,
     is_user_request,
 )
 from hivegent.db.conversations.postgres import _still_pending
@@ -106,7 +111,7 @@ from hivegent.types import (
     ConversationArchive,
     ServerConversation,
 )
-from tests.helpers import owned, sse_chunks
+from tests.helpers import MEMORY_READ, owned, sse_chunks
 
 
 def _texts(messages: Sequence[ModelMessage]) -> list[str]:
@@ -339,7 +344,7 @@ _ANSWERED = [
     ModelRequest(parts=[UserPromptPart(content="q1")]),
     ModelResponse(parts=[TextPart(content="a1")], model_name="m"),
 ]
-_COMPACTION = ModelResponse(parts=[CompactionPart(content="the gist")])
+_COMPACTION = ModelRequest(parts=[CompactionPart(content="the gist")])
 _CLOSED = ModelRequest(
     parts=[ToolReturnPart(tool_name="write", content="denied", tool_call_id="c")]
 )
@@ -842,7 +847,7 @@ def test_an_export_imports_as_the_messages_it_stores() -> None:
     assert [type(message) for message in loaded] == [
         ModelRequest,
         ModelResponse,
-        ModelResponse,
+        ModelRequest,
         ModelRequest,
         ModelResponse,
         ModelRequest,
@@ -1002,12 +1007,18 @@ def test_an_edit_or_a_regenerate_keeps_what_shows_before_the_replaced_message(
     assert (None if result is None else _texts(result)) == kept
 
 
-def _compacted(owner: str) -> list[ModelMessage]:
-    """A two-turn history whose compaction is stored under the UI message *owner*."""
+def _compacted(owner: str, *, noted: bool = False) -> list[ModelMessage]:
+    """A two-turn history whose compaction is stored under the UI message *owner*, with the hidden memory note it reported if *noted*."""
+    notes = [
+        (owner, replace(message, metadata={HIDDEN_KEY: True}))
+        for message in (MEMORY_READ if noted else [])
+    ]
+
     return _stamped(
         ("q1", ModelRequest(parts=[UserPromptPart(content="q1")])),
         ("a1", ModelResponse(parts=[TextPart(content="a1")])),
-        (owner, ModelResponse(parts=[CompactionPart(content="the gist")])),
+        (owner, ModelRequest(parts=[CompactionPart(content="the gist")])),
+        *notes,
         ("q2", ModelRequest(parts=[UserPromptPart(content="q2")])),
         ("a2", ModelResponse(parts=[TextPart(content="a2")])),
     )
@@ -1031,12 +1042,17 @@ def test_a_compaction_shows_in_the_reply_it_belongs_to(
     assert [part.type for part in transcript[shown_in].parts] == types
 
 
-def test_a_compaction_a_reply_opens_stays_for_the_reply_replacing_it() -> None:
-    history = _compacted("a2")
+@pytest.mark.parametrize("noted", [False, True], ids=["bare", "with-notes"])
+def test_a_compaction_a_reply_opens_stays_for_the_reply_replacing_it(
+    noted: bool,
+) -> None:
+    """The notes the compaction reported belong to the reply, so a regenerate drops them with it."""
+    history = _compacted("a2", noted=noted)
     kept = kept_before(history, "a2", regenerate=True, reply_id="new")
 
     assert kept is not None and _texts(kept) == ["q1", "a1", "q2"]
     assert [ui_id(m) for m in kept if is_compaction(m)] == ["new"]
+    assert not any(is_hidden(m) for m in kept)
     assert ui_id(history[2]) == "a2"
 
 
@@ -1094,14 +1110,26 @@ def test_a_turn_is_one_message_under_its_ui_id() -> None:
 async def test_a_compaction_streams_as_the_part_a_reload_shows() -> None:
     """A run's compaction reaches the client as it reloads."""
     part = CompactionPart(content="the gist")
-    reloaded = dump_transcript([ModelResponse(parts=[part])], None)
+    reloaded = dump_transcript([ModelRequest(parts=[part])], None)
     shown = reloaded[0].parts[-1].model_dump(mode="json", by_alias=True)
+    record = CompactionRecord(
+        part=part,
+        handler="compaction",
+        reason="context_overflow",
+        model_name="m",
+        provider_name="function",
+        messages_before=2,
+        messages_after=1,
+        kept_from=1,
+        part_message_index=0,
+        part_index=0,
+    )
 
     live = [
         chunk.model_dump(mode="json", by_alias=True, exclude_none=True)
         async for chunk in _adapter([])
         .build_event_stream()
-        .handle_capability_event(Compacted(part=part))
+        .handle_event(CompactionEndEvent(record=record))
     ]
 
     assert shown == {"type": "data-compaction", "data": {"content": "the gist"}}

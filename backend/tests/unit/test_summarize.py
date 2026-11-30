@@ -1,10 +1,12 @@
-"""Tests for the summary of a conversation asked under its prefix."""
+"""Tests for the summary of a conversation asked as the next turn of its own request."""
 
 from dataclasses import replace
 
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
+    CompactionPart,
+    CompactionRecord,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -15,10 +17,10 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.usage import RequestUsage, RunUsage
+from pydantic_ai.usage import RequestUsage
 
-from hivegent.agents import RunPrefix, build_capabilities
-from hivegent.agents.compaction import COMPACT_PROMPT, PrefixSummary
+from hivegent.agents import RunPrefix, build_capabilities, chat_agent
+from hivegent.agents.compaction import COMPACT_PROMPT, summary_compaction
 from hivegent.agents.guards import TOOL_OUTPUT_FENCE
 from hivegent.shared.l10n import LANGUAGES, Language
 from tests.helpers import MEMORY_READ, OVERFLOW, in_run
@@ -34,7 +36,8 @@ _MESSAGES = [
                 args={"file_path": "manual.md"},
                 tool_call_id="1",
             ),
-        ]
+        ],
+        model_name="m",
     ),
     ModelRequest(
         parts=[
@@ -45,7 +48,9 @@ _MESSAGES = [
             )
         ]
     ),
-    ModelResponse(parts=[TextPart(content="It covers safety procedures.")]),
+    ModelResponse(
+        parts=[TextPart(content="It covers safety procedures.")], model_name="m"
+    ),
 ]
 
 
@@ -56,6 +61,7 @@ def _turn(text: str, *, input_tokens: int) -> list[ModelMessage]:
         ModelResponse(
             parts=[TextPart(content=f"re: {text}")],
             usage=RequestUsage(input_tokens=input_tokens, output_tokens=1_000),
+            model_name="m",
         ),
     ]
 
@@ -68,20 +74,45 @@ _MEASURED: list[ModelMessage] = [
     *_turn("third", input_tokens=190_000),
     ModelRequest(parts=[UserPromptPart(content="the turn that overflowed")]),
 ]
+# As stored, with the memory read beside the first prompt, which no note adds again.
+_STORED = [_MEASURED[0], *MEMORY_READ, *_MEASURED[1:]]
+
+
+def _prompts(message: ModelMessage) -> list[object]:
+    """The summaries and prompts of *message*, as the model reads them."""
+    return [
+        part.content
+        for part in message.parts
+        if isinstance(part, CompactionPart | UserPromptPart)
+    ]
+
+
+async def compact_conversation(
+    messages: list[ModelMessage], prefix: RunPrefix
+) -> CompactionRecord:
+    """The compaction of *messages* under *prefix*, as the compact button asks for it, its usage billed."""
+    result = await in_run(
+        prefix.deps,
+        chat_agent.compact_history(
+            messages,
+            **prefix.run_kwargs(),
+            capabilities=prefix.capabilities,
+        ),
+    )
+    [record] = result.compactions
+    assert result.usage.output_tokens > 0
+
+    return record
 
 
 async def summarize_conversation(
     messages: list[ModelMessage], prefix: RunPrefix
 ) -> str:
-    """The summary of *messages* asked under *prefix*, its usage counted."""
-    usage = RunUsage()
-    part = await in_run(
-        prefix.deps, PrefixSummary(prefix=prefix).compact(messages, usage)
-    )
-    assert part.content is not None
-    assert usage.requests >= 1
+    """The summary of *messages* asked under *prefix*, see :func:`compact_conversation`."""
+    content = (await compact_conversation(messages, prefix)).part.content
+    assert content is not None
 
-    return part.content
+    return content
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
@@ -93,9 +124,11 @@ async def test_compaction_continues_the_conversation_instead_of_re_rendering_it(
     The prompt is a user turn, so it is asked in the run's own language.
     """
     seen: list[list[ModelMessage]] = []
+    instructions: list[str | None] = []
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         seen.append(messages)
+        instructions.append(info.instructions)
         assert info.function_tools, "the chat turn's tools must stay declared"
         return ModelResponse(parts=[TextPart(content="  summary text  ")])
 
@@ -120,7 +153,7 @@ async def test_compaction_continues_the_conversation_instead_of_re_rendering_it(
         isinstance(prompt, UserPromptPart)
         and prompt.content == COMPACT_PROMPT[language]
     )
-    assert "chat instructions" in (request.instructions or "")
+    assert "chat instructions" in (instructions[0] or "")
 
 
 async def test_compaction_propagates_errors_that_are_not_overflow(
@@ -131,7 +164,7 @@ async def test_compaction_propagates_errors_that_are_not_overflow(
 
     with pytest.raises(ModelHTTPError):
         await summarize_conversation(
-            _MEASURED, replace(run_prefix, model=FunctionModel(reject))
+            _STORED, replace(run_prefix, model=FunctionModel(reject))
         )
 
 
@@ -148,16 +181,18 @@ async def test_compaction_sheds_again_when_the_trimmed_turn_still_overflows(
 
         return ModelResponse(parts=[TextPart(content="summary")])
 
-    history = [_MEASURED[0], *MEMORY_READ, *_MEASURED[1:]]
-    summary = await summarize_conversation(
-        history, replace(run_prefix, model=FunctionModel(respond))
+    record = await compact_conversation(
+        _STORED, replace(run_prefix, model=FunctionModel(respond))
     )
 
-    assert summary == "summary"
+    assert record.part.content == "summary"
     # The refused attempt carried every turn the endpoint had served; the retry
     # sheds from the tail, so what remains is still the block it has cached.
-    assert seen[0][:-1] == TOOL_OUTPUT_FENCE.fence_messages(history[:8])
-    assert seen[1][:-1] == TOOL_OUTPUT_FENCE.fence_messages(history[:6])
+    assert seen[0][:-1] == TOOL_OUTPUT_FENCE.fence_messages(_STORED[:8])
+    assert seen[1][:-1] == TOOL_OUTPUT_FENCE.fence_messages(_STORED[:6])
+    # What it shed is summarized after that summary, which then stands in for all of it.
+    assert _prompts(seen[2][0]) == ["summary"]
+    assert len(record.summarized or []) == 8
 
 
 async def test_compaction_never_executes_a_tool_and_asks_again_without_tools(
@@ -183,7 +218,10 @@ async def test_compaction_never_executes_a_tool_and_asks_again_without_tools(
     write_run = replace(
         run_prefix,
         deps=write_deps,
-        capabilities=build_capabilities(write_deps),
+        capabilities=[
+            *build_capabilities(write_deps),
+            summary_compaction(run_prefix.llm),
+        ],
         model=FunctionModel(respond),
     )
 

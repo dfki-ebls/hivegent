@@ -114,24 +114,40 @@ def display_order(messages: Sequence[ModelMessage]) -> list[int]:
     """The positions of *messages* in the order the client streamed them.
 
     A compaction made for a prompt is stored ahead of it, as the history the
-    prompt is sent after, while it streamed into the reply to that prompt, so
-    it shows after the prompt.  It is told apart from a compaction of the
+    prompt is sent after, with the hidden notes it reported again between
+    them, while it streamed into the reply to that prompt, so it shows after
+    the prompt, its notes with it.  It is told apart from a compaction of the
     reply before, which stays, by belonging to another UI message than that
     reply (:func:`stamp`).
     """
     order = list(range(len(messages)))
 
     for at in range(1, len(order) - 1):
-        here, after = messages[order[at]], messages[order[at + 1]]
+        here = messages[order[at]]
 
-        if (
-            is_compaction(here)
-            and is_user_request(after)
-            and ui_id(here) != ui_id(messages[order[at - 1]])
-        ):
-            order[at], order[at + 1] = order[at + 1], order[at]
+        if not is_compaction(here) or ui_id(here) == ui_id(messages[order[at - 1]]):
+            continue
+
+        shown = _next_shown(messages, order, at)
+
+        if shown is not None and is_user_request(messages[order[shown]]):
+            order[at : shown + 1] = [order[shown], *order[at:shown]]
 
     return order
+
+
+def _next_shown(
+    messages: Sequence[ModelMessage], order: Sequence[int], at: int
+) -> int | None:
+    """The position in *order* of the first message after *at* that the transcript shows."""
+    return next(
+        (
+            later
+            for later in range(at + 1, len(order))
+            if not is_hidden(messages[order[later]])
+        ),
+        None,
+    )
 
 
 def kept_before(
@@ -182,11 +198,20 @@ def kept_before(
 
     shown_before = set(order[:start])
     prompt = order[start] if not regenerate else order[start - 1] if start else None
+    # The compaction stored ahead of the prompt, past the notes it reported again.
+    above = (
+        None
+        if prompt is None
+        else next(
+            (at for at in reversed(range(prompt)) if not is_hidden(messages[at])),
+            None,
+        )
+    )
     carried = (
-        prompt - 1
-        if prompt
-        and is_compaction(messages[prompt - 1])
-        and prompt - 1 not in shown_before
+        above
+        if above is not None
+        and is_compaction(messages[above])
+        and above not in shown_before
         else None
     )
     kept: list[ModelMessage] = []
@@ -263,18 +288,18 @@ def stored_turn(
     Each of the turn's messages is stamped with the UI message it shows in,
     the reply *reply_id*, its prompt the client's *prompt_id*.  A compaction
     that took the place of the regenerated prompt goes ahead of it, and the
-    prompt as the run sent it again follows, under the prompt's id, on a new
-    branch.  Mutates *turn*'s messages in place.
+    prompt as the run sent it again follows, past the notes the compaction
+    reported, under the prompt's id, on a new branch.  Mutates *turn*'s
+    messages in place.
     """
     stamp(turn.messages, reply_id)
+    prompt = next((m for m in turn.messages if is_user_request(m)), None)
 
     if turn.above is not None:
         stamp([turn.above], reply_id)
-        stamp(turn.messages[:1], ui_id(kept[-1]) or reply_id)
-        kept = [*kept[:-1], turn.above]
-    elif prompt_id is not None and (
-        prompt := next((m for m in turn.messages if is_user_request(m)), None)
-    ):
+        kept, prompt_id = [*kept[:-1], turn.above], ui_id(kept[-1]) or reply_id
+
+    if prompt_id is not None and prompt is not None:
         stamp([prompt], prompt_id)
 
     return [*kept, *([declined] if declined else []), *turn.messages]

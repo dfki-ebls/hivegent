@@ -42,7 +42,6 @@ __all__ = [
     "chat_agent",
     "default_model_settings",
     "guards",
-    "summary_agent",
     "title_agent",
     "turn_usage_limits",
     "user_agent",
@@ -135,9 +134,6 @@ def user_agent[O](
 
 chat_agent = user_agent("chat", [str, DeferredToolRequests])
 """Runs a chat turn, which ends on an answer or on the calls it awaits approval or answers for."""
-
-summary_agent = user_agent("summarize", str)
-"""Compacts a conversation as its next turn (``agents/compaction.py``)."""
 
 title_agent: Agent[None, str] = Agent(
     name="title",

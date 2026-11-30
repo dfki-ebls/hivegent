@@ -1,4 +1,4 @@
-"""Tests for compaction in place and the window it opens."""
+"""Tests for compaction through pydantic-ai's hook and the window it opens."""
 
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -6,13 +6,15 @@ from dataclasses import replace
 import pytest
 from exar.agents import session
 from exar.pydantic_ai.compaction import (
-    Compacted,
     compaction_cut,
     compaction_window,
     is_compaction,
+    place_compactions,
 )
-from pydantic_ai import capture_run_messages
+from pydantic_ai import CapturedConversation, capture_run_conversation
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
+    CompactionEndEvent,
     CompactionPart,
     ModelMessage,
     ModelRequest,
@@ -31,7 +33,7 @@ from pydantic_ai.models.function import (
 from pydantic_ai.usage import RunUsage
 
 from hivegent.agents import RunPrefix, chat_agent
-from hivegent.agents.compaction import COMPACT_PROMPT, compact_on_overflow
+from hivegent.agents.compaction import COMPACT_PROMPT
 from hivegent.agents.guards import TOOL_OUTPUT_FENCE
 from hivegent.db.conversations import is_user_request
 from hivegent.server.turns import Replay
@@ -68,7 +70,7 @@ _TURN = [
         parts=[TextPart(content="It covers safety procedures.")], model_name="m"
     ),
 ]
-_COMPACTION = ModelResponse(parts=[CompactionPart(content="the gist")])
+_COMPACTION = ModelRequest(parts=[CompactionPart(content="the gist")])
 
 
 @pytest.mark.parametrize(
@@ -78,8 +80,9 @@ _COMPACTION = ModelResponse(parts=[CompactionPart(content="the gist")])
         ([*_TURN, _prompt("And the appendix?")], 4),
         # Never between a call and its return.
         ([*_TURN[:3], *_tool_round("2")], 5),
-        # Only with something new past the latest compaction.
+        # Only with something a model made past the latest compaction, not the notes it reported.
         ([*_TURN, _COMPACTION, _prompt("go on")], None),
+        ([*_TURN, _COMPACTION, *MEMORY_READ], None),
         ([*_TURN, _COMPACTION, *_TURN], 9),
         # Never ahead of a call still awaiting its answer.
         (_TURN[:2], None),
@@ -96,7 +99,7 @@ def test_window_sends_the_summary_and_drops_what_it_replaced() -> None:
 
     window = compaction_window([*_TURN, _COMPACTION, prompt])
 
-    assert window == [ModelRequest(parts=[CompactionPart(content="the gist")]), prompt]
+    assert window == [_COMPACTION, prompt]
     assert compaction_window(_TURN) == _TURN
 
 
@@ -104,12 +107,17 @@ _HISTORY = [_TURN[0], *MEMORY_READ, *_TURN[1:]]
 
 
 class _Overflowing:
-    """A model refusing its *refused* request, after a tool round before it."""
+    """A model refusing its *refused* request, after a tool round before it, and rejecting its *rejected* one."""
 
-    def __init__(self, run_prefix: RunPrefix, refused: int = 1) -> None:
+    def __init__(
+        self, run_prefix: RunPrefix, refused: int = 1, rejected: int | None = None
+    ) -> None:
         self.refused = refused
+        self.rejected = rejected
         self.usage = RunUsage()
         self.seen: list[list[ModelMessage]] = []
+        self.compacted: list[CompactionEndEvent] = []
+        self.captured = CapturedConversation()
         model = FunctionModel(self._respond, stream_function=self._stream)
         self.run = replace(run_prefix, model=model)
 
@@ -118,6 +126,9 @@ class _Overflowing:
 
         if len(self.seen) == self.refused:
             raise OVERFLOW
+
+        if len(self.seen) == self.rejected:
+            raise ModelHTTPError(status_code=400, model_name="m", body="rejected")
 
         if len(self.seen) < self.refused:
             call = ToolCallPart(tool_name="read_document", args={}, tool_call_id="d")
@@ -140,9 +151,9 @@ class _Overflowing:
 
     async def run_turn(
         self, prompt: str | None, history: list[ModelMessage]
-    ) -> tuple[list[ModelMessage], list[Compacted]]:
-
-        with capture_run_messages() as captured:
+    ) -> tuple[list[ModelMessage], list[CompactionEndEvent]]:
+        """The conversation the turn stores, each summary after what it summarized, and its compactions."""
+        with capture_run_conversation() as self.captured:
             async with (
                 session("", self.run.deps.run_config, name="chat", record=False),
                 chat_agent.run_stream_events(
@@ -151,18 +162,25 @@ class _Overflowing:
                     deps=self.run.deps,
                     model=self.run.model,
                     instructions=self.run.instructions,
-                    capabilities=[
-                        *self.run.capabilities,
-                        compact_on_overflow(self.run),
-                    ],
+                    capabilities=self.run.capabilities,
                     usage=self.usage,
                 ) as events,
             ):
-                compacted = [
-                    event async for event in events if isinstance(event, Compacted)
-                ]
+                async for event in events:
+                    if isinstance(event, CompactionEndEvent):
+                        self.compacted.append(event)
 
-        return captured, compacted
+        return self.stored(), self.compacted
+
+    def stored(self) -> list[ModelMessage]:
+        """The conversation of the turn as it is stored, each summary after what it summarized, however it ended."""
+        conversation = self.captured.conversation
+        assert conversation is not None
+
+        return place_compactions(
+            conversation.messages,
+            [event.record for event in self.compacted],
+        )
 
 
 def _prompts(message: ModelMessage) -> list[object]:
@@ -172,6 +190,11 @@ def _prompts(message: ModelMessage) -> list[object]:
         for part in message.parts
         if isinstance(part, UserPromptPart | CompactionPart)
     ]
+
+
+def _calls(message: ModelMessage) -> list[str]:
+    """The names of the tools *message* calls."""
+    return [part.tool_name for part in message.parts if isinstance(part, ToolCallPart)]
 
 
 def _compaction_index(messages: list[ModelMessage]) -> int:
@@ -187,21 +210,39 @@ async def test_an_overflowing_prompt_is_compacted_ahead_of_it_and_retried(
 
     # The refused turn, the summary asked as its next turn, then the retry.
     assert model.seen[1][: len(_HISTORY)] == TOOL_OUTPUT_FENCE.fence_messages(_HISTORY)
-    # Summary and prompt merged into the one request the retry sends.
-    assert _prompts(model.seen[2][0]) == ["reply 2", "next question"]
-    assert [event.part for event in compacted] == [CompactionPart(content="reply 2")]
-    # The summary counts toward the turn beside the retry, the refused request billed nothing.
-    assert model.usage.requests == 2
-    # Stored ahead of the prompt it was made for, past the persisted prefix.
+    # The summary, the memory it summarized reported again, and the prompt.
+    retry = model.seen[2]
+    assert _prompts(retry[0]) == ["reply 2"]
+    assert _calls(retry[1]) == ["read_memory"]
+    assert _prompts(retry[-1])[-1] == "next question"
+    assert [event.record.part for event in compacted] == [
+        CompactionPart(content="reply 2")
+    ]
+    # The summary is billed with the turn, which counts only its own requests,
+    # and the refused request billed nothing.
+    assert model.usage.requests == 1
+    assert model.usage.output_tokens > len("reply 3")
+    # Stored ahead of the prompt it was made for, past the persisted prefix,
+    # with the memory note between them.
     assert captured[: len(_HISTORY)] == _HISTORY
     assert _compaction_index(captured) == len(_HISTORY)
-    assert is_user_request(captured[len(_HISTORY) + 1])
-    # The window reports the memory again.
-    assert [
-        part.tool_name
-        for part in captured[len(_HISTORY) + 2].parts
-        if isinstance(part, ToolCallPart)
-    ] == ["read_memory"]
+    assert _calls(captured[len(_HISTORY) + 1]) == ["read_memory"]
+    assert is_user_request(captured[len(_HISTORY) + 3])
+
+
+async def test_a_summary_is_kept_when_the_request_after_it_fails(
+    run_prefix: RunPrefix,
+) -> None:
+    """The summary streamed and is paid for, so a later turn continues from it."""
+    model = _Overflowing(run_prefix, rejected=3)
+
+    with pytest.raises(ModelHTTPError):
+        await model.run_turn("next question", _HISTORY)
+
+    stored = model.stored()
+
+    assert _compaction_index(stored) == len(_HISTORY)
+    assert is_user_request(stored[len(_HISTORY) + 1])
 
 
 async def test_a_refused_tool_return_is_summarized_and_the_run_continues(
@@ -223,16 +264,24 @@ async def test_a_refused_tool_return_is_summarized_and_the_run_continues(
 async def test_a_regenerated_prompt_is_compacted_ahead_of_it(
     run_prefix: RunPrefix,
 ) -> None:
-    """The prompt is persisted already, so the compaction takes its place."""
+    """The prompt is persisted already, so the compaction takes its place, in the order the retry sent it."""
     model = _Overflowing(run_prefix)
     prefix = [*_HISTORY, _prompt("next question")]
     captured, _ = await model.run_turn(None, prefix)
     turn = Replay.of(prefix).turn(captured)
 
+    # The summary and its memory note ahead of the prompt, as the retry sent them,
+    # so the next turn sends them again from the cache.
+    assert _calls(model.seen[2][1]) == ["read_memory"]
     assert _compaction_index(captured) == len(_HISTORY)
-    assert is_user_request(captured[len(_HISTORY) + 1])
-    # Stored above the persisted prompt, the prompt as the run sent it again below it.
+    assert _calls(captured[len(_HISTORY) + 1]) == ["read_memory"]
+    assert is_user_request(captured[len(_HISTORY) + 3])
+    # Stored above the persisted prompt, the prompt as the run sent it again below its notes.
     assert turn.above is not None and is_compaction(turn.above)
-    assert is_user_request(turn.messages[0])
-    assert not any(is_user_request(message) for message in turn.messages[1:])
+    assert [is_user_request(message) for message in turn.messages] == [
+        False,
+        False,
+        True,
+        False,
+    ]
     assert isinstance(turn.messages[-1], ModelResponse) and turn.messages[-1].text

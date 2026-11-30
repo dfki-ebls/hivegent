@@ -10,6 +10,7 @@ from dataclasses import replace
 from typing import assert_never
 from uuid import uuid4
 
+from exar.pydantic_ai.compaction import is_compaction
 from pydantic import TypeAdapter
 from pydantic_ai.messages import (
     CapabilityLoadDeltaPart,
@@ -221,9 +222,24 @@ def _is_shown(part: ModelRequestPart) -> bool:
 
 
 def _shown(message: ModelMessage) -> ModelMessage:
-    """*message* without what a transcript leaves out (:func:`_is_shown`)."""
+    """*message* without what a transcript leaves out (:func:`_is_shown`).
+
+    A summary shows in the reply it streamed in, as the response the adapter
+    dumps into an assistant message, rather than as a user message of its own.
+    """
     if isinstance(message, ModelResponse):
         return message
+
+    if is_compaction(message):
+        summary = ModelResponse(
+            parts=[part for part in message.parts if isinstance(part, CompactionPart)],
+            metadata=message.metadata,
+        )
+
+        if message.timestamp is not None:
+            summary.timestamp = message.timestamp
+
+        return summary
 
     return replace(message, parts=[part for part in message.parts if _is_shown(part)])
 
@@ -281,8 +297,8 @@ def load_archived(messages: Sequence[UIMessage]) -> list[ModelMessage]:
 
     Each message keeps the UI message id it was loaded from, and the steps of a
     reply after its first, which load without one, take the reply's.  A summary loads
-    into the request after it, so it is split off as the response a compaction
-    is stored as.  A call the transcript still awaited has no paused run to
+    into the request after it, so it is split off as the request a summary is
+    stored as.  A call the transcript still awaited has no paused run to
     resume, so it is closed.
     """
     loaded: list[ModelMessage] = []
@@ -298,7 +314,7 @@ def load_archived(messages: Sequence[UIMessage]) -> list[ModelMessage]:
             loaded.append(message)
             continue
 
-        compaction = ModelResponse(parts=summaries)
+        compaction = ModelRequest(parts=summaries)
 
         if (loaded_id := ui_id(message)) is not None:
             stamp([compaction], loaded_id)
