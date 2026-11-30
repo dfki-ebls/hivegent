@@ -58,7 +58,7 @@ audience = ["hivegent-spa", "hivegent-bot"]
 service_client_id = "hivegent-bot"
 ```
 
-- `llm.providers.<id>`: an endpoint, its `base_url` and `inference_provider`, which is `llama.cpp`, `vllm`, `sglang`, `ollama`, `openai` (default) for OpenAI's own API, `openai-compatible` for any other server, or `system-one` for a server of decision models over the System One API, such as vLLM serving D3.
+- `llm.providers.<id>`: an endpoint, its required `base_url` and `inference_provider`, which is `llama.cpp`, `vllm`, `sglang`, `ollama`, `openai` for OpenAI's own API, `openai-compatible` for any other server, or `system-one` for a server of decision models over the System One API, such as vLLM serving D3.
   Match your server to enable reasoning control and chat-template fixes, and to keep a local model from being priced or tokenized as an OpenAI one.
   llama.cpp and vLLM cap reasoning at `llm.thinking_budget_tokens`, SGLang and Ollama only switch it on and off.
   Its API key, if it needs one, is the secret `hivegent.LLM__PROVIDERS__<ID>__API_KEY`.

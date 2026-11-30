@@ -72,8 +72,10 @@ def create_openai_client(
     provider: LlmProviderSettings, http_client: httpx2.AsyncClient | None = None
 ) -> AsyncOpenAI:
     """Create an OpenAI SDK client for *provider* on *http_client*, the shared one for its endpoint when ``None``."""
+    # pydantic-ai's placeholder for a keyless endpoint, set here so the SDK
+    # never falls back to the key of `OPENAI_API_KEY`.
     return OpenAIProvider(
-        api_key=reveal(provider.api_key),
+        api_key=reveal(provider.api_key) or "api-key-not-set",
         base_url=provider.base_url,
         http_client=http_client or get_trusted_http_client(provider.base_url),
     ).client

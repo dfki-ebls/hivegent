@@ -65,7 +65,7 @@ from hivegent.shared.l10n import current_language, use_language
 from hivegent.store import User
 from hivegent.tmp import tmp_dir
 from tests.conftest import Configure
-from tests.helpers import catalog, in_run, owned, run_context
+from tests.helpers import PROVIDER, catalog, in_run, owned, run_context
 
 _TRUNCATED_CALL = ToolCallPart(
     tool_name="edit_document", args='{"file_path":', tool_call_id="call-1"
@@ -187,7 +187,7 @@ async def test_a_model_without_vision_is_sent_no_image() -> None:
     messages: list[ModelMessage] = [
         ModelRequest(parts=[UserPromptPart(content=["look", _image()])])
     ]
-    blind = UserDeps(user=User(id="u"), mode="read", llm=LlmConfig(model="m"))
+    blind = UserDeps(user=User(id="u"), mode="read", llm=LlmConfig(model="m", provider=PROVIDER))
 
     sent = await _sent(VISIONLESS_IMAGES, messages, blind)
 
@@ -195,7 +195,7 @@ async def test_a_model_without_vision_is_sent_no_image() -> None:
     assert "cannot see images" in str(sent)
     assert count_images(messages) == 1
 
-    seeing = replace(blind, llm=LlmConfig(model="m", vision=True))
+    seeing = replace(blind, llm=LlmConfig(model="m", provider=PROVIDER, vision=True))
     assert await _sent(VISIONLESS_IMAGES, messages, seeing) == messages
 
 
@@ -477,8 +477,8 @@ async def test_a_model_without_vision_is_offered_no_seeing_tool() -> None:
     seeing = [
         td for td in static_tools(explore_toolset) if td.name == "read_binary_document"
     ]
-    blind = UserDeps(User("u"), "read", llm=LlmConfig(model="m"))
-    sighted = replace(blind, llm=LlmConfig(model="m", vision=True))
+    blind = UserDeps(User("u"), "read", llm=LlmConfig(model="m", provider=PROVIDER))
+    sighted = replace(blind, llm=LlmConfig(model="m", provider=PROVIDER, vision=True))
 
     assert await OFFERED_TOOLS.prepare_tools(run_context(blind), seeing) == []
     assert await OFFERED_TOOLS.prepare_tools(run_context(sighted), seeing) == seeing

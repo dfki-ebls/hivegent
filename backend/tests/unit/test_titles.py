@@ -18,7 +18,7 @@ from hivegent.db.conversations import OwnedConversation
 from hivegent.llm_config import LlmConfig
 from hivegent.server.routes.conversations import titles
 from hivegent.server.routes.conversations.compaction import SavedTurn
-from tests.helpers import owned
+from tests.helpers import PROVIDER, owned
 
 _ANSWER = ModelResponse(parts=[TextPart(content="With a waggle dance.")])
 _IMAGE = BinaryContent(b"\x89PNG", media_type="image/png")
@@ -51,7 +51,7 @@ async def test_a_stored_first_turn_is_titled_from_its_prompt_and_answer(
         set_calls.append((title, expected_title))
 
     saved = SavedTurn()
-    llm = LlmConfig(model="small")
+    llm = LlmConfig(model="small", provider=PROVIDER)
     title = partial(
         titles.title_first_turn,
         owned("c"),

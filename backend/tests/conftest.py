@@ -22,7 +22,7 @@ from pydantic_ai import models
 
 from hivegent import pipelines
 from hivegent.agents import RunPrefix
-from tests.helpers import ConversationRows, FakeIndex
+from tests.helpers import PROVIDER, ConversationRows, FakeIndex
 
 # No test reaches a live model, so a request that would is an error, and a test
 # serving one from a mock transport allows it explicitly.
@@ -199,7 +199,7 @@ def run_prefix() -> RunPrefix:
     from hivegent.store import User
 
     deps = UserDeps(user=User("u"), mode="interactive")
-    llm = LlmConfig(model="test")
+    llm = LlmConfig(model="test", provider=PROVIDER)
 
     return RunPrefix(
         deps=deps,

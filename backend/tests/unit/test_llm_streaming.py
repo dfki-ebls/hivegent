@@ -19,12 +19,14 @@ from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 from pydantic_ai.tools import ToolDefinition
 
 from hivegent.config.llm import (
-    OPENAI_BASE_URL,
     InferenceProvider,
     LlmProviderSettings,
     ModelFamily,
 )
 from hivegent.llm import create_openai_chat_model
+from hivegent.security import OperatorUrl
+
+BASE_URL = OperatorUrl("http://llm.test/v1")
 
 
 def _model(
@@ -36,7 +38,7 @@ def _model(
     return create_openai_chat_model(
         model,
         LlmProviderSettings(
-            base_url=OPENAI_BASE_URL,
+            base_url=BASE_URL,
             api_key=SecretStr("test"),
             inference_provider=provider,
         ),
@@ -60,7 +62,7 @@ def test_content_after_tool_call_starts_a_new_text_part() -> None:
         _response=cast(Any, None),
         _provider_name="test",
         _model_id_namespace="test",
-        _provider_url=OPENAI_BASE_URL,
+        _provider_url=BASE_URL,
     )
     choices = [
         _choice(ChoiceDelta(content="Before")),

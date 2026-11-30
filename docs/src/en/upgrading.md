@@ -191,6 +191,7 @@ A stop by the operator, such as `systemctl stop`, `dinitctl stop`, or one for `h
 
 ## Self-hosted runtimes, cost limits, and MCP key
 
+- `llm.providers.<id>.inference_provider` is required, so a provider that set none, which meant `openai`, names its runtime.
 - `inference_provider = "openai"` now means OpenAI's own API, so set `sglang`, `ollama`, or `openai-compatible` on any other server that used it, which keeps its models from being priced and tokenized as OpenAI ones and, on SGLang and Ollama, enables reasoning control.
 - A self-hosted provider now carries its runtime's name, such as `llama.cpp`, in traces and stored responses, where it read `openai`.
 - A model on a `llama.cpp` provider no longer has its family guessed from its served name, so set `llm.models.<id>.family`, such as `qwen`, to keep its tool and schema handling.

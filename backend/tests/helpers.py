@@ -36,7 +36,12 @@ from pydantic_ai.usage import RunUsage
 
 from hivegent.agents import UserDeps
 from hivegent.config import parse_uuid
-from hivegent.config.llm import LlmModelSettings, LlmProviderSettings, LlmSettings
+from hivegent.config.llm import (
+    InferenceProvider,
+    LlmModelSettings,
+    LlmProviderSettings,
+    LlmSettings,
+)
 from hivegent.db.conversations import OwnedConversation
 from hivegent.db.conversations.models import _conversation
 from hivegent.db.documents import EntryState
@@ -158,13 +163,19 @@ def run_context[D](deps: D) -> RunContext[D]:
     return RunContext(deps=deps, model=TestModel(), usage=RunUsage())
 
 
+PROVIDER = LlmProviderSettings(
+    base_url=OperatorUrl("http://llmhop/v1"),
+    inference_provider=InferenceProvider.VLLM,
+)
+"""A keyless endpoint of a self-hosted runtime."""
+
+
 def catalog() -> LlmSettings:
     """A model catalog of one chat model beside a transcription one."""
     return LlmSettings(
         providers={
-            "local": LlmProviderSettings(
-                base_url=OperatorUrl("http://llmhop/v1"),
-                api_key=SecretStr("operator-key"),
+            "local": PROVIDER.model_copy(
+                update={"api_key": SecretStr("operator-key")}
             )
         },
         models={

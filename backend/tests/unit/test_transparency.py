@@ -10,7 +10,7 @@ from joserfc.jwk import OKPKey
 from pydantic import HttpUrl, SecretStr
 
 from hivegent import transparency
-from hivegent.config.llm import LlmProviderSettings
+from hivegent.config.llm import InferenceProvider, LlmProviderSettings
 from hivegent.config.observability import TransparencySettings
 from hivegent.security import OperatorUrl
 from hivegent.types import ServerConversation
@@ -19,6 +19,7 @@ ISSUER = "https://example.test"
 
 PROVIDER = LlmProviderSettings(
     base_url=OperatorUrl("https://inference.test/v1"),
+    inference_provider=InferenceProvider.VLLM,
     api_key=SecretStr("provider-key"),
 )
 

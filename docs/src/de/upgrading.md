@@ -192,6 +192,7 @@ Ein Stopp durch den Betrieb, etwa mit `systemctl stop`, `dinitctl stop` oder fü
 
 ## Selbst betriebene Laufzeiten, Kostengrenzen und MCP-Schlüssel
 
+- `llm.providers.<id>.inference_provider` ist erforderlich, daher nennt ein Anbieter, der keinen setzte, was `openai` bedeutete, seine Laufzeit.
 - `inference_provider = "openai"` bedeutet nun OpenAIs eigene API, setzen Sie daher `sglang`, `ollama` oder `openai-compatible` für jeden anderen Server, der es nutzte, damit seine Modelle nicht wie OpenAI-Modelle bepreist und tokenisiert werden und SGLang und Ollama die Steuerung des Reasonings erhalten.
 - Ein selbst betriebener Anbieter trägt nun in Traces und gespeicherten Antworten den Namen seiner Laufzeit, etwa `llama.cpp`, wo zuvor `openai` stand.
 - Bei einem Modell eines `llama.cpp`-Anbieters wird die Familie nicht mehr aus dem bereitgestellten Namen erraten, daher setzen Sie `llm.models.<id>.family`, etwa `qwen`, um seine Behandlung von Werkzeugen und Schemas zu behalten.

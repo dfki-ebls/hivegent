@@ -127,6 +127,7 @@ def test_credential_files_supply_nested_secrets(load: Load, tmp_path: Path) -> N
         HIVEGENT_TRANSPARENCY__ENDPOINT="local",
         HIVEGENT_TRANSPARENCY__DETECTOR_PATH="/detect",
         HIVEGENT_LLM__PROVIDERS__LOCAL__BASE_URL=LOCAL,
+        HIVEGENT_LLM__PROVIDERS__LOCAL__INFERENCE_PROVIDER="vllm",
         HIVEGENT_TRANSPARENCY__REPORT_ISSUER="https://hivegent.test",
     ).transparency
 
@@ -194,7 +195,7 @@ def test_decision_models_fill_only_the_decision_role(
     """A decision model writes no text, while any chat model may judge too."""
     catalog = {
         "providers": {
-            "local": {"base_url": LOCAL},
+            "local": {"base_url": LOCAL, "inference_provider": "vllm"},
             "d3": {"base_url": LOCAL, "inference_provider": "system-one"},
         },
         "models": {
@@ -260,7 +261,7 @@ def test_the_fetch_path_reads_the_model_settings_alone(tmp_path: Path) -> None:
     config = tmp_path / "config.toml"
     config.write_text(
         '[transparency]\nendpoint = "x"\ndetector_path = "/d"\nreport_issuer = "https://h.test"\n'
-        '[llm.providers.gpu]\nbase_url = "https://gpu.test/v1"\n'
+        '[llm.providers.gpu]\nbase_url = "https://gpu.test/v1"\ninference_provider = "vllm"\n'
         '[conversion.ocr.model]\nendpoint = "gpu"\npreset = "lightonocr3_4b"\n'
     )
     code = (

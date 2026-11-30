@@ -17,7 +17,6 @@ from pydantic_ai.settings import ThinkingEffort
 from .config import model_settings
 from .config.llm import (
     DEFAULT_REASONING_EFFORT,
-    OPENAI_BASE_URL,
     REASONING_EFFORTS,
     LlmModelSettings,
     LlmProviderSettings,
@@ -49,9 +48,7 @@ class LlmConfig:
     """
 
     model: str
-    provider: LlmProviderSettings = field(
-        default_factory=lambda: LlmProviderSettings(base_url=OPENAI_BASE_URL)
-    )
+    provider: LlmProviderSettings
     family: ModelFamily | None = None
     context_window: int | None = None
     max_tokens: int | None = None

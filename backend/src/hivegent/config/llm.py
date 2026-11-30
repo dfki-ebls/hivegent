@@ -16,14 +16,12 @@ from pydantic import (
 )
 from pydantic_ai.settings import ThinkingEffort
 
-from ..security import OperatorUrl
 from ..shared.formats import BinaryContentMode
 from .common import CatalogId, HttpOperatorUrl, Section, unknown_reference
 
 __all__ = [
     "DEFAULT_REASONING_EFFORT",
     "FAMILY_PROVIDERS",
-    "OPENAI_BASE_URL",
     "REASONING_EFFORTS",
     "InferenceProvider",
     "LlmModelSettings",
@@ -35,10 +33,6 @@ __all__ = [
     "SubagentSettings",
     "ThinkingBudgets",
 ]
-
-OPENAI_BASE_URL = OperatorUrl("https://api.openai.com/v1")
-"""Where the OpenAI API is served, for a model that names no endpoint."""
-
 
 class InferenceProvider(StrEnum):
     """Inference server providing the LLM endpoint.
@@ -118,19 +112,21 @@ class LlmProviderSettings(Section):
     ``hivegent.LLM__PROVIDERS__<ID>__API_KEY`` (or the matching variable)
     rather than the TOML file.  ``inference_provider`` names the runtime behind
     ``base_url``, from which the request fields and model-profile overrides it
-    needs are derived.  It defaults to ``openai``, the strict reading: no
-    non-standard request fields and no profile overrides, the only safe
-    assumption for an endpoint that rejects what it does not know.
+    needs are derived.  Both are required, so no endpoint or runtime, such as
+    OpenAI's own API, is ever assumed.
     """
 
     base_url: HttpOperatorUrl
+    inference_provider: InferenceProvider
     api_key: SecretStr | None = None
-    inference_provider: InferenceProvider = InferenceProvider.OPENAI
 
     def url(self, path: str) -> str:
         """*path* resolved against ``base_url`` like a link, below it if relative and on its origin if absolute.
 
-        >>> provider = LlmProviderSettings(base_url=OperatorUrl("https://llm.test/v1"))
+        >>> provider = LlmProviderSettings(
+        ...     base_url="https://llm.test/v1",
+        ...     inference_provider=InferenceProvider.VLLM,
+        ... )
         >>> provider.url("rerank"), provider.url("/llmhop/proxy/watermark/detect")
         ('https://llm.test/v1/rerank', 'https://llm.test/llmhop/proxy/watermark/detect')
         """

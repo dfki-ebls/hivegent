@@ -13,9 +13,9 @@ from pydantic_ai.messages import ModelRequest, UserPromptPart
 from hivegent.config import model_settings
 from hivegent.llm_config import LlmConfig
 from hivegent.server.routes.conversations.attachments import accept_attachments
-from tests.helpers import png_bytes
+from tests.helpers import PROVIDER, png_bytes
 
-_SEEING = LlmConfig(model="m", vision=True)
+_SEEING = LlmConfig(model="m", provider=PROVIDER, vision=True)
 
 
 def _request(*content: str | BinaryContent) -> list[ModelRequest]:
@@ -63,7 +63,7 @@ def _png() -> BinaryContent:
     [
         (BinaryContent(b"x", media_type="application/pdf"), _SEEING, "workspace"),
         (BinaryContent(b"x", media_type="image/svg+xml"), _SEEING, "workspace"),
-        (_png(), LlmConfig(model="m"), "does not accept images"),
+        (_png(), LlmConfig(model="m", provider=PROVIDER), "does not accept images"),
     ],
     ids=["document", "image-no-backend-ingests", "model-without-vision"],
 )
@@ -93,7 +93,7 @@ async def test_oversized_image_is_rejected() -> None:
 
 async def test_more_images_than_the_gateway_takes_are_rejected() -> None:
     """The count is the gateway's cap, refused here rather than once the turn is running."""
-    capped = LlmConfig(model="m", vision=True, max_images=1)
+    capped = LlmConfig(model="m", provider=PROVIDER, vision=True, max_images=1)
 
     await accept_attachments(_request(_png()), llm=capped)
 

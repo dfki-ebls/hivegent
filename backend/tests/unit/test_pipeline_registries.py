@@ -22,6 +22,7 @@ from hivegent.pipelines import (
     resolve_auto_pipeline,
 )
 from tests.conftest import Configure
+from tests.helpers import PROVIDER
 
 
 def test_pipeline_metadata_and_auto_routing_load_no_implementation() -> None:
@@ -136,7 +137,11 @@ def test_the_ocr_model_is_served_by_its_provider(configure: Configure) -> None:
         llm={
             "providers": {
                 "gpu": LlmProviderSettings.model_validate(
-                    {"base_url": "https://gpu.test/v1", "api_key": SecretStr("k")}
+                    {
+                        "base_url": "https://gpu.test/v1",
+                        "inference_provider": "vllm",
+                        "api_key": SecretStr("k"),
+                    }
                 )
             }
         },
@@ -196,7 +201,7 @@ async def test_coref_chunking_needs_the_decision_model(
     async def pronoun(question: Question) -> float:
         return float("<current>\nIt " in question.text)
 
-    monkeypatch.setattr(coref, "decision_llm", lambda: LlmConfig(model="judge"))
+    monkeypatch.setattr(coref, "decision_llm", lambda: LlmConfig(model="judge", provider=PROVIDER))
     monkeypatch.setattr(coref, "judge_from_config", lambda _: pronoun)
     paris = "Paris is a large city in the north of France."
     museums = "It is old and famous for its many museums."

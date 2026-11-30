@@ -20,7 +20,7 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from hivegent import retrieval
-from hivegent.config.llm import LlmProviderSettings
+from hivegent.config.llm import InferenceProvider, LlmProviderSettings
 from hivegent.config.retrieval import (
     LocalRerankSettings,
     RemoteEmbeddingSettings,
@@ -140,6 +140,7 @@ def test_the_http_reranker_borrows_its_provider() -> None:
         {
             "local": LlmProviderSettings(
                 base_url=OperatorUrl("https://reranker.test/v1"),
+                inference_provider=InferenceProvider.VLLM,
                 api_key=SecretStr("secret"),
             )
         },
@@ -257,7 +258,12 @@ async def test_openai_embedders_send_the_prefixes_and_request_settings() -> None
             document_prefix="passage: ",
             request={"extra_body": {"truncate_prompt_tokens": -1}},
         ),
-        {"local": LlmProviderSettings(base_url=OperatorUrl("https://embed.test/v1"))},
+        {
+            "local": LlmProviderSettings(
+                base_url=OperatorUrl("https://embed.test/v1"),
+                inference_provider=InferenceProvider.VLLM,
+            )
+        },
         lambda _: OpenAIProvider(
             base_url="https://embed.test/v1", api_key="x", http_client=client
         ),
