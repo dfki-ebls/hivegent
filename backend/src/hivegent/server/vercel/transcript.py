@@ -5,7 +5,14 @@ streamed, one per UI message id its messages carry.  That projection is the one
 transcript: a reload reads it, and every turn ends on it (:func:`turn_snapshot`).
 """
 
-from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import replace
 from typing import assert_never
 from uuid import uuid4
@@ -59,7 +66,13 @@ from ..turns import (
     stamp,
     ui_id,
 )
-from .adapter import SDK_VERSION, ChatAdapter, _awaiting_approval
+from .adapter import (
+    SDK_VERSION,
+    TASK_REPORT_CHUNK_TYPE,
+    ChatAdapter,
+    _awaiting_approval,
+    task_reports,
+)
 
 __all__ = [
     "CLIENT_DATA_TYPES",
@@ -82,7 +95,12 @@ _COMPACTION_CHUNK_TYPE = "data-compaction"
 # `frontend/src/lib/chat/message.ts`), kept in sync by hand.  Every other one
 # stays server side (see `backend/README.md`).
 CLIENT_DATA_TYPES = frozenset(
-    {_COMPACTION_CHUNK_TYPE, TURN_CHUNK_TYPE, DATA_CHUNK_TYPE}
+    {
+        _COMPACTION_CHUNK_TYPE,
+        TURN_CHUNK_TYPE,
+        DATA_CHUNK_TYPE,
+        TASK_REPORT_CHUNK_TYPE,
+    }
 )
 
 UI_MESSAGES = TypeAdapter(list[UIMessage])
@@ -188,7 +206,8 @@ def _is_shown(part: ModelRequestPart) -> bool:
     """Whether a transcript shows *part*, decided for every kind of request part.
 
     A subagent's report or question delivered as a prompt is addressed to the
-    model, not typed by the user, so it shows only as the call it answers.
+    model, not typed by the user, so a report shows in the reply that reads it
+    (:func:`_segments`) rather than as a prompt.
     Retry feedback, the deltas, and capability parts are run state addressed
     to the model, and the adapter would dump each as a message of its own
     between two responses of one turn, which then no longer folds into the
@@ -244,6 +263,31 @@ def _shown(message: ModelMessage) -> ModelMessage:
     return replace(message, parts=[part for part in message.parts if _is_shown(part)])
 
 
+def _segments(
+    messages: Iterable[ModelMessage],
+) -> Iterator[tuple[list[ModelMessage], list[DataUIPart]]]:
+    """*messages* as shown, split after each request that delivered subagent reports, with them.
+
+    A report shows at the start of the reply that reads it, as it streamed.
+    The split keeps every call with its return, since a request delivers a
+    report beside the returns of the calls before, so each segment dumps whole.
+    """
+    segment: list[ModelMessage] = []
+
+    for message in messages:
+        segment.append(_shown(message))
+        reports = [
+            DataUIPart(type=TASK_REPORT_CHUNK_TYPE, data=report)
+            for report in task_reports([message])
+        ]
+
+        if reports:
+            yield segment, reports
+            segment = []
+
+    yield segment, []
+
+
 def dump_transcript(
     messages: Sequence[ModelMessage], pending: DeferredToolRequests | None
 ) -> list[UIMessage]:
@@ -260,31 +304,40 @@ def dump_transcript(
     *pending* calls the conversation's last run awaits an approval for
     (:func:`_reopen_calls`).
     """
-    shown = [
-        _shown(messages[index])
+    transcript: list[UIMessage] = []
+    # The reports delivered since the last reply, which show in the next one.
+    reports: list[DataUIPart] = []
+    shown = (
+        messages[index]
         for index in display_order(messages)
         if not is_hidden(messages[index])
-    ]
-    transcript: list[UIMessage] = []
+    )
 
-    for message in _client_parts(
-        ChatAdapter.dump_messages(shown, sdk_version=SDK_VERSION)
-    ):
-        if message.role == "system":
-            continue
+    for segment, delivered in _segments(shown):
+        for message in _client_parts(
+            ChatAdapter.dump_messages(segment, sdk_version=SDK_VERSION)
+        ):
+            if message.role == "system":
+                continue
 
-        parts = (
-            [StepStartUIPart(), *message.parts]
-            if message.role == "assistant" and not _compaction_only(message)
-            else message.parts
-        )
+            parts = message.parts
 
-        if transcript and transcript[-1].id == message.id:
-            last = transcript[-1]
-            last.parts.extend(parts)
-            last.metadata = _merge_metadata(last.metadata, message.metadata)
-        else:
-            transcript.append(message.model_copy(update={"parts": list(parts)}))
+            if message.role == "assistant":
+                step = [] if _compaction_only(message) else [StepStartUIPart()]
+                parts, reports = [*reports, *step, *parts], []
+
+            if transcript and transcript[-1].id == message.id:
+                last = transcript[-1]
+                last.parts.extend(parts)
+                last.metadata = _merge_metadata(last.metadata, message.metadata)
+            else:
+                transcript.append(message.model_copy(update={"parts": list(parts)}))
+
+        reports.extend(delivered)
+
+    # Reports read by a run that ended before it replied show at the end of the last reply.
+    if reports and transcript and transcript[-1].role == "assistant":
+        transcript[-1].parts.extend(reports)
 
     _attach_approvals(transcript, recorded_decisions(messages))
     _reopen_calls(transcript, _awaiting_approval(pending))

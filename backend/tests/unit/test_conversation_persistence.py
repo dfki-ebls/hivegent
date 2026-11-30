@@ -26,10 +26,12 @@ from pydantic_ai.messages import (
     CompactionEndEvent,
     CompactionPart,
     CompactionRecord,
+    EnqueuedMessagesEvent,
     ModelMessage,
     ModelRequest,
     ModelResponse,
     ModelSettingsDeltaPart,
+    ModelSource,
     PartStartEvent,
     RetryFeedbackPart,
     RetryInfo,
@@ -63,6 +65,7 @@ from pydantic_ai.ui.vercel_ai.request_types import (
     UIMessage,
 )
 from pydantic_ai.ui.vercel_ai.response_types import BaseChunk, DataChunk
+from pydantic_ai_harness.sub_agents import TaskOutputPart
 from starlette.responses import StreamingResponse
 
 from hivegent.agents.approval import (
@@ -1133,6 +1136,50 @@ async def test_a_compaction_streams_as_the_part_a_reload_shows() -> None:
     ]
 
     assert shown == {"type": "data-compaction", "data": {"content": "the gist"}}
+    assert live == [shown]
+
+
+async def test_a_task_report_shows_in_the_reply_that_reads_it() -> None:
+    """A subagent's report opens the reply it woke, live as on reload."""
+    report = TaskOutputPart(
+        content="found it",
+        source=ModelSource("sub-agent explore"),
+        task_id="t1",
+        agent_name="explore",
+    )
+    history = _stamped(
+        ("q", ModelRequest(parts=[UserPromptPart(content="q")])),
+        ("r", ModelResponse(parts=[TextPart(content="delegated")])),
+        ("w", ModelRequest(parts=[report])),
+        ("w", ModelResponse(parts=[TextPart(content="it found it")])),
+    )
+
+    ui = dump_transcript(history, None)
+    shown = ui[-1].parts[0].model_dump(mode="json", by_alias=True)
+    live = [
+        chunk.model_dump(mode="json", by_alias=True, exclude_none=True)
+        async for chunk in _adapter([])
+        .build_event_stream()
+        .handle_enqueued_messages(
+            EnqueuedMessagesEvent(
+                enqueue_id="e", messages=(ModelRequest(parts=[report]),)
+            )
+        )
+        if isinstance(chunk, DataChunk) and chunk.type == "data-task-report"
+    ]
+
+    assert [msg.id for msg in ui] == ["q", "r", "w"]
+    assert [part.type for part in ui[-1].parts] == [
+        "data-task-report",
+        "step-start",
+        "text",
+    ]
+    assert shown["data"] == {
+        "task_id": "t1",
+        "agent_name": "explore",
+        "outcome": "ok",
+        "content": "found it",
+    }
     assert live == [shown]
 
 

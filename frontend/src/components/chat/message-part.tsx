@@ -2,6 +2,7 @@ import { MarkdownText } from "@/components/chat/markdown/markdown-text";
 import { CompactionPart } from "@/components/chat/parts/compaction-part";
 import { ImagePart } from "@/components/chat/parts/image-part";
 import { ReasoningPart } from "@/components/chat/parts/reasoning-part";
+import { TaskReportPart } from "@/components/chat/parts/task-report-part";
 import { getToolHandler } from "@/components/chat/tools/registry";
 import { ToolFallback } from "@/components/chat/tools/tool-fallback";
 import type { ChatPart } from "@/lib/chat/layout";
@@ -27,6 +28,8 @@ export function MessagePart({ part, toolData, prompt, reasoningDuration }: Messa
       return <ImagePart url={part.url} filename={part.filename} />;
     case "data-compaction":
       return <CompactionPart content={part.data.content} />;
+    case "data-task-report":
+      return <TaskReportPart report={part.data} />;
     default:
       return <ToolMessagePart part={part} toolData={toolData} prompt={prompt} />;
   }

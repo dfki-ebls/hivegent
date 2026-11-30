@@ -626,6 +626,7 @@ Teams uses the harness's run-scoped owner, which waits for its tasks and deliver
 A report reaches a running turn at its next model request (`DelegationReports(priority="asap")`), the harness's queued-message seam.
 When the slot is free, `turn._wake` starts a turn with the waiting reports as its first model request, without using the user's request quota, which answers them in a reply of its own.
 Pending approvals and answers defer the continuation, and the user's next message preempts it (`Runs.preempt`).
+A report shows where the run received it as a `data-task-report` part, streamed from pydantic-ai's `EnqueuedMessagesEvent` and placed by the transcript at the start of the reply that reads it, so a woken reply shows what woke it.
 The owner's feed announces turn starts and identifies changed tasks through `conversation-activity` events.
 Deletion and replacement suspend wake-ups before stopping the turn and draining its tasks.
 

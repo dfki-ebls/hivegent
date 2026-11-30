@@ -40,6 +40,7 @@ export const chat = {
   compaction: {
     compacted: "Conversation compacted",
   },
+  taskReport: "Report received",
   steering: {
     queued_one: "{{count}} queued message",
     queued_other: "{{count}} queued messages",

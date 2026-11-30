@@ -2,6 +2,7 @@ import type { UIMessage } from "ai";
 import { z } from "zod";
 
 import { DocumentSelectionSchema } from "@/api/filters";
+import { TaskReportSchema } from "@/lib/chat/tasks";
 
 /**
  * UI-owned metadata the backend persists on a message and the client reads back
@@ -26,10 +27,12 @@ type ChatMessageMetadata = z.infer<typeof ChatMessageMetadataSchema>;
  *
  * `compaction` carries the summary that replaced the history before it, live and after a reload.
  * Its data may hold more keys, but only `content` is meant for display.
+ * `task-report` carries a subagent's report where the main agent received it, live and after a reload.
  * `turn` carries the stored version of the turn that just ended, validated where it is swapped in.
  */
 const chatDataSchemas = {
   compaction: z.object({ content: z.string() }),
+  "task-report": TaskReportSchema,
   "tool-output": z.unknown(),
   turn: z.array(z.unknown()),
 };

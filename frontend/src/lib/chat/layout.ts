@@ -29,6 +29,7 @@ function partLayout(part: ChatPart, live: Live): "step" | "block" | null {
     case "file":
       return part.mediaType.startsWith("image/") ? "block" : null;
     case "data-compaction":
+    case "data-task-report":
       return "block";
   }
 

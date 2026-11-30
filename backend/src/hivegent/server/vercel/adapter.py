@@ -14,6 +14,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Iterable,
     Mapping,
     Sequence,
 )
@@ -21,7 +22,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from time import monotonic
-from typing import Any, Literal, override
+from typing import Any, Literal, TypedDict, override
 
 from exar.helpers import shield_to_completion
 from pydantic_ai import (
@@ -36,6 +37,7 @@ from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import (
     CompactionEndEvent,
     CompactionRecord,
+    EnqueuedMessagesEvent,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -62,10 +64,12 @@ from pydantic_ai.ui.vercel_ai.request_types import (
 )
 from pydantic_ai.ui.vercel_ai.response_types import (
     BaseChunk,
+    DataChunk,
     ErrorChunk,
     ToolInputAvailableChunk,
     ToolOutputErrorChunk,
 )
+from pydantic_ai_harness.sub_agents import TaskOutputPart
 
 from ...agents.approval import APPROVAL_NOTE, APPROVED_CHANGES, changes_digest
 from ...agents.common import ASK_USER_TOOL
@@ -85,15 +89,18 @@ __all__ = [
     "APPROVAL_METADATA_KEY",
     "REASONING_DURATIONS_KEY",
     "SDK_VERSION",
+    "TASK_REPORT_CHUNK_TYPE",
     "ChatAdapter",
     "ChatEventStream",
     "PersistTurn",
     "RunEnd",
     "StaleAnswers",
+    "TaskReport",
     "agent_events",
     "denial_message",
     "logger",
     "run_and_persist",
+    "task_reports",
 ]
 
 logger = logging.getLogger(__name__)
@@ -133,6 +140,39 @@ APPROVAL_ARGS_KEY = "approvalArgs"
 
 
 _ASK_USER_PART = f"tool-{ASK_USER_TOOL}"
+
+# Data-part type of a subagent's report where the main agent received it,
+# which shows live and after a reload.
+TASK_REPORT_CHUNK_TYPE = "data-task-report"
+
+
+class TaskReport(TypedDict):
+    """What the client shows of a subagent's report delivered to the main agent."""
+
+    task_id: str
+    agent_name: str
+    outcome: str
+    content: str
+
+
+def task_reports(messages: Iterable[ModelMessage]) -> list[TaskReport]:
+    """What the client shows of the subagent reports *messages* delivered.
+
+    Subagents ask no questions (``can_ask_questions=False``), so reports are all they deliver.
+    """
+    return [
+        TaskReport(
+            task_id=part.task_id,
+            agent_name=part.agent_name,
+            outcome=part.outcome or "ok",
+            content=part.content,
+        )
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, TaskOutputPart)
+    ]
+
 
 type PersistTurn = Callable[[Sequence[ModelMessage]], Awaitable[None]]
 
@@ -259,6 +299,17 @@ class ChatEventStream[DepsT, OutputT](VercelAIEventStream[DepsT, OutputT]):
                 yield ToolOutputErrorChunk(
                     tool_call_id=chunk.tool_call_id, error_text=RUN_ERROR_CLOSED
                 )
+
+    @override
+    async def handle_enqueued_messages(
+        self, event: EnqueuedMessagesEvent
+    ) -> AsyncIterator[BaseChunk]:
+        """Show each report of a subagent where it reached the run, as the stored one reloads."""
+        for report in task_reports(event.messages):
+            yield DataChunk(type=TASK_REPORT_CHUNK_TYPE, data=report)
+
+        async for chunk in super().handle_enqueued_messages(event):
+            yield chunk
 
     @override
     async def handle_event(self, event: NativeEvent) -> AsyncIterator[BaseChunk]:
