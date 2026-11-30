@@ -9,10 +9,28 @@ import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { ragoldQueries } from "@/api/ragold";
 import { keyPrefix } from "@/i18n";
-import { documentLocator, type RagoldReference } from "@/lib/ragold";
+import { documentLocator, type PassageGrade, type RagoldReference } from "@/lib/ragold";
 import { basename } from "@/lib/utils";
 
 export const T_OPTIONS = keyPrefix(($) => $.chat.ragold);
+
+/** Classes per option that set its `--tone` color. */
+type Tones<T extends string> = Readonly<Record<T, string>>;
+
+/** The colors of the passage grades, on cards and on the buttons that set them. */
+export const GRADE_TONES: Tones<PassageGrade> = {
+  needed: "[--tone:var(--color-emerald-500)]",
+  helpful: "[--tone:var(--color-sky-500)]",
+  misleading: "[--tone:var(--color-destructive)]",
+};
+
+/** Tinted in the `--tone` color, ringed once picked. */
+const TONED =
+  "border-(--tone)/60 bg-(--tone)/15 hover:bg-(--tone)/25 aria-pressed:bg-(--tone)/30 aria-pressed:inset-ring-2 aria-pressed:inset-ring-(--tone)";
+
+function toneOf<T extends string>(tones: Tones<T> | undefined, value: T) {
+  return tones && `${TONED} ${tones[value]}`;
+}
 
 type Catalog = Parameters<SelectorParam<"translation", (typeof T_OPTIONS)["keyPrefix"]>>[0];
 
@@ -100,15 +118,18 @@ export function AddButtons<T extends string>({
   options,
   disabled,
   onAdd,
+  tones,
 }: {
   options: readonly Option<T>[];
   disabled: boolean;
   onAdd: (value: T) => void;
+  tones?: Tones<T>;
 }) {
   return options.map((option) => (
     <Button
       key={option.value}
-      variant="outline"
+      variant={tones ? "secondary" : "outline"}
+      className={toneOf(tones, option.value)}
       title={option.description}
       disabled={disabled}
       onClick={() => onAdd(option.value)}
@@ -125,11 +146,13 @@ export function ChoiceToggle<T extends string>({
   value,
   label,
   onChange,
+  tones,
 }: {
   options: readonly Option<T>[];
   value: T | null;
   label: string;
   onChange: (value: T) => void;
+  tones?: Tones<T>;
 }) {
   return (
     <ToggleGroup
@@ -146,7 +169,12 @@ export function ChoiceToggle<T extends string>({
       }}
     >
       {options.map((option) => (
-        <ToggleGroupItem key={option.value} value={option.value} title={option.description}>
+        <ToggleGroupItem
+          key={option.value}
+          value={option.value}
+          title={option.description}
+          className={toneOf(tones, option.value)}
+        >
           {option.label}
         </ToggleGroupItem>
       ))}

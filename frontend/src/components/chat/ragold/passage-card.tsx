@@ -17,16 +17,11 @@ import { cn } from "@/lib/utils";
 import {
   ChoiceToggle,
   DocumentIcon,
+  GRADE_TONES,
   T_OPTIONS,
   useChoiceOptions,
   useShippedName,
 } from "@/components/chat/ragold/shared";
-
-const GRADE_BORDERS: Record<PassageGrade, string> = {
-  needed: "border-l-emerald-500",
-  helpful: "border-l-sky-500",
-  misleading: "border-l-destructive",
-};
 
 /**
  * A passage colored by its grade, with its document, its location, and its clamped text,
@@ -59,7 +54,7 @@ export function PassageCard({
     <div
       className={cn(
         "flex flex-col gap-2 rounded-xl border border-l-4 p-3",
-        passage.grade ? GRADE_BORDERS[passage.grade] : "border-l-border",
+        passage.grade ? ["border-l-(--tone)", GRADE_TONES[passage.grade]] : "border-l-border",
       )}
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -83,6 +78,7 @@ export function PassageCard({
           options={grades}
           value={passage.grade}
           onChange={onGrade}
+          tones={GRADE_TONES}
         />
         <TooltipButton label={t(($) => $.removePassage)} destructive onClick={onRemove}>
           <Trash2Icon />

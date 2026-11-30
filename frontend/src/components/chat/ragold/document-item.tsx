@@ -37,6 +37,7 @@ import {
 import {
   AddButtons,
   DocumentIcon,
+  GRADE_TONES,
   T_OPTIONS,
   useChoiceOptions,
   useShippedName,
@@ -91,6 +92,7 @@ function PassagePicker({
         </p>
         <AddButtons
           options={grades}
+          tones={GRADE_TONES}
           disabled={!selection.text || !source.data}
           onAdd={(grade) => {
             if (!source.data) return;
