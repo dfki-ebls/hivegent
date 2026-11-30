@@ -137,13 +137,11 @@ async def _reindex(workspace: str | None) -> int:
     """Reindex *workspace*, or every one, as a start would reconcile it, returning the documents left unindexed."""
     from .pipelines import shutdown_pools
     from .reconcile import reindex
-    from .retrieval import reconcile_index_state
     from .sources.sync import prune_sources
     from .store import HostGrant
 
     try:
-        # As a start does, so the index fits the embedding model and no mirror without its source is indexed.
-        await reconcile_index_state()
+        # As a start does, so no mirror without its source is indexed.
         await prune_sources()
 
         return await reindex(HostGrant(), workspace)

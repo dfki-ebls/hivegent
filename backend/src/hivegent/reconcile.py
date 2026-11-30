@@ -281,9 +281,14 @@ async def reindex(host: HostGrant, workspace_key: str | None = None) -> int:
         ChangeRefused: While a change is kept, see :func:`_refuse_while_kept`.
         ValueError: For an unknown *workspace_key*.
     """
+    from .retrieval import reconcile_index_state
+
     await _refuse_while_kept()
     stores = await _known_stores(host, workspace_key)
     await db_documents.clear_index(workspace_key)
+    # Only now fits the index to the embedding model, so a changed one
+    # re-embeds none of the chunks just dropped.
+    await reconcile_index_state()
     _ = await _reconcile_stores(stores)
 
     return await db_documents.count_pending(workspace_key)

@@ -118,10 +118,10 @@ async def lifespan(app: FastAPI, mcp: McpApp | None) -> AsyncGenerator[None]:
         stack.push_async_callback(runs.aclose)
         stack.push_async_callback(delegations.aclose)
         await load_persisted_state()
+        # Before the reconciles, so neither embeds a mirror no source owns.
+        await prune_sources()
         await reconcile_index_state()
         await warm
-        # Before the reconcile, which would otherwise index a mirror no source owns.
-        await prune_sources()
         # Never awaited by the boot: a change meanwhile cannot race it, since
         # chunks land only on the content they were made from.
         await stack.enter_async_context(
