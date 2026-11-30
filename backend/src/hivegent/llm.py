@@ -10,7 +10,7 @@ import httpx2
 from exar.agents import call
 from exar.pydantic_ai import PydanticAiAgent, decide, judge
 from exar.typing import Decide, Judge
-from openai import AsyncOpenAI
+from openai import DEFAULT_MAX_RETRIES, AsyncOpenAI
 from pydantic_ai import Agent, UserContent
 from pydantic_ai.capabilities import (
     TRANSIENT_MODEL_ERRORS,
@@ -69,20 +69,30 @@ __all__ = [
 
 
 def create_openai_client(
-    provider: LlmProviderSettings, http_client: httpx2.AsyncClient | None = None
+    provider: LlmProviderSettings,
+    http_client: httpx2.AsyncClient | None = None,
+    *,
+    max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> AsyncOpenAI:
-    """Create an OpenAI SDK client for *provider* on *http_client*, the shared one for its endpoint when ``None``."""
+    """Create an OpenAI SDK client for *provider* on *http_client*, the shared one for its endpoint when ``None``.
+
+    The SDK retries a transient error *max_retries* times, waiting as long as
+    the endpoint asks or else exponentially longer, up to 8 seconds.
+    """
     # pydantic-ai's placeholder for a keyless endpoint, set here so the SDK
     # never falls back to the key of `OPENAI_API_KEY`.
     return OpenAIProvider(
         api_key=reveal(provider.api_key) or "api-key-not-set",
         base_url=provider.base_url,
         http_client=http_client or get_trusted_http_client(provider.base_url),
-    ).client
+    ).client.with_options(max_retries=max_retries)
 
 
 def create_openai_provider(
-    provider: LlmProviderSettings, http_client: httpx2.AsyncClient | None = None
+    provider: LlmProviderSettings,
+    http_client: httpx2.AsyncClient | None = None,
+    *,
+    max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> Provider[AsyncOpenAI]:
     """The pydantic-ai provider of an operator endpoint, named for its runtime.
 
@@ -91,7 +101,7 @@ def create_openai_provider(
     and any other runtime an OpenAI-compatible one named after it, so no
     self-hosted model is mistaken for an OpenAI one of the same name.
     """
-    client = create_openai_client(provider, http_client)
+    client = create_openai_client(provider, http_client, max_retries=max_retries)
     runtime = provider.inference_provider
 
     match runtime:

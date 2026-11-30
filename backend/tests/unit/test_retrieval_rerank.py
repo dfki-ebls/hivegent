@@ -16,7 +16,6 @@ from exar.text import LineClip
 from exar.typing import Hit
 from pydantic import SecretStr, ValidationError
 from pydantic_ai import Tool, models
-from pydantic_ai.providers.openai import OpenAIProvider
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from hivegent import retrieval
@@ -264,9 +263,7 @@ async def test_openai_embedders_send_the_prefixes_and_request_settings() -> None
                 inference_provider=InferenceProvider.VLLM,
             )
         },
-        lambda _: OpenAIProvider(
-            base_url="https://embed.test/v1", api_key="x", http_client=client
-        ),
+        lambda _: client,
     )
 
     with models.override_allow_model_requests(True):

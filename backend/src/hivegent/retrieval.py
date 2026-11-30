@@ -48,10 +48,8 @@ from exar.cbrkit import IndexMemory
 from exar.memory import GatedMemory
 from exar.policy import EffectPolicy
 from exar.typing import Hit
-from openai import AsyncOpenAI
 from pydantic_ai.embeddings import Embedder
 from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
-from pydantic_ai.providers import Provider
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import model_settings, reveal
@@ -151,20 +149,24 @@ def _reranker(
 def _embedder(
     cfg: LocalEmbeddingSettings | RemoteEmbeddingSettings,
     providers: Mapping[str, LlmProviderSettings],
-    create_provider: Callable[
-        [LlmProviderSettings], Provider[AsyncOpenAI]
-    ] = create_openai_provider,
+    client: Callable[[OperatorUrl], httpx2.AsyncClient] = get_trusted_http_client,
 ) -> EmbeddingFunc[str, NumpyArray]:
     """The embedder of documents *cfg* configures, whose `for_queries` embeds the queries.
 
-    A remote one borrows the provider of its endpoint from *providers*, which
-    *create_provider* connects.
+    A remote one borrows the provider of its endpoint from *providers*, and
+    reaches it through the *client* of its URL.
     """
     if isinstance(cfg, LocalEmbeddingSettings):
         return local_embedder(cfg)
 
+    provider = providers[cfg.endpoint]
+    # Rides out a blip of the endpoint, while a longer outage fails the request,
+    # at boot too, whose interrupted re-embedding resumes after the restart.
     model = OpenAIEmbeddingModel(
-        cfg.model, provider=create_provider(providers[cfg.endpoint])
+        cfg.model,
+        provider=create_openai_provider(
+            provider, client(provider.base_url), max_retries=5
+        ),
     )
 
     return PydanticAI(
