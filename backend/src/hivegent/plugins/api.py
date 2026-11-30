@@ -123,7 +123,8 @@ class Host(Protocol):
         """The pooled web client, call it per request.
 
         It reaches only the public hosts ``security.web_urls`` allows, through
-        the egress proxy, as ``web_fetch`` does.  Opened with the server, so a
+        the egress proxy, as ``web_fetch`` does, and asking for it without a
+        proxy raises an ``httpx2.RequestError``.  Opened with the server, so a
         tool asks for it when it runs, never at build.
         """
         ...

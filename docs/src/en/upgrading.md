@@ -98,6 +98,11 @@ Deleting a user cancels their jobs first.
 Operator endpoints are now reached by a direct client confined to their own origin.
 An external MCP server with OAuth client credentials reaches its own origin, the origin of `oauth.issuer`, and the origins of the endpoints the issuer's own discovery metadata names, such as its token endpoint.
 A plugin's `host.http_client()` is now the web client, which reaches only the public hosts `security.web_urls` allows, through the egress proxy.
+The NixOS module no longer enables `services.smokescreen`, so a host whose `security.web_urls` allows a host enables it.
+`security.egress_proxy_url` has no default anymore, and the backend refuses to start when `security.web_urls` allows a host without it.
+`services.hivegent.searxng.createLocally` is removed, so a host sets `tools.search_url` and SearXNG's `json` format itself.
+`services.hivegent.allowedAddresses` is required, `[ ]` for loopback alone, and takes only IP addresses or CIDR ranges, which `hivegent-fetch`, `hivegent-bridge`, and `smokescreen` are denied.
+`hivegent-fetch` no longer reaches loopback, link-local, or private addresses, and `hivegent-bridge` no link-local or private ones unless `services.hivegent.bridge.allowedAddresses` lists them.
 
 ## Teams bridge
 

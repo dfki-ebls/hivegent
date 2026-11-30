@@ -17,7 +17,6 @@ import httpx2
 from .shared.l10n import Localized
 
 __all__ = [
-    "DEFAULT_EGRESS_PROXY_URL",
     "OperatorUrl",
     "Origin",
     "UnsafeUrlError",
@@ -27,8 +26,6 @@ __all__ = [
     "create_safe_async_client",
     "origin",
 ]
-
-DEFAULT_EGRESS_PROXY_URL = "http://127.0.0.1:4750"
 
 OperatorUrl = NewType("OperatorUrl", str)
 """An endpoint the operator configured, built only by the settings.

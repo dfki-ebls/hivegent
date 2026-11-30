@@ -88,11 +88,9 @@ class TestUrlPolicy:
     def test_an_entry_matches_its_domain_and_subdomains_and_deny_wins(
         self, host: str, refusal: str | None
     ) -> None:
-        policy = SecuritySettings(
-            web_urls=UrlPolicySettings(
-                allow_hosts=["example.com"], deny_hosts=["internal.example.com"]
-            ),
-        ).web_policy()
+        policy = UrlPolicySettings(
+            allow_hosts=["example.com"], deny_hosts=["internal.example.com"]
+        ).to_policy()
 
         if refusal is None:
             policy.check_host(host)

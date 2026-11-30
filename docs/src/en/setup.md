@@ -285,7 +285,7 @@ A folder or file the server refuses to list, such as one the account may not rea
 Admins see each source's last sync, file count, error, progress, and held deletions under Administration, Sources, and request a sync there, which one server process starts within a minute, or right after the sync still running.
 A sync that held deletions still downloads and moves everything else, and an admin confirms the deletions there after checking the source.
 A source removed from the configuration loses its mirror and documents at the next start.
-The source is an operator endpoint reached directly, also on a private network, so a non-null `allowedAddresses` must cover it.
+The source is an operator endpoint reached directly, also on a private network, so `allowedAddresses` must cover it.
 
 A `local` source mirrors a directory the operator mounted into the server, with no `url`, `hosts`, or credentials of its own, since the operating system handles the access.
 It lists every file at each sync, so use `webdav` instead for Nextcloud, which reports changes and renames cheaply.
@@ -346,20 +346,22 @@ Changes staged for approval stay until they are answered or the conversation is 
 
 Every model-controlled web request passes through the bundled Smokescreen proxy, which rejects private and reserved addresses.
 Operator-configured URLs such as a provider's `base_url` connect directly, and no request can name another endpoint.
-The proxy also enforces a web policy declared in Nix, refusing every host while it allows none, so a host that only a variable or a mounted config allows is refused.
-The NixOS module derives it from the `security.web_urls` of `settings`, refuses to set that policy through `environment`, and keeps the proxy off the addresses of `allowedAddresses`.
+The proxy also enforces its own ACL, refusing every host while it allows none, and the backend refuses to start when `security.web_urls` allows a host without an `egress_proxy_url`, unset by default.
+With the NixOS module, the host enables `services.smokescreen`, whose ACL the module derives from `security.web_urls`.
+The proxy's unit denies link-local and private addresses and those of `allowedAddresses`, so the model never reaches an operator endpoint.
 The container image takes it as the `webUrls` argument of `docker.override`, none by default, for its backend and proxy alike, while the development stack allows every public host.
 With the NixOS module, the backend never downloads a model itself but reads the model cache offline, which the unit `hivegent-fetch` fills with `hivegent fetch` before the first start and after every change to the configuration.
 It prepares every installed pipeline that runs on this host with your options, which loads the models it would download, and loads the local embedding and rerank models, so only the models these use are downloaded.
 A model still missing fails where it is loaded, naming it, and `systemctl restart hivegent-fetch` downloads it.
 The container image does the same, running `hivegent fetch` before the backend on every start, so a restart downloads a missing model.
-The NixOS option `services.hivegent.allowedAddresses` additionally confines the backend to loopback and the listed addresses, so these must then be local, a unix socket, or listed.
-`hivegent-fetch` keeps the host's network, since it reads only the model settings, gets no credential but those of the plugins and `HF_TOKEN`, the Hugging Face token of gated models, and reaches neither the data nor the database.
+The required NixOS option `services.hivegent.allowedAddresses` confines the backend to loopback and the listed IP addresses or CIDR ranges, so every operator endpoint must be local, a unix socket, or listed, and a malformed or catch-all entry fails the build.
+These address rules rely on the kernel's cgroup BPF support, which NixOS kernels enable, since systemd skips them silently without it.
+`hivegent-fetch` reaches only public addresses outside `allowedAddresses`, reads only the model settings, gets no credential but those of the plugins and `HF_TOKEN`, the Hugging Face token of gated models, and reaches neither the data nor the database.
 The token is the credential `hivegent-fetch.HF_TOKEN` in the system credential store, or the one `services.hivegent.hfTokenCredential` names, apart from the `hivegent.*` ones the backend imports, so the backend never receives it.
 The container image gives its fetch only the secret `hivegent-fetch.HF_TOKEN`, though under the backend's user.
 
 Web search needs a metasearch service, which Hivegent does not ship, the same way it leaves PostgreSQL to you.
-SearXNG is the default backend: `compose.yaml` runs its upstream image, and the NixOS option `services.hivegent.searxng.createLocally` wires in the host's `services.searx`.
+SearXNG is the default backend: `compose.yaml` runs its upstream image, and a NixOS host can run `services.searx` on loopback.
 OpenSERP works as well with `tools.search_backend = "openserp"`, though it searches the general web only and reports no publication dates.
 Point `tools.search_url` at the service, otherwise `web_search` stays hidden, and for SearXNG list `json` under its `search.formats`.
 `web_fetch` is enabled separately by `[security.web_urls] allow_hosts`, where `"*"` permits any public page the user or a search named and a list of domains confines it.

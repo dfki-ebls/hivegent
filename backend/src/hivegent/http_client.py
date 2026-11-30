@@ -2,7 +2,8 @@
 
 Shared clients are opened by the FastAPI lifespan and re-used by outbound
 callers so connection pooling pays for itself.
-The web client uses the SSRF-safe egress proxy, while a trusted client
+The web client uses the SSRF-safe egress proxy, and exists only with one
+configured, while a trusted client
 connects directly to the origins of operator URLs from the settings and no
 other, reaching the hosts in ``network.unix_sockets`` over their unix socket.
 Pooling the web client is what keeps a research turn from paying a fresh
@@ -21,9 +22,11 @@ from .lifespan import LifespanResource
 from .security import (
     OperatorUrl,
     Origin,
+    UnsafeUrlError,
     create_operator_client,
     create_safe_async_client,
 )
+from .shared.l10n import Localized
 
 __all__ = [
     "create_trusted_http_client",
@@ -35,10 +38,10 @@ __all__ = [
 
 @dataclass(slots=True)
 class _Clients:
-    """The web client, and the direct clients opened on demand per set of operator URLs."""
+    """The web client, none without a proxy, and the direct clients opened on demand per set of operator URLs."""
 
     timeout: httpx2.Timeout
-    web: httpx2.AsyncClient
+    web: httpx2.AsyncClient | None
     trusted: dict[frozenset[OperatorUrl], httpx2.AsyncClient] = field(
         default_factory=dict
     )
@@ -48,6 +51,7 @@ class _Clients:
 async def _open_clients() -> AsyncGenerator[_Clients]:
     """Open the web client now and close every client at the end."""
     network = model_settings.network
+    proxy_url = settings.security.egress_proxy_url
     timeout = httpx2.Timeout(
         timeout=DEFAULT_HTTP_TIMEOUT,
         connect=network.connect_timeout_seconds,
@@ -58,9 +62,11 @@ async def _open_clients() -> AsyncGenerator[_Clients]:
         # the request hook and the egress proxy, so a moved page resolves
         # rather than failing. The hop limit is client-level in HTTPX, while
         # the tools bound each request as a whole.
-        web=create_safe_async_client(
+        web=None
+        if proxy_url is None
+        else create_safe_async_client(
             policy=settings.security.web_policy(),
-            proxy_url=settings.security.egress_proxy_url,
+            proxy_url=proxy_url,
             timeout=timeout,
             follow_redirects=True,
             max_redirects=network.webfetch_max_redirects,
@@ -71,7 +77,10 @@ async def _open_clients() -> AsyncGenerator[_Clients]:
     try:
         yield clients
     finally:
-        for client in (clients.web, *clients.trusted.values()):
+        if clients.web is not None:
+            await clients.web.aclose()
+
+        for client in clients.trusted.values():
             await client.aclose()
 
 
@@ -132,6 +141,19 @@ def get_trusted_http_client(*urls: OperatorUrl) -> httpx2.AsyncClient:
     return client
 
 
+_NO_PROXY = Localized(
+    en="Web access is off, since no egress proxy is configured.",
+    de="Der Webzugriff ist aus, da kein Egress-Proxy konfiguriert ist.",
+)
+
+
 def get_web_http_client() -> httpx2.AsyncClient:
-    """Return the pooled client the model's web tools browse through."""
-    return _shared.get().web
+    """Return the pooled client the model's web tools browse through.
+
+    Raises:
+        UnsafeUrlError: Without an egress proxy, as a refused request would.
+    """
+    if (client := _shared.get().web) is None:
+        raise UnsafeUrlError(_NO_PROXY.current)
+
+    return client

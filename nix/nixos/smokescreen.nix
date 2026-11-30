@@ -1,5 +1,8 @@
 # Smokescreen, an SSRF-safe HTTP CONNECT proxy on loopback, which refuses
 # loopback, private, and the host's own addresses on its own.
+# Hivegent's web tools require it, and Hivegent derives its ACL.
+# The kernel backs up its refusal of link-local and private addresses, while
+# loopback stays open for its clients.
 {
   lib,
   pkgs,
@@ -9,12 +12,6 @@
 let
   cfg = config.services.smokescreen;
   yaml = pkgs.formats.yaml { };
-  # An ACL allowing no host, with the defaults of `smokescreen-config.nix`,
-  # leaves the proxy nothing to reach beyond loopback.
-  allowsNone =
-    (cfg.acl.default.action or "enforce") == "enforce"
-    && (cfg.acl.global_allow_list or [ ]) == [ ]
-    && (cfg.acl.services or [ ]) == [ ];
 in
 {
   options.services.smokescreen = {
@@ -60,7 +57,8 @@ in
       };
       description = ''
         Egress ACL, whose `default` rule applies to every client and refuses
-        every host while it allows none.
+        every host while it allows none. Hivegent derives it from
+        `services.hivegent.settings.security.web_urls`.
       '';
     };
   };
@@ -71,22 +69,17 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
 
-      serviceConfig =
-        import ./hardening.nix
-        // {
-          Type = "exec";
-          DynamicUser = true;
-          Restart = "on-failure";
-          RestartSec = 5;
-          ExecStart = "${lib.getExe cfg.package} --config-file ${
-            pkgs.callPackage ../smokescreen-config.nix { } { inherit (cfg) port settings acl; }
-          }";
-          SocketBindAllow = "tcp:${toString cfg.port}";
-        }
-        // lib.optionalAttrs allowsNone {
-          IPAddressDeny = "any";
-          IPAddressAllow = "localhost";
-        };
+      serviceConfig = import ./hardening.nix // {
+        Type = "exec";
+        DynamicUser = true;
+        Restart = "on-failure";
+        RestartSec = 5;
+        ExecStart = "${lib.getExe cfg.package} --config-file ${
+          pkgs.callPackage ../smokescreen-config.nix { } { inherit (cfg) port settings acl; }
+        }";
+        SocketBindAllow = "tcp:${toString cfg.port}";
+        IPAddressDeny = import ./private-addresses.nix;
+      };
 
       unitConfig = {
         StartLimitBurst = 5;

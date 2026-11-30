@@ -12,6 +12,7 @@ let
   configFile = tomlFormat.generate "hivegent-config.toml" cfg.settings;
 
   hardening = import ./hardening.nix;
+  privateAddresses = import ./private-addresses.nix;
   credentials = import ./credentials.nix lib "hivegent";
 
   # `enableTorchCompile` is an argument of the hivegent backend derivation: it
@@ -27,14 +28,7 @@ let
     // lib.optionalAttrs cfg.cuda { enableCuda = true; }
     // lib.optionalAttrs (cfg.plugins != [ ]) { inherit (cfg) plugins; };
   package = if packageOverrides == { } then cfg.package else cfg.package.override packageOverrides;
-  # The listed operator endpoints, which only the backend reaches, without the
-  # symbolic names, whose addresses Smokescreen refuses anyway.
-  operatorAddresses = lib.partition (lib.hasInfix "/") (
-    lib.subtractLists [ "any" "localhost" "link-local" "multicast" ] (
-      lib.defaultTo [ ] cfg.allowedAddresses
-    )
-  );
-  searxPort = config.services.searx.settings.server.port or 8888;
+  proxy = config.services.smokescreen;
   hivegent = lib.getExe' package "hivegent";
 
   environment =
@@ -94,8 +88,6 @@ let
       StateDirectory = "hivegent";
       WorkingDirectory = "/var/lib/hivegent";
       EnvironmentFile = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
-    }
-    // lib.optionalAttrs (cfg.allowedAddresses != null) {
       IPAddressDeny = "any";
       IPAddressAllow = [ "localhost" ] ++ cfg.allowedAddresses;
     };
@@ -103,7 +95,8 @@ let
   # The fetcher reads only the model settings, so it gets no secret but the
   # Hugging Face token it downloads with and those a plugin builds with, and
   # it reaches neither the data nor the database, so the only unit that
-  # downloads holds nothing else to leak.
+  # downloads holds nothing else to leak. It needs the public hub alone, so it
+  # reaches no local or private address.
   pluginCredentials = credentials.scopedServiceConfig [ "PLUGINS__" ] cfg.credentials;
   fetchIdentity =
     account
@@ -111,6 +104,7 @@ let
     // {
       ImportCredential = pluginCredentials.ImportCredential ++ [ cfg.hfTokenCredential ];
       WorkingDirectory = "/var/cache/hivegent";
+      IPAddressDeny = [ "localhost" ] ++ privateAddresses ++ cfg.allowedAddresses;
       InaccessiblePaths = lib.unique (
         [
           "-/run/postgresql"
@@ -195,20 +189,22 @@ in
     };
 
     allowedAddresses = lib.mkOption {
-      type = lib.types.nullOr (lib.types.listOf lib.types.str);
-      default = null;
-      example = [ "10.0.0.0/8" ];
+      type = lib.types.listOf lib.types.str;
+      example = [
+        "192.0.2.10"
+        "10.0.0.0/8"
+      ];
       description = ''
-        `IPAddressAllow` entries the unit may exchange traffic with besides
-        loopback. `null` leaves the unit's network unrestricted.
+        IP addresses and CIDR ranges the backend may exchange traffic with
+        besides loopback, as `IPAddressAllow` entries, `[ ]` for loopback
+        alone. Every other address is denied, inbound included, so a
+        non-loopback `host` needs its clients listed.
 
-        A list denies every other address, inbound included, so a non-loopback
-        `host` needs its clients listed. Operator-configured endpoints such as
-        `auth.issuer`, an LLM provider's `base_url`, an MCP server with its
-        OAuth issuer, or a TCP `db.url` must then be on loopback, a unix
-        socket, or this list. The web tools' proxy never reaches the addresses
-        listed here, while `hivegent-fetch` downloads the models with the
-        host's network.
+        Operator-configured endpoints such as `auth.issuer`, an LLM
+        provider's `base_url`, an MCP server with its OAuth issuer, or a TCP
+        `db.url` must be on loopback, a unix socket, or this list. The units
+        `hivegent-fetch`, `hivegent-bridge`, and `smokescreen` are denied them,
+        so the model never reaches them through the proxy.
       '';
     };
 
@@ -277,7 +273,7 @@ in
         HTTP endpoint and a `command` for a subprocess, as in MCP client configs. An HTTP server has its
         secrets as `credentials` such as `MCP_SERVERS__<ID>__OAUTH__CLIENT_SECRET`
         or `MCP_SERVERS__<ID>__SECRET_HEADERS__<NAME>`, and its host is an
-        operator endpoint, so a non-null `allowedAddresses` must cover it.
+        operator endpoint, so `allowedAddresses` must cover it.
         A stdio server has its secrets as `MCP_SERVERS__<ID>__SECRET_ENV__<NAME>`
         and runs with the unit's rights, so `mcpPackages` must provide its
         `command`, and a server that needs the network needs `allowedAddresses`
@@ -287,8 +283,7 @@ in
         folder over WebDAV, to `/mnt/<id>` for the members of its `groups`,
         with its password as the `credentials` entry
         `SOURCES__<ID>__PASSWORD`, a Nextcloud app password for one. Its host
-        is an operator endpoint too, so a non-null `allowedAddresses` must
-        cover it.
+        is an operator endpoint too, so `allowedAddresses` must cover it.
 
         `skills.dir` names a directory of global skills, one folder with a
         `SKILL.md` each, read in place, so a path in the store works.
@@ -447,21 +442,6 @@ in
         on.
       '';
     };
-
-    searxng.createLocally = lib.mkOption {
-      type = lib.types.bool;
-      default = false;
-      description = ''
-        Whether to point Hivegent's web tools at the local `services.searx`,
-        adding `json` to its `search.formats`. Under
-        `services.searx.configureUwsgi`, set `settings.tools.search_url` to
-        the uWSGI listener yourself.
-
-        Requires `services.searx.enable = true` with a secret key, e.g. a
-        `SEARXNG_SECRET` from `services.searx.environmentFile`, this option
-        only wires Hivegent *into* an existing SearXNG, it does not turn one on.
-      '';
-    };
   };
 
   config = lib.mkIf cfg.enable (
@@ -473,39 +453,21 @@ in
             message =
               "`services.hivegent.postgresql.createLocally` requires " + "`services.postgresql.enable = true`.";
           }
-          {
-            assertion = cfg.searxng.createLocally -> config.services.searx.enable;
-            message = "`services.hivegent.searxng.createLocally` requires `services.searx.enable = true`.";
-          }
-          {
-            # The proxy follows `settings` alone, so a variable would loosen the
-            # app's policy but never the proxy's.
-            assertion = !lib.any (lib.hasPrefix "HIVEGENT_SECURITY__WEB_URLS") (lib.attrNames cfg.environment);
-            message = "Set the web policy in `services.hivegent.settings.security.web_urls`, which the egress proxy enforces, not in `environment`.";
-          }
         ];
 
         warnings =
           lib.optional (cfg.plugins != [ ] && (cfg.settings.plugins.enabled or [ ]) == [ ])
             "`services.hivegent.plugins` installs plugins, but `services.hivegent.settings.plugins.enabled` names none, so none loads.";
 
+        system.checks = [
+          (pkgs.callPackage ./address-check.nix { } "hivegent-allowed-addresses" cfg.allowedAddresses)
+        ];
+
         # Host administration (`reset`, `migrate`) as the service runs, root only.
         environment.systemPackages = [ manage ];
 
         services.hivegent.settings.data_dir = lib.mkDefault "/var/lib/hivegent";
         services.hivegent.settings.compute.device = lib.mkIf cfg.cuda (lib.mkDefault "cuda");
-        services.hivegent.settings.security.egress_proxy_url =
-          lib.mkDefault config.services.smokescreen.url;
-
-        # The proxy of the model's web tools, held to `security.web_urls`.
-        services.smokescreen = {
-          enable = true;
-          settings = {
-            deny_ranges = operatorAddresses.right;
-            deny_addresses = operatorAddresses.wrong;
-          };
-          acl = import ../egress-acl.nix lib (cfg.settings.security.web_urls or { });
-        };
 
         # The upload limits are the single source of truth: feed them to the
         # backend enforcer here (mkDefault, so a direct `settings.limits`
@@ -521,10 +483,8 @@ in
           wantedBy = [ "multi-user.target" ];
           after = [
             "network.target"
-            "smokescreen.service"
             "hivegent-fetch.service"
           ];
-          requires = [ "smokescreen.service" ];
           # A failed fetch leaves the models already cached, and one still
           # missing fails where it is loaded, naming it.
           wants = [ "hivegent-fetch.service" ];
@@ -618,18 +578,18 @@ in
         };
       })
 
-      (lib.mkIf cfg.searxng.createLocally {
-        services.hivegent.settings.tools.search_url =
-          lib.mkDefault "http://127.0.0.1:${toString searxPort}";
-        # Merged with the formats the host serves its own users.
-        services.searx.settings.search.formats = [ "json" ];
+      (lib.mkIf proxy.enable {
+        services.hivegent.settings.security.egress_proxy_url = lib.mkDefault proxy.url;
 
-        # Search is optional to the app, so a failed SearXNG fails the
-        # `web_search` calls rather than the backend.
         systemd.services.hivegent = {
-          after = [ "searx.service" ];
-          wants = [ "searx.service" ];
+          after = [ "smokescreen.service" ];
+          requires = [ "smokescreen.service" ];
         };
+
+        # The proxy follows the web policy of `settings` and never reaches an
+        # operator endpoint.
+        services.smokescreen.acl = import ../egress-acl.nix lib (cfg.settings.security.web_urls or { });
+        systemd.services.smokescreen.serviceConfig.IPAddressDeny = cfg.allowedAddresses;
       })
     ]
   );

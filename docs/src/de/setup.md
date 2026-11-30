@@ -285,7 +285,7 @@ Ein Ordner oder eine Datei, deren Auflistung der Server verweigert, etwa weil da
 Admins sehen unter Administration, Quellen den letzten Abgleich, die Anzahl der Dateien, den Fehler, den Fortschritt und die zurückgehaltenen Löschungen jeder Quelle und fordern dort einen Abgleich an, den ein Serverprozess innerhalb einer Minute startet, oder gleich nach dem noch laufenden Abgleich.
 Ein Abgleich, der Löschungen zurückhält, lädt und verschiebt trotzdem alles andere, und ein Admin bestätigt die Löschungen dort, nachdem er die Quelle geprüft hat.
 Eine aus der Konfiguration entfernte Quelle verliert beim nächsten Start ihren Spiegel und ihre Dokumente.
-Die Quelle ist ein Endpunkt des Betriebs, der direkt erreicht wird, auch in einem privaten Netz, sodass ein gesetztes `allowedAddresses` sie abdecken muss.
+Die Quelle ist ein Endpunkt des Betriebs, der direkt erreicht wird, auch in einem privaten Netz, sodass `allowedAddresses` sie abdecken muss.
 
 Eine `local`-Quelle spiegelt ein Verzeichnis, das der Betrieb in den Server eingehängt hat, ohne eigene `url`, `hosts` oder Zugangsdaten, da das Betriebssystem den Zugriff übernimmt.
 Sie listet bei jedem Abgleich alle Dateien auf, nutzen Sie für Nextcloud daher stattdessen `webdav`, das Änderungen und Umbenennungen günstig meldet.
@@ -346,20 +346,22 @@ Zur Freigabe vorgemerkte Änderungen bleiben, bis sie beantwortet sind oder die 
 
 Jede vom Modell gesteuerte Web-Anfrage läuft durch den mitgelieferten Smokescreen-Proxy, der private und reservierte Adressen ablehnt.
 Vom Betreiber konfigurierte URLs wie die `base_url` eines Anbieters verbinden sich direkt, und keine Anfrage kann einen anderen Endpunkt nennen.
-Der Proxy setzt außerdem eine in Nix deklarierte Web-Richtlinie durch und lehnt jeden Host ab, solange sie keinen erlaubt, sodass ein Host, den nur eine Variable oder eine eingebundene Konfiguration erlaubt, abgelehnt wird.
-Das NixOS-Modul leitet sie aus den `security.web_urls` von `settings` ab, lehnt es ab, diese Richtlinie über `environment` zu setzen, und hält den Proxy von den Adressen aus `allowedAddresses` fern.
+Der Proxy setzt außerdem seine eigene ACL durch und lehnt jeden Host ab, solange sie keinen erlaubt, und das Backend startet nicht, wenn `security.web_urls` einen Host ohne `egress_proxy_url` erlaubt, die standardmäßig nicht gesetzt ist.
+Mit dem NixOS-Modul aktiviert der Host `services.smokescreen`, dessen ACL das Modul aus `security.web_urls` ableitet.
+Die Unit des Proxys lehnt Link-Local- und private Adressen sowie die aus `allowedAddresses` ab, sodass das Modell nie einen Endpunkt des Betriebs erreicht.
 Das Container-Image erhält sie als Argument `webUrls` von `docker.override`, standardmäßig keine, für Backend und Proxy gleichermaßen, während die Entwicklungsumgebung jeden öffentlichen Host erlaubt.
 Mit dem NixOS-Modul lädt das Backend nie selbst ein Modell herunter, sondern liest den Modell-Cache offline, den die Unit `hivegent-fetch` mit `hivegent fetch` vor dem ersten Start und nach jeder Änderung der Konfiguration füllt.
 Sie bereitet jede installierte Pipeline, die auf diesem Host läuft, mit Ihren Optionen vor, was die Modelle lädt, die sie herunterladen würde, und lädt die lokalen Embedding- und Rerank-Modelle, sodass nur die Modelle heruntergeladen werden, die diese verwenden.
 Ein noch fehlendes Modell schlägt dort fehl, wo es geladen wird, und nennt sich dabei, und `systemctl restart hivegent-fetch` lädt es herunter.
 Das Container-Image macht es genauso und führt `hivegent fetch` bei jedem Start vor dem Backend aus, sodass ein Neustart ein fehlendes Modell herunterlädt.
-Die NixOS-Option `services.hivegent.allowedAddresses` beschränkt das Backend zusätzlich auf Loopback und die aufgeführten Adressen, daher müssen diese dann lokal, ein Unix-Socket oder aufgeführt sein.
-`hivegent-fetch` behält das Netz des Hosts, da es nur die Modelleinstellungen liest, keine Zugangsdaten außer denen der Plugins und `HF_TOKEN`, dem Hugging-Face-Token geschützter Modelle, erhält und weder die Daten noch die Datenbank erreicht.
+Die erforderliche NixOS-Option `services.hivegent.allowedAddresses` beschränkt das Backend auf Loopback und die aufgeführten IP-Adressen oder CIDR-Bereiche, daher muss jeder Endpunkt des Betriebs lokal, ein Unix-Socket oder aufgeführt sein, und ein fehlerhafter oder alles umfassender Eintrag lässt den Build scheitern.
+Diese Adressregeln setzen die cgroup-BPF-Unterstützung des Kernels voraus, die NixOS-Kernel aktivieren, da systemd sie ohne sie stillschweigend übergeht.
+`hivegent-fetch` erreicht nur öffentliche Adressen außerhalb von `allowedAddresses`, liest nur die Modelleinstellungen, keine Zugangsdaten außer denen der Plugins und `HF_TOKEN`, dem Hugging-Face-Token geschützter Modelle, erhält und weder die Daten noch die Datenbank erreicht.
 Das Token ist das Credential `hivegent-fetch.HF_TOKEN` im Credential-Speicher des Systems oder das, welches `services.hivegent.hfTokenCredential` nennt, getrennt von den `hivegent.*`, die das Backend importiert, sodass das Backend es nie erhält.
 Das Container-Image gibt seinem Fetch nur das Secret `hivegent-fetch.HF_TOKEN`, allerdings unter dem Benutzer des Backends.
 
 Die Websuche braucht einen Metasuchdienst, den Hivegent nicht mitliefert, so wie es auch PostgreSQL Ihnen überlässt.
-SearXNG ist das voreingestellte Backend: `compose.yaml` startet dessen offizielles Image, und die NixOS-Option `services.hivegent.searxng.createLocally` bindet das `services.searx` des Hosts ein.
+SearXNG ist das voreingestellte Backend: `compose.yaml` startet dessen offizielles Image, und ein NixOS-Host kann `services.searx` auf Loopback betreiben.
 OpenSERP funktioniert ebenfalls mit `tools.search_backend = "openserp"`, durchsucht allerdings nur das allgemeine Web und meldet kein Veröffentlichungsdatum.
 Setzen Sie `tools.search_url` auf den Dienst, sonst bleibt `web_search` verborgen, und tragen Sie bei SearXNG `json` unter `search.formats` ein.
 `web_fetch` wird getrennt über `[security.web_urls] allow_hosts` aktiviert, wobei `"*"` jede öffentliche Seite erlaubt, die der Benutzer oder eine Suche genannt hat, und eine Liste von Domains den Abruf auf diese beschränkt.

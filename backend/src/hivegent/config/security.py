@@ -1,8 +1,10 @@
 """Settings of authentication, claims, and URL policies."""
 
-from typing import Literal
+from typing import Literal, Self
 
-from ..security import DEFAULT_EGRESS_PROXY_URL, OperatorUrl, UrlPolicy
+from pydantic import model_validator
+
+from ..security import UrlPolicy
 from .common import HttpOperatorUrl, HttpsOperatorUrl, Section
 
 __all__ = [
@@ -109,6 +111,8 @@ class SecuritySettings(Section):
 
     ``web_urls`` scopes what ``web_fetch`` may open, including redirect hops,
     and its empty default leaves the tool unregistered.
+    Allowing any host requires an ``egress_proxy_url``, unset by default,
+    without which the web client refuses every request.
     ``*`` lets the model read any public page the user or a search named,
     and a set of domains confines it to those.
 
@@ -117,9 +121,19 @@ class SecuritySettings(Section):
     the backend knows the user.
     """
 
-    egress_proxy_url: HttpOperatorUrl = OperatorUrl(DEFAULT_EGRESS_PROXY_URL)
+    egress_proxy_url: HttpOperatorUrl | None = None
     expose_api_docs: bool = False
     web_urls: UrlPolicySettings = UrlPolicySettings()
+
+    @model_validator(mode="after")
+    def _check_proxy(self) -> Self:
+        """Refuse a web policy allowing hosts without the proxy to reach them through."""
+        if self.web_urls.allow_hosts and self.egress_proxy_url is None:
+            raise ValueError(
+                "security.web_urls allows hosts, which requires security.egress_proxy_url"
+            )
+
+        return self
 
     def web_policy(self) -> UrlPolicy:
         """Resolve the policy for the model's web tools."""

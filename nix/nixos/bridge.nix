@@ -52,6 +52,18 @@ in
       '';
     };
 
+    allowedAddresses = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "10.0.0.5" ];
+      description = ''
+        IP addresses and CIDR ranges the bridge may reach although they are
+        private or among `services.hivegent.allowedAddresses`, as
+        `IPAddressAllow` entries, such as a backend, an IdP, or a TCP Postgres
+        on a private network. Loopback and public addresses stay reachable.
+      '';
+    };
+
     settings = lib.mkOption {
       type = jsonFormat.type;
       default = { };
@@ -124,6 +136,10 @@ in
       }
     ];
 
+    system.checks = [
+      (pkgs.callPackage ./address-check.nix { } "hivegent-bridge-allowed-addresses" cfg.allowedAddresses)
+    ];
+
     systemd.services.hivegent-bridge = {
       description = "Hivegent chat bridge";
       wantedBy = [ "multi-user.target" ];
@@ -156,6 +172,12 @@ in
           ExecStart = lib.getExe cfg.package;
 
           SocketBindAllow = "tcp:${toString cfg.port}";
+          # The chat platforms are public, and the backend is on loopback,
+          # while the backend's own endpoints stay out of reach.
+          IPAddressDeny =
+            import ./private-addresses.nix
+            ++ lib.optionals config.services.hivegent.enable config.services.hivegent.allowedAddresses;
+          IPAddressAllow = cfg.allowedAddresses;
         };
 
       unitConfig = {

@@ -98,6 +98,11 @@ Das Löschen einer Person bricht zuvor ihre Jobs ab.
 
 Betreiber-Endpunkte erreicht nun ein direkter Client, der auf ihren eigenen Origin beschränkt ist.
 Ein externer MCP-Server mit OAuth-Client-Credentials erreicht seinen eigenen Origin, den von `oauth.issuer` und die Origins der Endpunkte, die die Discovery-Metadaten des Issuers selbst nennen, etwa seinen Token-Endpunkt.
+Das NixOS-Modul aktiviert `services.smokescreen` nicht mehr, daher aktiviert ein Host, dessen `security.web_urls` einen Host erlaubt, ihn selbst.
+`security.egress_proxy_url` hat keinen Standardwert mehr, und das Backend startet nicht, wenn `security.web_urls` ohne sie einen Host erlaubt.
+`services.hivegent.searxng.createLocally` entfällt, daher setzt ein Host `tools.search_url` und das Format `json` von SearXNG selbst.
+`services.hivegent.allowedAddresses` ist erforderlich, `[ ]` für Loopback allein, und nimmt nur IP-Adressen oder CIDR-Bereiche, die `hivegent-fetch`, `hivegent-bridge` und `smokescreen` verwehrt bleiben.
+`hivegent-fetch` erreicht keine Loopback-, Link-Local- oder privaten Adressen mehr und `hivegent-bridge` keine Link-Local- oder privaten, sofern `services.hivegent.bridge.allowedAddresses` sie nicht aufführt.
 `host.http_client()` eines Plugins ist nun der Web-Client, der über den Egress-Proxy nur die öffentlichen Hosts erreicht, die `security.web_urls` erlaubt.
 
 ## Teams-Bridge
