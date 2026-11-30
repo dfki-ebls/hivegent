@@ -109,7 +109,13 @@ let
     // credentials.scopedServiceConfig [ "HF_TOKEN" "PLUGINS__" ] cfg.credentials
     // {
       WorkingDirectory = "/var/cache/hivegent";
-      InaccessiblePaths = [ "-/run/postgresql" ];
+      InaccessiblePaths = lib.unique (
+        [
+          "-/run/postgresql"
+          "-/var/lib/hivegent"
+        ]
+        ++ lib.optional (lib.hasPrefix "/" cfg.settings.data_dir) "-${cfg.settings.data_dir}"
+      );
     };
 
   # `identity` as `systemd-run` properties, a list setting one per item.
