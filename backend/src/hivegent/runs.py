@@ -36,6 +36,7 @@ from .auth import Lease, leases, until_expiry
 from .db.conversations import OwnedConversation
 from .jobs import ConversationActivity, manager
 from .shared.l10n import Localized
+from .shared.tasks import cancel_and_drain
 from .store import User
 
 __all__ = ["Prepared", "Run", "Runs", "Settle", "runs"]
@@ -122,7 +123,7 @@ class Run:
             try:
                 await self._pump(prepare)
             finally:
-                _ = watch.cancel()
+                await cancel_and_drain(watch)
 
     async def _stop_on_lapse(self, lease: Lease) -> None:
         await lease.lapse()

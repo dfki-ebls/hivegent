@@ -11,7 +11,7 @@ import asyncio
 import logging
 import signal
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from functools import cache
 
@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from ..config import settings
+from ..shared.tasks import cancel_and_drain
 
 __all__ = [
     "ServerRunning",
@@ -197,10 +198,7 @@ async def serving() -> AsyncGenerator[None]:
         try:
             yield
         finally:
-            watch.cancel()
-
-            with suppress(asyncio.CancelledError):
-                await watch
+            await cancel_and_drain(watch)
 
 
 async def _watch(conn: AsyncConnection) -> None:
