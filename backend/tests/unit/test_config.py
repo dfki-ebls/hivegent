@@ -256,7 +256,6 @@ def test_the_issuer_is_https_unless_on_a_loopback_host(
             _ = AuthSettings.model_validate({"issuer": issuer})
 
 
-
 def test_web_hosts_require_the_egress_proxy() -> None:
     web_urls = {"allow_hosts": ["*"]}
 
@@ -266,6 +265,7 @@ def test_web_hosts_require_the_egress_proxy() -> None:
     _ = SecuritySettings.model_validate(
         {"web_urls": web_urls, "egress_proxy_url": "http://127.0.0.1:4750"}
     )
+
 
 def test_the_fetch_path_reads_the_model_settings_alone(tmp_path: Path) -> None:
     """A section missing its secret fails the full settings, which fetching never builds, as only a fresh interpreter shows."""
