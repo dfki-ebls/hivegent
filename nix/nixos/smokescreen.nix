@@ -9,6 +9,12 @@
 let
   cfg = config.services.smokescreen;
   yaml = pkgs.formats.yaml { };
+  # An ACL allowing no host, with the defaults of `smokescreen-config.nix`,
+  # leaves the proxy nothing to reach beyond loopback.
+  allowsNone =
+    (cfg.acl.default.action or "enforce") == "enforce"
+    && (cfg.acl.global_allow_list or [ ]) == [ ]
+    && (cfg.acl.services or [ ]) == [ ];
 in
 {
   options.services.smokescreen = {
@@ -65,16 +71,22 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
 
-      serviceConfig = import ./hardening.nix // {
-        Type = "exec";
-        DynamicUser = true;
-        Restart = "on-failure";
-        RestartSec = 5;
-        ExecStart = "${lib.getExe cfg.package} --config-file ${
-          pkgs.callPackage ../smokescreen-config.nix { } { inherit (cfg) port settings acl; }
-        }";
-        SocketBindAllow = "tcp:${toString cfg.port}";
-      };
+      serviceConfig =
+        import ./hardening.nix
+        // {
+          Type = "exec";
+          DynamicUser = true;
+          Restart = "on-failure";
+          RestartSec = 5;
+          ExecStart = "${lib.getExe cfg.package} --config-file ${
+            pkgs.callPackage ../smokescreen-config.nix { } { inherit (cfg) port settings acl; }
+          }";
+          SocketBindAllow = "tcp:${toString cfg.port}";
+        }
+        // lib.optionalAttrs allowsNone {
+          IPAddressDeny = "any";
+          IPAddressAllow = "localhost";
+        };
 
       unitConfig = {
         StartLimitBurst = 5;
