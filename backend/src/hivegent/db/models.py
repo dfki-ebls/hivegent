@@ -568,7 +568,7 @@ class ApplicationSettings(Timestamped, Base):
     __tablename__ = "application_settings"
     __table_args__ = (CheckConstraint("id = 1", name="singleton"),)
 
-    id: Mapped[int] = mapped_column(primary_key=True, default=1)
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False, default=1)
     maintenance_enabled: Mapped[bool] = mapped_column(
         default=False, server_default=sa.false()
     )
