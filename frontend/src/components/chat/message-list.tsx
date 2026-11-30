@@ -59,7 +59,7 @@ export function MessageList() {
     resume: conversationId !== null,
   });
   const { retry } = useChatActions();
-  const processing = isProcessing(messages, status);
+  const processing = isProcessing(messages.at(-1), isChatBusy(status));
   // Only the turn the user sent last anchors: when one item swaps for another, the scroller
   // jumps to the first anchor it never scrolled to, the oldest message of a loaded conversation.
   const anchorIndex = lastUserIndex(messages);

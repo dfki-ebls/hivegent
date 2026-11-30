@@ -8,11 +8,7 @@ import {
   useChatSelector,
   useLive,
 } from "@/components/chat/chat-context";
-import {
-  ChainOfThought,
-  ProcessingStep,
-  ProcessingTrace,
-} from "@/components/chat/chain-of-thought";
+import { ReplyBlocks } from "@/components/chat/chain-of-thought";
 import { MessagePart } from "@/components/chat/message-part";
 import { ImagePart } from "@/components/chat/parts/image-part";
 import { RagoldAction } from "@/components/chat/ragold-dialog";
@@ -23,7 +19,7 @@ import { AttachmentGroup } from "@/components/ui/attachment";
 import { Message, MessageContent, MessageFooter } from "@/components/ui/message";
 import { useChatActions } from "@/hooks/chat/use-chat-actions";
 import { joinTextParts, pendingApprovalIds } from "@/lib/chat/chat-utils";
-import { blocksOf, type ChatPart } from "@/lib/chat/layout";
+import type { ChatPart } from "@/lib/chat/layout";
 import type { ChatMessage } from "@/lib/chat/message";
 import { indexToolData, type Live } from "@/lib/chat/tool-part";
 import { stripVoidTags } from "@/lib/normalize-void-tags";
@@ -47,20 +43,14 @@ interface AssistantMessageProps {
   processing: boolean;
 }
 
-/**
- * A reply, where each text part offers to copy it once the reply is done.
- * The processing line closes a running chain of thought, or starts where the next one would.
- */
+/** A reply, where each text part offers to copy it once the reply is done. */
 function AssistantMessage({ message, processing }: AssistantMessageProps) {
   const { t } = useTranslation();
   const live: Live = useLive(message);
   const { regenerate } = useChatActions();
   const ready = useChatSelector((chat) => chat.status === "ready");
-  const blocks = blocksOf(message.parts, live);
-  const processingInTrace = processing && blocks.at(-1)?.kind === "steps";
-  const lastText = blocks.findLastIndex(
-    (block) => block.kind === "block" && block.part.type === "text",
-  );
+  // Every text with content stands alone (`blocksOf`), so the last one closes the reply.
+  const lastText = message.parts.findLast((part) => part.type === "text" && part.text.trim());
   const toolData = indexToolData(message.parts);
   // The backend times each reasoning part in order, and the parts render in order.
   const reasoningDurations = Object.values(message.metadata?.reasoningDurationsMs ?? {}).flat();
@@ -69,25 +59,33 @@ function AssistantMessage({ message, processing }: AssistantMessageProps) {
       .filter((part) => part.type === "reasoning")
       .map((part, rank) => [part, reasoningDurations[rank]]),
   );
-  const renderPart = (part: ChatPart, key: number, prompt: boolean) => {
-    const durationMs = reasoningDurationOf.get(part);
-
-    return (
-      <MessagePart
-        key={key}
-        part={part}
-        toolData={toolData}
-        prompt={prompt}
-        reasoningDuration={durationMs === undefined ? undefined : Math.ceil(durationMs / MS_IN_S)}
-      />
-    );
-  };
   // The action that runs the turn again once it is done, after the last text part.
   const retry: ReactNode = live === "waiting" && ready && (
     <TooltipButton label={t(($) => $.common.actions.retry)} onClick={regenerate}>
       <RefreshCcwIcon />
     </TooltipButton>
   );
+  const renderPart = (part: ChatPart, key: number, standalone: boolean) => {
+    const durationMs = reasoningDurationOf.get(part);
+
+    return (
+      <Fragment key={key}>
+        <MessagePart
+          part={part}
+          toolData={toolData}
+          prompt={standalone}
+          reasoningDuration={durationMs === undefined ? undefined : Math.ceil(durationMs / MS_IN_S)}
+        />
+        {part.type === "text" && live !== "streaming" && (
+          <MessageFooter className="px-0">
+            <CopyAction text={part.text} />
+            {part === lastText && <RagoldAction message={message} />}
+            {part === lastText && retry}
+          </MessageFooter>
+        )}
+      </Fragment>
+    );
+  };
 
   return (
     <Message>
@@ -101,34 +99,15 @@ function AssistantMessage({ message, processing }: AssistantMessageProps) {
               args: message.metadata?.approvalArgs,
             }}
           >
-            {blocks.map((block, index) =>
-              block.kind === "steps" ? (
-                <ChainOfThought
-                  key={block.index}
-                  steps={block.parts}
-                  live={live}
-                  running={block.running}
-                >
-                  {block.parts.map((part, key) => renderPart(part, key, false))}
-                  {processingInTrace && index === blocks.length - 1 && <ProcessingStep />}
-                </ChainOfThought>
-              ) : (
-                <Fragment key={block.index}>
-                  {renderPart(block.part, block.index, true)}
-                  {block.part.type === "text" && live !== "streaming" && (
-                    <MessageFooter className="px-0">
-                      <CopyAction text={block.part.text} />
-                      {index === lastText && <RagoldAction message={message} />}
-                      {index === lastText && retry}
-                    </MessageFooter>
-                  )}
-                </Fragment>
-              ),
-            )}
+            <ReplyBlocks
+              parts={message.parts}
+              live={live}
+              processing={processing}
+              renderPart={renderPart}
+            />
           </ApprovalScope>
         </MessageLiveProvider>
-        {processing && !processingInTrace && <ProcessingTrace />}
-        {lastText === -1 && retry && <MessageFooter className="px-0">{retry}</MessageFooter>}
+        {lastText === undefined && retry && <MessageFooter className="px-0">{retry}</MessageFooter>}
       </MessageContent>
     </Message>
   );

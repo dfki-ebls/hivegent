@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   activeChatError,
+  isChatBusy,
   isProcessing,
   liveOf,
   resendOf,
@@ -34,7 +35,7 @@ it.each([
   ["streaming", [{ ...call, state: "input-available" }], false],
   ["ready", [text("done")], false],
 ] as const)("tells whether %s with %j shows Processing: %s", (status, parts, shown) => {
-  expect(isProcessing([assistant(...parts)], status)).toBe(shown);
+  expect(isProcessing(assistant(...parts), isChatBusy(status))).toBe(shown);
 });
 
 it("shows the live run error over the stored one of the last message", () => {

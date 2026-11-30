@@ -16,12 +16,12 @@ interface ToolCardProps {
   prompt: boolean;
   /** Override the title, which defaults to the tool's display name. */
   title?: string;
+  /** A label before the title, such as the subagent a delegation runs on. */
+  tag?: ReactNode;
   /** Present the call's input, defaulting to raw arguments. Use null to hide it. */
   parameters?: ReactNode;
   /** Present the call's output. */
   children?: ReactNode;
-  /** Whether the line is open until the user toggles it, such as while a subagent works. */
-  autoOpen?: boolean;
 }
 
 /**
@@ -35,9 +35,9 @@ export function ToolCard({
   part,
   prompt,
   title,
+  tag,
   parameters,
   children,
-  autoOpen = false,
 }: ToolCardProps) {
   const { t } = useTranslation();
   const live = useMessageLive();
@@ -67,10 +67,10 @@ export function ToolCard({
   return (
     <TraceStepCollapsible
       icon={icon}
+      tag={tag}
       title={name}
       status={label === "running" ? "running" : undefined}
       description={label && t(($) => $.chat.tools.status[label])}
-      autoOpen={autoOpen}
       contentClassName="flex flex-col gap-3"
     >
       {part.state !== "input-streaming" && (

@@ -2,14 +2,14 @@ import { isToolUIPart } from "ai";
 import { CircleCheckIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { ChatPart } from "@/lib/chat/layout";
+import { blocksOf, type ChatPart } from "@/lib/chat/layout";
 import { TraceStep, TraceStepCollapsible } from "@/components/chat/trace-step";
 import { Spinner } from "@/components/common/spinner";
 import { Trace } from "@/components/ui/trace";
 import { type Live, toolLineState } from "@/lib/chat/tool-part";
 
 /** The line that says the model works while nothing else on screen does, a step of the trace it sits in. */
-export function ProcessingStep() {
+function ProcessingStep() {
   const { t } = useTranslation();
 
   return (
@@ -63,5 +63,39 @@ export function ChainOfThought({ steps, live, running, children }: ChainOfThough
         <Trace>{children}</Trace>
       </TraceStepCollapsible>
     </Trace>
+  );
+}
+
+interface ReplyBlocksProps {
+  parts: readonly ChatPart[];
+  live: Live;
+  /** Whether the model works on the reply while nothing on screen says so, which a processing line tells. */
+  processing: boolean;
+  /** Renders a part, a step of a chain of thought unless it is *standalone*. */
+  renderPart: (part: ChatPart, key: number, standalone: boolean) => ReactNode;
+}
+
+/**
+ * The parts of a reply, each run of steps as one chain of thought between the blocks that stand alone.
+ * The processing line closes a running chain of thought, or starts where the next one would.
+ */
+export function ReplyBlocks({ parts, live, processing, renderPart }: ReplyBlocksProps) {
+  const blocks = blocksOf(parts, live);
+  const inTrace = processing && blocks.at(-1)?.kind === "steps";
+
+  return (
+    <>
+      {blocks.map((block, index) =>
+        block.kind === "steps" ? (
+          <ChainOfThought key={block.index} steps={block.parts} live={live} running={block.running}>
+            {block.parts.map((part, key) => renderPart(part, key, false))}
+            {inTrace && index === blocks.length - 1 && <ProcessingStep />}
+          </ChainOfThought>
+        ) : (
+          renderPart(block.part, block.index, true)
+        ),
+      )}
+      {processing && !inTrace && <ProcessingTrace />}
+    </>
   );
 }

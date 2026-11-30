@@ -32,15 +32,15 @@ function isPartRunning(part: ChatPart): boolean {
 }
 
 /**
- * Whether the turn shows a "processing" line, since nothing on screen says the model works.
+ * Whether a run that is *busy* shows a "processing" line, since nothing on screen says the model works.
  *
  * That is the wait for the first token and the gap after a step, where the
  * stream stays open with no visible output until the model starts its next block.
  */
-export function isProcessing(messages: ChatMessage[], status: ChatStatus): boolean {
-  const last = messages.at(-1)?.parts.at(-1);
+export function isProcessing(message: ChatMessage | undefined, busy: boolean): boolean {
+  const last = message?.parts.at(-1);
 
-  return isChatBusy(status) && !(last && isPartRunning(last));
+  return busy && !(last && isPartRunning(last));
 }
 
 /** Concatenate text from all text parts of a message (or part list). */

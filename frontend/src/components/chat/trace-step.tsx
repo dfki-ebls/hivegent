@@ -13,16 +13,19 @@ type TraceStepStatus = ComponentProps<typeof TraceLine>["status"];
 
 interface TraceStepProps {
   icon: ReactNode;
+  /** A label before the title, such as a badge, which stays legible while the title shimmers. */
+  tag?: ReactNode;
   title: ReactNode;
   status?: TraceStepStatus;
   description?: ReactNode;
 }
 
-/** One step of a trace: its icon, its title, and an optional description. */
-export function TraceStep({ icon, title, status, description }: TraceStepProps) {
+/** One step of a trace: its icon, an optional tag, its title, and an optional description. */
+export function TraceStep({ icon, tag, title, status, description }: TraceStepProps) {
   return (
     <TraceLine status={status}>
       <TraceIcon>{icon}</TraceIcon>
+      {tag}
       <TraceTitle>{title}</TraceTitle>
       {description && <TraceDescription>{description}</TraceDescription>}
     </TraceLine>

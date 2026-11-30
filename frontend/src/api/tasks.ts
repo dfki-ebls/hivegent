@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requestJson, requestVoid } from "@/api/client";
 import { conversationUrl, FEED_REFETCH_DELAY_MS, parseMessages } from "@/api/conversations";
 import type { ChatMessage } from "@/lib/chat/message";
+import { TaskOutcomeSchema } from "@/lib/chat/tasks";
 import { onConversationActivity } from "@/stores/jobs-store";
 
 /** A task the main agent of a conversation delegated to a subagent (see backend `DelegatedTask`). */
@@ -12,9 +13,7 @@ export const DelegatedTaskSchema = z.object({
   agent_name: z.string(),
   prompt: z.string(),
   status: z.enum(["running", "finished"]),
-  outcome: z
-    .enum(["ok", "timeout", "budget", "failed", "contained", "cancelled", "error"])
-    .nullable(),
+  outcome: TaskOutcomeSchema.nullable(),
   output: z.string(),
   started_at: z.number(),
   finished_at: z.number().nullable(),

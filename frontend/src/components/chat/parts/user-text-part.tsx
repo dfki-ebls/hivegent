@@ -16,6 +16,11 @@ export function UserTextPart({ text, isEditing, onCancelEdit, onSubmitEdit }: Us
   if (isEditing)
     return <UserTextEditor text={text} onCancel={onCancelEdit} onSubmit={onSubmitEdit} />;
 
+  return <UserBubble text={text} />;
+}
+
+/** A prompt as a bubble, the user's or the one a subagent got. */
+export function UserBubble({ text }: { text: string }) {
   return (
     <Bubble align="end" variant="muted">
       <BubbleContent className="whitespace-pre-wrap">{text}</BubbleContent>
