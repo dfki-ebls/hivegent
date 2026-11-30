@@ -1,7 +1,8 @@
 """Unit tests for token verification and claim parsing."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any
 
@@ -304,6 +305,29 @@ async def test_a_stream_ends_when_its_token_expires(clock: FakeClock) -> None:
 
     with pytest.raises(StopAsyncIteration):
         _ = await anext(stream)
+
+
+async def test_a_cancelled_stream_lets_its_source_close(clock: FakeClock) -> None:
+    """Cancelling the reader settles the pending read, so closing the source succeeds."""
+
+    reading = asyncio.Event()
+
+    async def events() -> AsyncGenerator[int]:
+        reading.set()
+        _ = await asyncio.Event().wait()
+        yield 1
+
+    async def read() -> None:
+        async with aclosing(events()) as source:
+            async for _ in until_expiry(source, NOW + 10):
+                pass
+
+    reader = asyncio.create_task(read())
+    _ = await reading.wait()
+    _ = reader.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await reader
 
 
 async def test_a_lease_is_renewed_only_by_a_token_holding_its_grants() -> None:

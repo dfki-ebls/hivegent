@@ -43,6 +43,7 @@ from .db.groups import list_group_ids
 from .http_client import get_trusted_http_client
 from .security import OperatorUrl, UnsafeUrlError, origin
 from .shared.l10n import Localized
+from .shared.tasks import cancel_and_drain
 from .store import AccessDenied, User
 
 __all__ = [
@@ -965,8 +966,8 @@ async def until_expiry[T](
                     {pending, expiry}, return_when=asyncio.FIRST_COMPLETED
                 )
             finally:
-                if not pending.done():
-                    _ = pending.cancel()
+                # Settled before leaving, since closing *events* fails while a read runs.
+                await cancel_and_drain(pending)
 
             if expiry.done() or pending.cancelled():
                 return
