@@ -209,7 +209,7 @@ wheels = [
 [[package]]
 name = "cbrkit"
 version = "1.7.1"
-source = { git = "https://github.com/wi2trier/cbrkit?branch=dev#1af1dbbe7a71c4f3dbe7f95d63e8538fdd3894c1" }
+source = { git = "https://github.com/wi2trier/cbrkit?branch=dev#119993924fd382afa201e96642a3d49fc503b112" }
 dependencies = [
     { name = "filelock" },
     { name = "griffelib" },
@@ -916,7 +916,7 @@ wheels = [
 [[package]]
 name = "exar"
 version = "1.0.0"
-source = { git = "https://github.com/wi2trier/exar?branch=dev#327a83ca38a376c7db5ff1ec685c871e9726bedd" }
+source = { git = "https://github.com/wi2trier/exar?branch=dev#be6f94e19e75f0b533e6370aff069cb8321cbbbd" }
 dependencies = [
     { name = "griffelib" },
     { name = "opentelemetry-sdk" },

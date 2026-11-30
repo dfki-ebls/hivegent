@@ -8,7 +8,7 @@ gateway (:func:`~hivegent.workspace.changeset.apply_changeset`) then lands.
 
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
@@ -25,7 +25,7 @@ from exar.ingest import (
     relink,
 )
 from exar.ingest import contexts as occurrences
-from exar.text import decode
+from exar.text import decode, replace_controls
 from pydantic import ValidationError
 
 from ..config import model_settings, sanitize_document_path
@@ -438,12 +438,18 @@ def _build_converter(pipeline: str, basename: str, *, describe: bool) -> AsyncPa
 async def _convert_source(
     filepath: str, content: bytes, converter: AsyncParser, pipeline: str
 ) -> Parsed:
-    """Convert a temp copy of the source, raising the converter's exception."""
+    """Convert a temp copy of the source, raising the converter's exception.
+
+    The control characters a converter may extract, such as for the glyphs of
+    a PDF font without Unicode mapping, are masked, since the indexer refuses
+    a description holding them.
+    """
     with (
         logfire.span("convert_document", filepath=filepath, pipeline=pipeline) as span,
         source_on_disk(filepath, content) as source_path,
     ):
-        result = await converter(source_path)
+        parsed = await converter(source_path)
+        result = replace(parsed, markdown=replace_controls(parsed.markdown))
         span.set_attribute("markdown_length", len(result.markdown))
         span.set_attribute("image_count", len(result.assets))
 
