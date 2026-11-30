@@ -293,14 +293,21 @@ async def reconcile_index_state() -> None:
     The fingerprint names what defines them, a remote model's request options
     included, not where the model is served, its headers, nor the query
     prefix, which no stored vector holds, and changing its format re-embeds once.  The rebuild commits page by page, which is acceptable only
-    because the lifespan awaits this before the server serves.
+    because the lifespan awaits this before the server serves, and an
+    interrupted one resumes with the chunks it left without a vector.
     """
     cfg = model_settings.embedding
-    request = (
-        {key: value for key, value in cfg.request.items() if key != "extra_headers"}
-        if isinstance(cfg, RemoteEmbeddingSettings)
-        else {}
-    )
+
+    if isinstance(cfg, RemoteEmbeddingSettings):
+        request = {
+            key: value for key, value in cfg.request.items() if key != "extra_headers"
+        }
+        # A page fills every request the endpoint may hold, so none waits on a short page.
+        batch_size = cfg.batch_size * cfg.concurrency
+    else:
+        request = {}
+        batch_size = 1000
+
     fingerprint = json.dumps(
         {
             "provider": cfg.provider,
@@ -311,7 +318,7 @@ async def reconcile_index_state() -> None:
         sort_keys=True,
     )
 
-    if await (await _indexer()).reconcile(fingerprint):
+    if await (await _indexer()).reconcile(fingerprint, batch_size=batch_size):
         logger.warning("Re-embedded every chunk for %s", fingerprint)
 
 
