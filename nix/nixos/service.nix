@@ -104,10 +104,12 @@ let
   # Hugging Face token it downloads with and those a plugin builds with, and
   # it reaches neither the data nor the database, so the only unit that
   # downloads holds nothing else to leak.
+  pluginCredentials = credentials.scopedServiceConfig [ "PLUGINS__" ] cfg.credentials;
   fetchIdentity =
     account
-    // credentials.scopedServiceConfig [ "HF_TOKEN" "PLUGINS__" ] cfg.credentials
+    // pluginCredentials
     // {
+      ImportCredential = pluginCredentials.ImportCredential ++ [ cfg.hfTokenCredential ];
       WorkingDirectory = "/var/cache/hivegent";
       InaccessiblePaths = lib.unique (
         [
@@ -178,6 +180,17 @@ in
       description = ''
         Port `hivegent serve` listens on. Mirrored into the systemd
         `SocketBindAllow`.
+      '';
+    };
+
+    hfTokenCredential = lib.mkOption {
+      type = lib.types.str;
+      default = "hivegent-fetch.HF_TOKEN";
+      example = "huggingface.token";
+      description = ''
+        The system credential holding the Hugging Face token of gated models,
+        which only `hivegent-fetch` imports, skipped while missing. A name
+        starting with `hivegent.` would reach the backend too, which imports those.
       '';
     };
 
@@ -294,7 +307,7 @@ in
         Plain environment variables set on the unit. Useful for non-secret
         `HIVEGENT_*` overrides of TOML values, or for unrelated vars like
         proxy settings. The Hugging Face token of gated models is the
-        credential `HF_TOKEN`, which only `hivegent-fetch` receives.
+        credential `hfTokenCredential` names, which only `hivegent-fetch` receives.
       '';
     };
 
@@ -560,7 +573,7 @@ in
           after = [ "network-online.target" ];
 
           # The hub reads its token from the file, a missing one meaning none.
-          environment = environment // cfg.environment // { HF_TOKEN_PATH = "%d/hivegent.HF_TOKEN"; };
+          environment = environment // cfg.environment // { HF_TOKEN_PATH = "%d/${cfg.hfTokenCredential}"; };
 
           serviceConfig = fetchIdentity // {
             Type = "oneshot";

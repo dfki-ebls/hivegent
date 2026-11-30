@@ -144,10 +144,10 @@ let
 
   # The fetcher reads the model settings alone, the image has no plugin, so of
   # the secrets it reads only the Hugging Face token of gated models, a missing
-  # one meaning none. It shares the backend's user, so the other files of
-  # /run/secrets stay readable to it.
+  # one meaning none, named apart from the backend's `hivegent.*` settings. It
+  # shares the backend's user, so the other files of /run/secrets stay readable to it.
   fetchEnv = toEnvFile "fetch.env" (
-    environment // { HF_TOKEN_PATH = "${credentialsDirectory}/hivegent.HF_TOKEN"; }
+    environment // { HF_TOKEN_PATH = "${credentialsDirectory}/hivegent-fetch.HF_TOKEN"; }
   );
 
   caddyEnv = toEnvFile "caddy.env" {

@@ -355,7 +355,8 @@ Ein noch fehlendes Modell schlägt dort fehl, wo es geladen wird, und nennt sich
 Das Container-Image macht es genauso und führt `hivegent fetch` bei jedem Start vor dem Backend aus, sodass ein Neustart ein fehlendes Modell herunterlädt.
 Die NixOS-Option `services.hivegent.allowedAddresses` beschränkt das Backend zusätzlich auf Loopback und die aufgeführten Adressen, daher müssen diese dann lokal, ein Unix-Socket oder aufgeführt sein.
 `hivegent-fetch` behält das Netz des Hosts, da es nur die Modelleinstellungen liest, keine Zugangsdaten außer denen der Plugins und `HF_TOKEN`, dem Hugging-Face-Token geschützter Modelle, erhält und weder die Daten noch die Datenbank erreicht.
-Das Container-Image gibt seinem Fetch nur das Secret `hivegent.HF_TOKEN`, allerdings unter dem Benutzer des Backends.
+Das Token ist das Credential `hivegent-fetch.HF_TOKEN` im Credential-Speicher des Systems oder das, welches `services.hivegent.hfTokenCredential` nennt, getrennt von den `hivegent.*`, die das Backend importiert, sodass das Backend es nie erhält.
+Das Container-Image gibt seinem Fetch nur das Secret `hivegent-fetch.HF_TOKEN`, allerdings unter dem Benutzer des Backends.
 
 Die Websuche braucht einen Metasuchdienst, den Hivegent nicht mitliefert, so wie es auch PostgreSQL Ihnen überlässt.
 SearXNG ist das voreingestellte Backend: `compose.yaml` startet dessen offizielles Image, und die NixOS-Option `services.hivegent.searxng.createLocally` bindet das `services.searx` des Hosts ein.

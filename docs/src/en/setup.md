@@ -355,7 +355,8 @@ A model still missing fails where it is loaded, naming it, and `systemctl restar
 The container image does the same, running `hivegent fetch` before the backend on every start, so a restart downloads a missing model.
 The NixOS option `services.hivegent.allowedAddresses` additionally confines the backend to loopback and the listed addresses, so these must then be local, a unix socket, or listed.
 `hivegent-fetch` keeps the host's network, since it reads only the model settings, gets no credential but those of the plugins and `HF_TOKEN`, the Hugging Face token of gated models, and reaches neither the data nor the database.
-The container image gives its fetch only the secret `hivegent.HF_TOKEN`, though under the backend's user.
+The token is the credential `hivegent-fetch.HF_TOKEN` in the system credential store, or the one `services.hivegent.hfTokenCredential` names, apart from the `hivegent.*` ones the backend imports, so the backend never receives it.
+The container image gives its fetch only the secret `hivegent-fetch.HF_TOKEN`, though under the backend's user.
 
 Web search needs a metasearch service, which Hivegent does not ship, the same way it leaves PostgreSQL to you.
 SearXNG is the default backend: `compose.yaml` runs its upstream image, and the NixOS option `services.hivegent.searxng.createLocally` wires in the host's `services.searx`.
