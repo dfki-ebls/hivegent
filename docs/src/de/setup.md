@@ -95,7 +95,7 @@ service_client_id = "hivegent-bot"
 - `conversion.ocr.model`: ein Vision-Language-OCR-Modell wie LightOnOCR, das die Bilder und die PDF-Seiten, die OCR brauchen, einzeln anstelle von Tesseract liest, das dann nur noch die übrigen Formate liest, die Docling als Seiten rendert.
   Der Anbieter erhält nur diese Seiten als Bilder, aber jede Seite eines PDFs, das pdf-inspector als gescannt einstuft oder nicht einstufen kann, und jede Seite, solange `conversion.ocr.skip_native_text` aus ist.
   Er wird wie jeder Anbieter erreicht, über seinen Unix-Socket aus `network.unix_sockets`, falls zugeordnet, und ohne Weiterleitungen zu folgen.
-  Eine Seite, die er nicht liest, lässt die Konvertierung scheitern, die die vorige Fassung des Dokuments behält, und die Synchronisierung einer Quelle versucht sie erneut.
+  Eine Seite, die er nicht liest, etwa weil er sich wiederholt, liest Tesseract in den `conversion.ocr.languages`, während ohne Sprache die Konvertierung scheitert, die die vorige Fassung des Dokuments behält, und die Synchronisierung einer Quelle versucht sie erneut.
   `endpoint` nennt seinen Anbieter, mit dessen Schlüssel, `preset` Doclings Preset dafür, etwa `lightonocr3_4b`, und `model` den Namen, unter dem der Anbieter es bereitstellt, falls er von dem des Presets abweicht, während `concurrency` die gleichzeitig laufenden Seiten eines Dokuments begrenzt (standardmäßig 4).
   Bereits konvertierte Dokumente bleiben, wie sie sind.
 - `db.url`: die PostgreSQL-Verbindungszeichenfolge.

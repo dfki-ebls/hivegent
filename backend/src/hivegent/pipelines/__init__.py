@@ -53,7 +53,6 @@ from exar.ingest import (
     TokenChunker,
     Whole,
     configure,
-    cut_short,
     failed,
     fingerprint,
     garbled,
@@ -620,19 +619,6 @@ def _failed_or_garbled(outcome: Parsed | Exception) -> bool:
     return failed(outcome) or garbled(outcome)
 
 
-def _local_ocr(parser: Parser) -> Parser | None:
-    """Docling reading with its local OCR in place of its remote one, None unless both are set up."""
-    if (
-        isinstance(parser, Docling)
-        and parser.remote_ocr is not None
-        and parser.ocr
-        and parser.ocr_languages
-    ):
-        return replace(parser, remote_ocr=None)
-
-    return None
-
-
 _RECOVERY: Mapping[
     str, Sequence[tuple[Callable[[Parser], Parser | None], _Trigger]]
 ] = {
@@ -641,8 +627,6 @@ _RECOVERY: Mapping[
         ANYDOC_EXTENSIONS & DOCLING_EXTENSIONS, ((lambda _: Anydoc(), _raised),)
     ),
     ".pdf": (
-        # Pages the remote OCR left unread, which the local OCR reads again in whole.
-        (_local_ocr, cut_short),
         # Malformed PDFs, and legacy ones without a ToUnicode map, whose text poppler rebuilds from the glyph names.
         (lambda _: Pdftotext(), _failed_or_garbled),
     ),

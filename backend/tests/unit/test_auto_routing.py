@@ -13,7 +13,6 @@ from exar.ingest import (
     Parsed,
     Pdftotext,
     PlainText,
-    RemoteOcr,
     WorkerCrashed,
 )
 
@@ -148,31 +147,6 @@ async def test_auto_falls_back_only_where_no_content_is_dropped(
     else:
         with pytest.raises(type(error)):
             _ = await converter(tmp_path / f"a{suffix}")
-
-
-@pytest.mark.parametrize("ocr", [True, False], ids=["local ocr", "no local ocr"])
-async def test_a_pdf_the_remote_ocr_cut_short_falls_back_to_the_local_ocr(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ocr: bool
-) -> None:
-    def parse(self: Docling, source: Path, /) -> Parsed:
-        _ = source
-
-        if self.remote_ocr is not None:
-            raise IncompleteConversion("page 2 timed out")
-
-        return Parsed(markdown="local")
-
-    monkeypatch.setattr(Docling, "__call__", parse)
-    remote = RemoteOcr(preset="lightonocr", base_url="http://ocr")
-    converter = pipelines._recovering(
-        Offloaded(Docling(ocr=ocr, remote_ocr=remote)), "scan.pdf"
-    )
-
-    if ocr:
-        assert (await converter(tmp_path / "scan.pdf")).markdown == "local"
-    else:
-        with pytest.raises(IncompleteConversion):
-            _ = await converter(tmp_path / "scan.pdf")
 
 
 async def test_a_conversion_cut_short_fails_rather_than_becoming_a_stub(
