@@ -7,7 +7,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
-from exar.ingest import VISION_MEDIA_TYPES
+from exar.ingest import BINARY_MEDIA_TYPES
 from exar.memory.mounts import Mount
 from exar.tools import BatchData, ItemFailure, Retry
 from exar.tools.batch import BatchShare, serve_batch, tool_return, unpack
@@ -53,6 +53,7 @@ from hivegent.workspace import Gateway, Root
 from tests.helpers import LIMITS, doc, folder, single
 
 BINARY = b"PK\x03\x04\xec\xec binary"
+_BINARY_SUFFIXES = sorted(BINARY_MEDIA_TYPES)
 
 
 def _bare(path: Path) -> tuple[Mount, ...]:
@@ -242,7 +243,7 @@ class TestReadDocument:
         (tmp_path / "blob.bin").write_bytes(b"\x89PNG\r\n\x1a\n\xec\xec\xff\xfe")
         (tmp_path / "reports").mkdir()
 
-        for suffix in VISION_MEDIA_TYPES:
+        for suffix in _BINARY_SUFFIXES:
             (tmp_path / f"scan{suffix}").write_text("text wearing a binary extension")
 
         return tmp_path
@@ -257,10 +258,7 @@ class TestReadDocument:
             ("blob.bin", "not text"),
             ("report.docx", "report.md"),
             ("lab.xlsx", r"query_table.*'lab\.md'"),
-            *(
-                (f"scan{suffix}", "read_binary_document")
-                for suffix in sorted(VISION_MEDIA_TYPES)
-            ),
+            *((f"scan{suffix}", "read_binary_document") for suffix in _BINARY_SUFFIXES),
         ],
     )
     async def test_a_document_that_cannot_be_read_as_text_is_a_retry(

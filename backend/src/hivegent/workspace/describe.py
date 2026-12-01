@@ -6,24 +6,13 @@ Without a model, or when it fails or answers nothing, there is no description,
 so the caller writes no sidecar rather than one that only repeats the file name.
 """
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
-from functools import partial
 
-from exar.ingest import (
-    ANIMATED_MEDIA_TYPES,
-    MAX_DIMENSION,
-    MAX_FRAMES,
-    Media,
-    Sample,
-    caption,
-    sample_animation,
-    sample_video,
-)
+from exar.ingest import MAX_DIMENSION, MAX_FRAMES, caption, sample_video, visual
 
 from ..llm_config import aux_llm
-from ..media import ISOLATED, source_on_disk
+from ..media import isolated, source_on_disk
 from ..pipelines.vision import Vision
 
 __all__: list[str] = []
@@ -32,15 +21,10 @@ logger = logging.getLogger(__name__)
 
 
 def _frame_budget(vision: Vision) -> int:
-    """Frames one caption request of *vision* carries, within its model's image cap."""
+    """Frames or pages one caption request of *vision* carries, within its model's image cap."""
     cap = vision.config.max_images
 
     return MAX_FRAMES if cap is None else min(MAX_FRAMES, cap)
-
-
-async def _isolated[R](call: Callable[[], R]) -> R:
-    """Run the decoder *call* in an isolated worker, whose failure leaves the media undescribed."""
-    return await asyncio.get_running_loop().run_in_executor(ISOLATED, call)
 
 
 async def _describe(
@@ -80,34 +64,28 @@ async def _build_image_description(
 ) -> str | None:
     """Generate markdown describing an image, grounded in *contexts*, ``None`` without one.
 
-    Animated images (multi-frame GIF/WebP) are captioned from frames
-    sampled across their timeline rather than from the container bytes,
-    since vision models would otherwise see only the first frame, and a large
-    animation would blow the provider's request size limit.
+    The model is shown what `exar.ingest.visual` makes of it: frames sampled
+    across the timeline of an animation, since vision models would otherwise
+    see only the first frame, the first pages of a TIFF that fit the model's
+    image cap, and any other image encoded anew in a format every model reads.
     """
 
     async def describe(vision: Vision) -> str:
         if not media_type:
             return ""
 
-        sample: Sample | None = None
-
-        # Only an animatable format is worth a worker process.
-        if media_type in ANIMATED_MEDIA_TYPES:
-            sample = await _isolated(
-                partial(
-                    sample_animation,
-                    content,
-                    max_frames=_frame_budget(vision),
-                    max_dimension=MAX_DIMENSION,
-                )
-            )
-
-        return await caption(
-            vision,
-            Media(data=content, media_type=media_type) if sample is None else sample,
-            contexts,
+        budget = _frame_budget(vision)
+        shown = await isolated(
+            visual,
+            content,
+            media_type,
+            max_pages=budget,
+            truncate=True,
+            max_frames=budget,
+            max_dimension=MAX_DIMENSION,
         )
+
+        return await caption(vision, shown, contexts)
 
     return await _describe(filepath, "Image", describe)
 
@@ -124,13 +102,11 @@ async def _build_video_description(
 
     async def describe(vision: Vision) -> str:
         with source_on_disk(filepath, content) as full_path:
-            sample = await _isolated(
-                partial(
-                    sample_video,
-                    full_path,
-                    max_frames=_frame_budget(vision),
-                    max_dimension=MAX_DIMENSION,
-                )
+            sample = await isolated(
+                sample_video,
+                full_path,
+                max_frames=_frame_budget(vision),
+                max_dimension=MAX_DIMENSION,
             )
 
         return await caption(vision, sample, contexts)

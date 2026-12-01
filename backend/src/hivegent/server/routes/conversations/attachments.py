@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Iterable, Iterator, Sequence
 
-from exar.ingest import WorkerCrashed, downscale, sanitize_image
+from exar.ingest import WorkerCrashed, normalize
 from exar.text import plural
 from fastapi import HTTPException
 from pydantic_ai import BinaryContent
@@ -20,7 +20,7 @@ from ....agents.guards import cut_text
 from ....config import model_settings
 from ....db.conversations import prompt_items, prompt_text
 from ....llm_config import LlmConfig, run_max_images
-from ....media import ISOLATED
+from ....media import isolated
 from ....shared.formats import INGESTIBLE_IMAGE_MEDIA_TYPES
 from ....shared.l10n import Localized, format_bytes
 
@@ -85,15 +85,14 @@ def _attached_items(messages: Sequence[ModelMessage]) -> Iterator[UserContent]:
 
 
 async def _accept_attachment(item: UserContent) -> None:
-    """Admit one attached item, sanitising it in place, or reject it.
+    """Admit one attached item, encoding it anew in place, or reject it.
 
     Raises :class:`HTTPException` for anything but an image within the
-    size cap, so no URL is ever fetched for a prompt.  A still image larger
-    than a vision model reads is downscaled in an isolated worker
-    (:func:`exar.ingest.downscale`), any other PNG stripped of the ancillary
-    chunks that trip Pillow-based inference servers, the same best-effort
-    passes ``read_binary_document`` applies to an image read off disk, and
-    the provider metadata a client may send along is dropped.
+    size cap, so no URL is ever fetched for a prompt.  The image is encoded
+    anew in an isolated worker (:func:`exar.ingest.normalize`), upright,
+    within the size a vision model reads, and without metadata, as
+    ``read_binary_document`` encodes an image read off disk, and the provider
+    metadata a client may send along is dropped.
     """
     if (
         not isinstance(item, BinaryContent)
@@ -112,16 +111,12 @@ async def _accept_attachment(item: UserContent) -> None:
         )
 
     try:
-        shrunk = await asyncio.get_running_loop().run_in_executor(
-            ISOLATED, downscale, item.data
+        item.data, item.media_type = await isolated(
+            normalize, item.data, item.media_type
         )
     except (ValueError, WorkerCrashed, TimeoutError) as exc:
         raise HTTPException(status_code=400, detail=_UNREADABLE.current) from exc
 
-    item.data, item.media_type = shrunk or (
-        sanitize_image(item.data, item.media_type),
-        item.media_type,
-    )
     item.vendor_metadata = None
 
 

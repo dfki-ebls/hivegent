@@ -4,7 +4,7 @@ from collections.abc import Callable, Container, Mapping
 from concurrent.futures import Executor
 from functools import partial
 
-from exar.ingest import MAX_FRAMES, vision_media_type
+from exar.ingest import MAX_FRAMES, binary_media_type
 from exar.memory.mounts import Mounts
 from exar.tools.files import Grep, Jq, Ls, Read, Ripgrep
 from exar.tools.media import View
@@ -114,7 +114,7 @@ def read_document(
         max_document_chars=max_document_chars,
         viewer=VIEW,
         hint=refusal_hint,
-        media_type=vision_media_type,
+        media_type=binary_media_type,
         advice=query_hint,
     ).tool()
 
@@ -127,7 +127,7 @@ def read_binary_document(
     max_images: int | None = None,
     executor: Executor | None = ISOLATED,
 ) -> ToolFunc:
-    """The tool that shows the images, PDFs, and videos below *mounts*, decoded in the isolating *executor*."""
+    """The tool that shows the images, PDFs, SVGs, and videos below *mounts*, decoded in the isolating *executor*."""
     return View(
         mounts=mounts,
         name=VIEW,

@@ -298,7 +298,7 @@ Path strings are folded to NFC wherever they enter (`text.normalize_unicode`), s
 Every read of user bytes goes through `exar.text.decode` (BOM, strict UTF-8, CP1252 fallback, `None` for binary), so a hash taken by a read tool matches when an edit tool re-reads the file.
 Writes are always UTF-8, and a transcode is reported rather than applied silently.
 
-A document is writable exactly when it is readable as text, since both sides ask `formats.vision_media_type` first and the decoder second, and every refusal ends in `tools.base.sidecar_hint`, which names the `<stem>.md`.
+A document is writable exactly when it is readable as text, since both sides ask `exar.ingest.binary_media_type` first and the decoder second, and every refusal ends in `tools.base.sidecar_hint`, which names the `<stem>.md`.
 A markdown description is written and re-indexed in place under the workspace lock.
 Any other file is an original, so the gateway converts the new bytes as an upload would (`changeset._convert`) before taking the lock, checks the hash again under it, and leaves the previous entry intact on failure.
 
@@ -961,6 +961,7 @@ The app's MCP endpoint serves the same tools through `mcp.adapter`.
 
 Read tools serve the markdown projection, which retrieval and citation anchors build on.
 Tables (`formats.TABULAR_SUFFIXES`), JSON (`formats.JSON_SUFFIXES`), and vision media (`exar.ingest.VISION_MEDIA_TYPES`) each have one table that gates the specialised tool and makes `read_document` point at it.
+An SVG is in both, markup that `read_document` reads and `read_binary_document` renders (`exar.ingest.MARKUP_SUFFIXES`).
 
 ### Read tools are list-first
 
@@ -1268,5 +1269,7 @@ Each call is kept as a bounded `HostCall` in `PythonResult.calls`, and a failed 
 Vision chat models over the OpenAI Chat Completions protocol accept no video, so animated media is represented as at most `exar.ingest.MAX_FRAMES` evenly sampled, downscaled, timestamped still frames.
 Videos are sampled with OpenCV (`exar.ingest.sample_video`, isolated by `media.ISOLATED`), whose wheel bundles an LGPL FFmpeg so no ffmpeg binary ships, and animated GIF, WebP, and APNG with Pillow (`exar.ingest.sample_animation`, isolated the same way, and only for those formats), then captioned by `exar.ingest.caption` with the aux model (`pipelines.vision.Vision`) into the `<stem>.md` description.
 Without a model, or when it fails or answers nothing, no description is written at all, so an image or video lands as its original alone and an extracted asset stays undescribed, since a sidecar repeating the file name would only add noise to the index.
-`read_binary_document` attaches the same frames (tagged `<path>#t=<ts>s`) instead of the container bytes, while still images are downscaled to `exar.ingest.MAX_DIMENSION` (`exar.ingest.downscale`).
+`read_binary_document` attaches the same frames (tagged `<path>#t=<ts>s`) instead of the container bytes.
+What a model sees of an image, whether read off disk, described, or converted, is decided in one isolated worker call by `exar.ingest.visual` (`media.isolated`): frames of an animation, the pages of a TIFF rendered like those of a PDF, and any other still image encoded anew by `exar.ingest.normalize`, as an attachment to a prompt is too.
+Every image comes out upright, opaque, within `exar.ingest.MAX_DIMENSION`, and without metadata, so a model never sees a format it may reject, such as TIFF, HEIC, or SVG, and an SVG is rendered by resvg with its references to other files dropped, since resvg would read them off the disk of the server.
 Once pydantic-ai can send native video, the swap is local to the video and animation readers of `exar.tools.media`, `workspace.describe`, and `media.py`.

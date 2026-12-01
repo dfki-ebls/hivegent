@@ -14,7 +14,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from exar.ingest import vision_media_type
+from exar.ingest import binary_media_type
 from exar.text import Decoded, decode, plural, replace_once
 
 from ..shared.formats import BINARY_WRITE_REASON
@@ -277,14 +277,14 @@ def _editable_text(file_path: Path, shown: str) -> Decoded | None:
 
     The gate on every text mutation, not merely a read: it raises for anything
     that may not be edited at all.  Both halves of that question are the ones
-    ``read_document`` asks, in the same order: the shared vision-media table
-    first, the shared decoder second, so a document is writable exactly when it
-    is readable, rather than merely being described that way in two tool
-    descriptions.
+    ``read_document`` asks, in the same order: the shared binary vision-media
+    table first, the shared decoder second, so a document is writable exactly
+    when it is readable, rather than merely being described that way in two
+    tool descriptions.
     """
     if file_path.is_dir():
         raise ChangeRefused(status_code=409, detail=_is_directory(shown).current)
-    if (media_type := vision_media_type(file_path.name)) is not None:
+    if (media_type := binary_media_type(file_path.name)) is not None:
         raise ChangeRefused(
             status_code=422,
             detail=_binary_media(shown, media_type).current,

@@ -7,9 +7,11 @@ instead of taking the server down with it.
 `source_on_disk` hands decoders and converters that read a file a temp copy of the upload bytes.
 """
 
+import asyncio
 import tempfile
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 from exar.ingest import ProcessPool, preload_workers
@@ -17,7 +19,7 @@ from exar.ingest import ProcessPool, preload_workers
 from .config import settings
 from .shared.formats import media_type
 
-__all__ = ["ISOLATED", "guess_image_media_type", "source_on_disk"]
+__all__ = ["ISOLATED", "guess_image_media_type", "isolated", "source_on_disk"]
 
 # Before any pool started a worker.
 preload_workers()
@@ -28,6 +30,15 @@ ISOLATED = ProcessPool(
     max_tasks=1,
 )
 """Runs every native decoder call of untrusted input in a fresh process."""
+
+
+async def isolated[**P, R](
+    call: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
+) -> R:
+    """Run the decoder *call* in an `ISOLATED` worker."""
+    return await asyncio.get_running_loop().run_in_executor(
+        ISOLATED, partial(call, *args, **kwargs)
+    )
 
 
 def guess_image_media_type(path: str) -> str | None:

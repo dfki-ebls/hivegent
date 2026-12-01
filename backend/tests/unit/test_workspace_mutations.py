@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from exar.ingest import VISION_MEDIA_TYPES
+from exar.ingest import BINARY_MEDIA_TYPES
 from exar.memory import digest
 
 from hivegent import workspace
@@ -127,7 +127,7 @@ async def test_a_group_receipt_carries_the_group_prefix(space: Space) -> None:
     assert "'@team/notes.md'" in await space.commit(Write("@team/notes.md", "hi"))
 
 
-_BINARY_NAMES = [f"notes{suffix}" for suffix in sorted(VISION_MEDIA_TYPES)]
+_BINARY_NAMES = [f"notes{suffix}" for suffix in sorted(BINARY_MEDIA_TYPES)]
 _PLAIN = "plain text wearing a binary extension"
 
 

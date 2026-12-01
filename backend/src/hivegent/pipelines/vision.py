@@ -8,12 +8,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from exar.ingest import Media, Parsed, sanitize_image
+from exar.ingest import Media, Parsed, prompt_parts, visual
 from pydantic_ai import BinaryContent
 
 from ..config import model_settings
 from ..llm import complete
 from ..llm_config import LlmConfig, aux_llm
+from ..media import isolated
 from ..shared.formats import LLM_MEDIA_TYPES
 
 __all__ = ["CAPTION_TIMEOUT", "Vision", "VisionParser"]
@@ -34,7 +35,8 @@ _PROMPT = (
 class Vision:
     """The vision model answering a prompt of text and media, the call bounded.
 
-    The media come sanitized, as `exar.ingest.caption` and :class:`VisionParser` send them.
+    The images come decoded by `exar.ingest.visual`, as `exar.ingest.caption_assets`,
+    the image descriptions, and :class:`VisionParser` send them.
 
     Args:
         config: The vision model.
@@ -87,7 +89,13 @@ class VisionParser:
 
         # A whole document may take as long as one model request is allowed.
         vision = Vision(config=aux, timeout=model_settings.llm.request_timeout_seconds)
-        data = sanitize_image(source.read_bytes(), media_type)
-        markdown = await vision([self.prompt, Media(data=data, media_type=media_type)])
+        data = source.read_bytes()
+        parts: list[str | Media] = [Media(data=data, media_type=media_type)]
+
+        # A document is forwarded as is, an image as a model reads it.
+        if media_type.startswith("image/"):
+            parts = prompt_parts(await isolated(visual, data, media_type))
+
+        markdown = await vision([self.prompt, *parts])
 
         return Parsed(markdown=markdown)

@@ -1534,7 +1534,7 @@ requires-dist = [
     { name = "cbrkit", extras = ["bpmn", "http", "pgvector", "pydantic-ai", "transformers"], git = "https://github.com/wi2trier/cbrkit?branch=dev" },
     { name = "chonkie", specifier = ">=1,<2" },
     { name = "cryptography", specifier = ">=50,<51" },
-    { name = "exar", extras = ["anydoc", "cbrkit", "chonkie", "email", "eval", "media", "pdf-inspector", "table", "web"], git = "https://github.com/wi2trier/exar?branch=dev" },
+    { name = "exar", extras = ["anydoc", "cbrkit", "chonkie", "email", "eval", "heif", "macros", "media", "pdf-inspector", "svg", "table", "web"], git = "https://github.com/wi2trier/exar?branch=dev" },
     { name = "exar", extras = ["docling"], marker = "extra == 'docling'", git = "https://github.com/wi2trier/exar?branch=dev" },
     { name = "exar", extras = ["kreuzberg"], marker = "extra == 'kreuzberg'", git = "https://github.com/wi2trier/exar?branch=dev" },
     { name = "exar", extras = ["markitdown"], marker = "extra == 'markitdown'", git = "https://github.com/wi2trier/exar?branch=dev" },

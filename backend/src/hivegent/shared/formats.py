@@ -10,7 +10,7 @@ from enum import StrEnum
 from mimetypes import MimeTypes
 from pathlib import Path, PurePath
 
-from exar.ingest.model import VISION_MEDIA_TYPES
+from exar.ingest.model import BINARY_MEDIA_TYPES, MARKUP_SUFFIXES, VISION_MEDIA_TYPES
 from exar.tools.formats import DELIMITERS, TABULAR_SUFFIXES
 
 __all__ = [
@@ -67,24 +67,16 @@ class BinaryContentMode(StrEnum):
 DOCUMENT_EXTENSION = ".md"
 
 IMAGE_MEDIA_TYPES: dict[str, str] = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".svg": "image/svg+xml",
-    ".bmp": "image/bmp",
-    ".tiff": "image/tiff",
-    ".tif": "image/tiff",
-    ".ico": "image/vnd.microsoft.icon",
+    suffix: kind
+    for suffix, kind in VISION_MEDIA_TYPES.items()
+    if kind.startswith("image/")
 }
-"""Extension → media type for every image format recognised here.
+"""Extension → media type for every image format recognised here, those a vision model is shown.
 
-Declared rather than looked up so the answer cannot vary with whichever
-``mime.types`` registry the host happens to ship, and so the recognised
-extensions and their media types cannot drift apart.  Which of these a
-chat model can actually be shown is a separate, narrower question; see
-:data:`exar.ingest.VISION_MEDIA_TYPES`.
+The image half of :data:`exar.ingest.VISION_MEDIA_TYPES`, declared there rather
+than looked up so the answer cannot vary with whichever ``mime.types`` registry
+the host happens to ship.  exar encodes each anew before a model sees it
+(:func:`exar.ingest.normalize`).
 """
 
 IMAGE_EXTENSIONS = frozenset(IMAGE_MEDIA_TYPES)
@@ -116,24 +108,12 @@ def _is_video_suffix(suffix: str) -> bool:
     return suffix.lower() in VIDEO_MEDIA_TYPES
 
 
-_LLM_IMAGE_EXTENSIONS = (
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".webp",
-    ".bmp",
-    ".tiff",
-    ".tif",
-)
-"""Raster formats a vision model reads directly, excluding SVG and ICO."""
-
 LLM_MEDIA_TYPES: dict[str, str] = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    **{ext: IMAGE_MEDIA_TYPES[ext] for ext in _LLM_IMAGE_EXTENSIONS},
+    **IMAGE_MEDIA_TYPES,
 }
 """Extension → media type the LLM converter sends as ``BinaryContent``.
 
@@ -164,15 +144,11 @@ class EntryProjection(StrEnum):
     """Derived by a converter, or copied verbatim when that converter is plain text."""
 
 
-_TEXT_IMAGE_SUFFIXES: frozenset[str] = frozenset({".svg"})
-"""Image formats that are markup, so readers serve them and a text write creates them as text."""
-
-
 def projection_for(filename: str) -> EntryProjection:
     """Return which projection *filename* gets, by extension.
 
     The one routing table for every path that turns a file into an entry.  An
-    SVG is converted, since a vision model cannot be shown one.
+    SVG is converted, since its markup is text (:data:`exar.ingest.MARKUP_SUFFIXES`).
 
     >>> projection_for("diagram.svg") is EntryProjection.CONVERTIBLE
     True
@@ -183,7 +159,7 @@ def projection_for(filename: str) -> EntryProjection:
         return EntryProjection.MARKDOWN
 
     suffix = Path(filename).suffix.lower()
-    if is_image_suffix(suffix) and suffix not in _TEXT_IMAGE_SUFFIXES:
+    if is_image_suffix(suffix) and suffix not in MARKUP_SUFFIXES:
         return EntryProjection.IMAGE
     if _is_video_suffix(suffix):
         return EntryProjection.VIDEO
@@ -191,12 +167,15 @@ def projection_for(filename: str) -> EntryProjection:
 
 
 _INGESTIBLE_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
-"""Image formats a chat model accepts verbatim, the subset vision APIs agree on."""
+"""Image formats browsers display, so the composer can preview an attachment."""
 
 INGESTIBLE_IMAGE_MEDIA_TYPES: frozenset[str] = frozenset(
     IMAGE_MEDIA_TYPES[ext] for ext in _INGESTIBLE_IMAGE_EXTENSIONS
 )
-"""Media types a chat model ingests verbatim as an image, for the file picker and the chat route alike."""
+"""Media types an image may be attached as, for the file picker and the chat route alike.
+
+The formats browsers display, while exar encodes each anew before a model sees it.
+"""
 
 
 DELIMITED_SUFFIXES: frozenset[str] = frozenset(DELIMITERS)
@@ -208,9 +187,7 @@ JSON_SUFFIXES: frozenset[str] = frozenset({".json"})
 
 
 BINARY_SUFFIXES: frozenset[str] = (
-    (frozenset(IMAGE_MEDIA_TYPES) - _TEXT_IMAGE_SUFFIXES)
-    | frozenset(VIDEO_MEDIA_TYPES)
-    | frozenset(LLM_MEDIA_TYPES)
+    frozenset(BINARY_MEDIA_TYPES)
     | ZIP_CONTAINER_EXTENSIONS
     | (TABULAR_SUFFIXES - DELIMITED_SUFFIXES)
     | _ARCHIVE_EXTENSIONS
@@ -280,14 +257,10 @@ def _media_types() -> MimeTypes:
     types = MimeTypes()
     declared = {
         ".emf": "image/emf",
-        ".jp2": "image/jp2",
         ".jpx": "image/jpx",
         ".jxl": "image/jxl",
-        ".psd": "image/vnd.adobe.photoshop",
-        ".tga": "image/x-targa",
         ".wmf": "image/wmf",
         **LLM_MEDIA_TYPES,
-        **IMAGE_MEDIA_TYPES,
         **VIDEO_MEDIA_TYPES,
     }
 
