@@ -103,8 +103,7 @@ uv run alembic upgrade head
 uv run alembic check
 ```
 
-A converter or chunker that outputs otherwise for the same options, exar's or hivegent's own, raises its `revision` (`exar.ingest.Revised`), which its fingerprint counts.
-A code change no fingerprint notices, such as of how cbrkit embeds, ships a revision that clears the stamps of every document:
+A code change no fingerprint notices, since the fingerprints cover only the options, such as of how a chunker splits or cbrkit embeds, ships a revision that clears the stamps of every document:
 
 ```python
 def upgrade() -> None:
@@ -232,7 +231,7 @@ The digest, fingerprint, and stat are stamped by `set_content_state` in the tran
 A move into another workspace drops the chunks of such pending rows in its transaction, so the destination's readers never find text the files no longer hold, and indexes them there once committed, the moved directories' entries included.
 Retrieval ranks no chunk of a pending row (`db.documents.accessible_chunks`), since a changeset commits the files and clears the digest in one transaction before the new chunks land, so text an edit removed, such as a redaction, is never served while the chunks catch up or after embedding them failed.
 The stat of unchanged content is stamped by the id of the row the indexer checked, never by its stem, which a move may have handed to another entry.
-The fingerprints cover options and the revisions of the components, so another update that chunks or embeds otherwise ships a revision clearing the stamps (see the migrations above), while `hivegent reindex [--workspace <key>]` drops the chunks and stamps ad hoc, such as to recover one workspace, and indexes the documents again at once, reusing no vector, so the server starts with the index complete.
+The fingerprints cover the options of the components alone, so an update that chunks or embeds otherwise ships a revision clearing the stamps (see the migrations above), while `hivegent reindex [--workspace <key>]` drops the chunks and stamps ad hoc, such as to recover one workspace, and indexes the documents again at once, reusing no vector, so the server starts with the index complete.
 A converted entry or stub also stamps the fingerprint of the converter its original was routed to (`converter`, `pipelines.converter_fingerprint`), null where unknown, which nothing compares yet, since converting again belongs in a background job rather than the boot.
 The fingerprints leave out the options exar marks `RUNTIME`, such as threads and limits, so tuning the host converts and chunks nothing again.
 A description with no prior row is stamped `origin = imported`.
