@@ -98,6 +98,8 @@ service_client_id = "hivegent-bot"
   Eine Seite, die er nicht liest, etwa weil er sich wiederholt, liest Tesseract in den `conversion.ocr.languages`, während ohne Sprache die Konvertierung scheitert, die die vorige Fassung des Dokuments behält, und die Synchronisierung einer Quelle versucht sie erneut.
   `endpoint` nennt seinen Anbieter, mit dessen Schlüssel, `preset` Doclings Preset dafür, etwa `lightonocr3_4b`, und `model` den Namen, unter dem der Anbieter es bereitstellt, falls er von dem des Presets abweicht, während `concurrency` die gleichzeitig laufenden Seiten eines Dokuments begrenzt (standardmäßig 4).
   Bereits konvertierte Dokumente bleiben, wie sie sind.
+- `conversion.extract_macros`: ob eine Konvertierung die Makros und Skripte anhängt, die ein Dokument enthält, etwa das VBA einer Office-Datei, Python in Excel oder die Basic- und Python-Makros einer OpenDocument-Datei, als Codeblöcke unter einer Überschrift `Macros`, gelesen, ohne sie auszuführen (standardmäßig an).
+  Bereits konvertierte Dokumente bleiben, wie sie sind.
 - `db.url`: die PostgreSQL-Verbindungszeichenfolge.
   Die mitgelieferte Datenbank hat pgvector bereits aktiviert.
 - `db.pool_size`, `db.max_overflow` und `db.pool_timeout_seconds`: die Verbindungen, die ein Server offen hält (Standard 10), die, die er unter Last zusätzlich öffnet (Standard 10), und wie lange eine Anfrage auf eine wartet, bevor sie scheitert (Standard 30 Sekunden).

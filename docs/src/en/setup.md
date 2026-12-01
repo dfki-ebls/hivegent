@@ -98,6 +98,8 @@ service_client_id = "hivegent-bot"
   Tesseract reads a page it fails on, such as one it loops on, in the `conversion.ocr.languages`, while without any the conversion fails, which keeps the previous version of the document, and a source's sync retries it.
   `endpoint` names its provider, sharing that provider's key, `preset` Docling's preset for it, such as `lightonocr3_4b`, and `model` the name the provider serves it under if it differs from the preset's, while `concurrency` bounds the pages of one document in flight (default 4).
   The documents already converted stay as they are.
+- `conversion.extract_macros`: whether a conversion appends the macros and scripts a document embeds, such as the VBA of an Office file, Python in Excel, or the Basic and Python macros of an OpenDocument file, as code blocks under a heading `Macros`, read without running them (on by default).
+  The documents already converted stay as they are.
 - `db.url`: the PostgreSQL connection string.
   The bundled database has pgvector enabled.
 - `db.pool_size`, `db.max_overflow`, and `db.pool_timeout_seconds`: the connections a server keeps open (default 10), the ones it opens beyond them under load (default 10), and how long a request waits for one before it fails (default 30 seconds).

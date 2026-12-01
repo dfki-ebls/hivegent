@@ -7,12 +7,15 @@ from unittest.mock import Mock
 import pytest
 from exar.ingest import (
     Anydoc,
+    AsyncParser,
     Docling,
     IncompleteConversion,
     Offloaded,
     Parsed,
     Pdftotext,
     PlainText,
+    SyncComponent,
+    WithMacros,
     WorkerCrashed,
 )
 
@@ -28,6 +31,7 @@ from hivegent.pipelines import (
 from hivegent.shared import pipeline_registry
 from hivegent.store import Workspace
 from hivegent.workspace import prepare
+from tests.conftest import Configure
 
 
 @pytest.mark.parametrize(
@@ -82,13 +86,23 @@ def _installed(monkeypatch: pytest.MonkeyPatch, name: str, installed: bool) -> N
     )
 
 
+def _parser(converter: AsyncParser) -> SyncComponent[Path, Parsed]:
+    """The parser *converter* runs, whether or not it appends macros."""
+    assert isinstance(converter, Offloaded)
+
+    return (
+        converter.func.parser
+        if isinstance(converter.func, WithMacros)
+        else converter.func
+    )
+
+
 def test_auto_uses_next_available_converter(monkeypatch: pytest.MonkeyPatch) -> None:
     _installed(monkeypatch, "docling", False)
 
     converter = get_converter("auto", filename="data.csv")
 
-    assert isinstance(converter, Offloaded)
-    assert isinstance(converter.func, Anydoc)
+    assert isinstance(_parser(converter), Anydoc)
 
 
 def test_auto_falls_back_for_garbled_pdfs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -97,10 +111,24 @@ def test_auto_falls_back_for_garbled_pdfs(monkeypatch: pytest.MonkeyPatch) -> No
     converter = get_converter("auto", filename="report.pdf")
 
     assert isinstance(converter, _Recovering)
-    assert isinstance(converter.primary, Offloaded)
-    assert isinstance(converter.primary.func, Docling)
-    assert isinstance(converter.fallback, Offloaded)
-    assert converter.fallback.func == Pdftotext()
+    assert isinstance(_parser(converter.primary), Docling)
+    assert _parser(converter.fallback) == Pdftotext()
+
+
+@pytest.mark.parametrize("macros", [True, False], ids=["macros", "no macros"])
+def test_every_converter_of_auto_appends_macros_when_on(
+    monkeypatch: pytest.MonkeyPatch, configure: Configure, macros: bool
+) -> None:
+    _installed(monkeypatch, "docling", True)
+    configure(conversion={"extract_macros": macros})
+
+    converter = get_converter("auto", filename="report.pdf")
+
+    assert isinstance(converter, _Recovering)
+
+    for part in (converter.primary, converter.fallback):
+        assert isinstance(part, Offloaded)
+        assert isinstance(part.func, WithMacros) == macros
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,8 +198,7 @@ def test_auto_accepts_undeclared_extension() -> None:
     # would otherwise reject the very inputs it exists to catch.
     converter = get_converter("auto", filename="archive.sbx")
 
-    assert isinstance(converter, Offloaded)
-    assert converter.func == PlainText()
+    assert _parser(converter) == PlainText()
 
 
 async def test_auto_plain_text_uses_plain_text_pipeline(

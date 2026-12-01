@@ -119,11 +119,17 @@ class ConversionSettings(Section):
     it, describing the ones the asset triage deems meaningful while
     ``llm.aux`` opts into background work.  Off, the converters skip them,
     and every image reference a converter leaves regardless is dropped.
+
+    ``extract_macros`` has every conversion append the macros and scripts a
+    document embeds, such as the VBA of an Office file, Python in Excel, or
+    the Basic of an OpenDocument file, as code blocks under a ``Macros``
+    heading (`exar.ingest.WithMacros`), read without running them.
     """
 
     ocr: OcrSettings = OcrSettings()
     pipelines: dict[str, dict[str, Any]] = {}
     extract_assets: bool = True
+    extract_macros: bool = True
 
 
 class ChunkingSettings(Section):

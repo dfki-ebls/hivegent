@@ -52,6 +52,7 @@ from exar.ingest import (
     TableChunker,
     TokenChunker,
     Whole,
+    WithMacros,
     configure,
     failed,
     fingerprint,
@@ -686,19 +687,26 @@ class _Recovering:
         return outcome
 
 
-def _recovering(converter: AsyncParser, filename: str) -> AsyncParser:
-    """*converter* with the fallbacks of AUTO for *filename*, each wrapping the ones before."""
-    if not isinstance(converter, Offloaded):
-        return converter
+def _offloaded(parser: Parser, executor: Executor | None) -> AsyncParser:
+    """*parser* run in *executor*, appending the macros of the files it reads while `conversion.extract_macros` is on."""
+    if model_settings.conversion.extract_macros:
+        parser = WithMacros(parser=parser)
 
-    primary, recovering = converter.func, converter
+    return Offloaded(parser, executor)
+
+
+def _recovering(
+    primary: Parser, executor: Executor | None, filename: str
+) -> AsyncParser:
+    """*primary* in *executor* with the fallbacks of AUTO for *filename*, each wrapping the ones before."""
+    recovering = _offloaded(primary, executor)
 
     for build, triggers in _RECOVERY.get(PurePosixPath(filename).suffix.lower(), ()):
         fallback = build(primary)
 
         if fallback is not None and fallback != primary:
             recovering = _Recovering(
-                recovering, Offloaded(fallback, converter.executor), triggers
+                recovering, _offloaded(fallback, executor), triggers
             )
 
     return recovering
@@ -741,7 +749,13 @@ def get_converter(
         model_settings.conversion.pipelines.get(name, {}), host
     )
 
-    return _recovering(converter, filename) if pipeline == AUTO else converter
+    if not isinstance(converter, Offloaded):
+        return converter
+
+    if pipeline != AUTO:
+        return _offloaded(converter.func, converter.executor)
+
+    return _recovering(converter.func, converter.executor, filename)
 
 
 def converter_fingerprint(converter: AsyncParser | Parser) -> str | None:
