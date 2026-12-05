@@ -12,7 +12,7 @@ dependencies = [
   "cachetools>=8,<9",
   "cbrkit[bpmn,http,pgvector,pydantic-ai,transformers]",
   "chonkie>=1,<2",
-  "cryptography>=50,<51",
+  "cryptography>=51,<52",
   "exar[anydoc,cbrkit,chonkie,email,eval,heif,macros,media,pdf-inspector,svg,table,web]",
   "fastapi[standard]>=0.165,<1",
   "fastmcp>=4,<5",
