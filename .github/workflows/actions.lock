@@ -5,7 +5,7 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/check.yml':
         - 'actions/checkout@v7'
-        - 'cachix/cachix-action@v17'
+        - 'cachix/cachix-action@v18'
         - 'determinatesystems/nix-installer-action@v23'
         - 'wimpysworld/nothing-but-nix@v12'
     '.github/workflows/release.yml':
@@ -13,7 +13,7 @@ workflows:
         - 'actions/checkout@v7'
         - 'actions/deploy-pages@v5'
         - 'actions/upload-pages-artifact@v5'
-        - 'cachix/cachix-action@v17'
+        - 'cachix/cachix-action@v18'
         - 'cycjimmy/semantic-release-action@v8'
         - 'determinatesystems/nix-installer-action@v23'
         - 'wimpysworld/nothing-but-nix@v12'
@@ -52,9 +52,9 @@ dependencies:
         repo_id: 496012378
         uses:
             - 'actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f'
-    'cachix/cachix-action@v17':
-        ref: 'v17'
-        commit: 'sha1-38b082610b782e7e93e209c35fd730d399dee866'
+    'cachix/cachix-action@v18':
+        ref: 'v18'
+        commit: 'sha1-982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d'
         owner_id: 36824654
         repo_id: 211717886
     'cycjimmy/semantic-release-action@v8':
