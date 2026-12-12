@@ -84,7 +84,7 @@ it("validates the stored messages a chat starts from", async () => {
       id: "a1",
       role: "assistant",
       metadata: { chatError: "failed", branch: { branchCount: 1 } },
-      parts: [{ type: "data-compaction", data: { content: "gist" } }],
+      parts: [{ type: "data-compaction", data: { content: "gist", kind: "summary" } }],
     },
   ]);
 

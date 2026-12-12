@@ -31,8 +31,8 @@ const sse = (...chunks: (UIMessageChunk | "[DONE]")[]) =>
 const eventHeaders = { "Content-Type": "text/event-stream" };
 
 it.each<[UIMessageChunk, boolean]>([
-  [{ type: "data-compaction", data: { content: "gist" } }, true],
-  [{ type: "data-compaction", data: { content: 42 } }, false],
+  [{ type: "data-compaction", data: { content: "gist", kind: "summary" } }, true],
+  [{ type: "data-compaction", data: { content: 42, kind: "summary" } }, false],
   [{ type: "message-metadata", messageMetadata: { chatError: "failed" } }, true],
   [{ type: "message-metadata", messageMetadata: { chatError: 42 } }, false],
 ])("validates streamed %j", async (chunk, valid) => {

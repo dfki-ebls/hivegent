@@ -1229,7 +1229,10 @@ async def test_a_compaction_streams_as_the_part_a_reload_shows() -> None:
         .handle_event(CompactionEndEvent(record=record))
     ]
 
-    assert shown == {"type": "data-compaction", "data": {"content": "the gist"}}
+    assert shown == {
+        "type": "data-compaction",
+        "data": {"content": "the gist", "kind": "summary"},
+    }
     assert live == [shown]
 
 

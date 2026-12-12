@@ -78,6 +78,16 @@ async def test_an_attachment_the_model_cannot_take_is_rejected(
     assert detail in str(exc.value.detail)
 
 
+async def test_multiple_invalid_attachments_are_one_bad_request() -> None:
+    document = BinaryContent(b"x", media_type="application/pdf")
+
+    with pytest.raises(HTTPException) as exc:
+        await accept_attachments(_request(document, document), llm=_SEEING)
+
+    assert exc.value.status_code == 400
+    assert "workspace" in exc.value.detail
+
+
 async def test_oversized_image_is_rejected() -> None:
     """The cap is checked before the bytes are parsed as an image."""
     oversized = b"x" * (model_settings.limits.max_attachment_bytes + 1)

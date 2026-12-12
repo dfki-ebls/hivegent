@@ -31,7 +31,10 @@ type ChatMessageMetadata = z.infer<typeof ChatMessageMetadataSchema>;
  * `turn` carries the stored version of the turn that just ended, validated where it is swapped in.
  */
 const chatDataSchemas = {
-  compaction: z.object({ content: z.string() }),
+  compaction: z.object({
+    content: z.string(),
+    kind: z.enum(["summary", "truncation", "opaque"]),
+  }),
   "task-report": TaskReportSchema,
   "tool-output": z.unknown(),
   turn: z.array(z.unknown()),

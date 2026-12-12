@@ -155,9 +155,20 @@ def _cut(part: ToolReturnPart, max_chars: int) -> None:
 
 async def _accept_all(items: Iterable[UserContent]) -> None:
     """Admit every item at once, the rest cancelled with the first rejection."""
-    async with task_group() as group:
-        for item in items:
-            _ = group.start_soon(_accept_attachment, item)
+    try:
+        async with task_group() as group:
+            for item in items:
+                _ = group.start_soon(_accept_attachment, item)
+    except ExceptionGroup as errors:
+        first = errors.exceptions[0]
+
+        if isinstance(first, HTTPException) and all(
+            isinstance(error, HTTPException) and error.status_code == 400
+            for error in errors.exceptions
+        ):
+            raise first from errors
+
+        raise
 
 
 async def accept_imported(messages: Sequence[ModelMessage]) -> None:

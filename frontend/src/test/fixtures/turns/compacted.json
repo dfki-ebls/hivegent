@@ -64,7 +64,8 @@
     {
       "type": "data-compaction",
       "data": {
-        "content": "the gist"
+        "content": "the gist",
+        "kind": "summary"
       }
     },
     {
@@ -151,7 +152,8 @@
             {
               "type": "data-compaction",
               "data": {
-                "content": "the gist"
+                "content": "the gist",
+                "kind": "summary"
               }
             },
             {
