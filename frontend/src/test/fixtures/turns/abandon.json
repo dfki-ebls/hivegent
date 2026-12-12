@@ -40,7 +40,7 @@
     {
       "type": "tool-input-delta",
       "toolCallId": "w1",
-      "inputTextDelta": "{\"value\": \"x\"}"
+      "inputTextDelta": "{\"value\":\"x\"}"
     },
     {
       "type": "tool-input-available",

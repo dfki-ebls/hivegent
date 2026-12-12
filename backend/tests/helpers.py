@@ -5,7 +5,6 @@ calls directly.
 """
 
 import io
-import json
 from collections.abc import AsyncGenerator, Awaitable, Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -33,6 +32,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
+from pydantic_core import from_json
 
 from hivegent.agents import UserDeps
 from hivegent.config import parse_uuid
@@ -115,7 +115,7 @@ def folder(path: str) -> FilterEntry:
 def sse_chunks(body: str) -> list[dict[str, Any]]:
     """The chunks of a Vercel AI stream *body*, without its closing ``[DONE]``."""
     return [
-        json.loads(data)
+        from_json(data)
         for event in body.split("\n\n")
         if (data := event.removeprefix("data: ").strip()) and data != "[DONE]"
     ]

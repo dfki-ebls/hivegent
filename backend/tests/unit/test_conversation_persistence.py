@@ -7,7 +7,6 @@ per UI message id.
 """
 
 import asyncio
-import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from dataclasses import replace
 from typing import TypedDict, Unpack
@@ -68,6 +67,7 @@ from pydantic_ai.ui.vercel_ai.request_types import (
 )
 from pydantic_ai.ui.vercel_ai.response_types import BaseChunk, DataChunk
 from pydantic_ai_harness.sub_agents import TaskOutputPart
+from pydantic_core import to_json
 from starlette.responses import StreamingResponse
 
 from hivegent.agents.approval import (
@@ -525,7 +525,7 @@ async def test_a_call_run_beside_an_approval_leaves_it_to_abandon() -> None:
     ) -> AsyncIterator[DeltaToolCalls]:
         yield {
             0: DeltaToolCall(name="lookup", json_args="{}"),
-            1: DeltaToolCall(name="write", json_args=json.dumps({"value": "v"})),
+            1: DeltaToolCall(name="write", json_args=to_json({"value": "v"}).decode()),
         }
 
     recorded, _ = await _run_turn(
@@ -615,7 +615,11 @@ def _asking_model(seen: list[ModelMessage]) -> FunctionModel:
         seen.extend(messages)
 
         if isinstance(messages[-1].parts[-1], UserPromptPart):
-            yield {0: DeltaToolCall(name="ask_user", json_args=json.dumps(_QUESTIONS))}
+            yield {
+                0: DeltaToolCall(
+                    name="ask_user", json_args=to_json(_QUESTIONS).decode()
+                )
+            }
         else:
             yield "ANSWER"
 

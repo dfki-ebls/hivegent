@@ -27,7 +27,7 @@
     {
       "type": "tool-input-delta",
       "toolCallId": "c1",
-      "inputTextDelta": "{\"term\": \"a\"}"
+      "inputTextDelta": "{\"term\":\"a\"}"
     },
     {
       "type": "tool-input-start",
@@ -37,7 +37,7 @@
     {
       "type": "tool-input-delta",
       "toolCallId": "c2",
-      "inputTextDelta": "{\"term\": \"b\"}"
+      "inputTextDelta": "{\"term\":\"b\"}"
     },
     {
       "type": "tool-input-available",

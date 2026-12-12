@@ -1,11 +1,11 @@
 """Tests for watermark detection reports and export provenance."""
 
 import hashlib
-import json
 from datetime import UTC, datetime
 
 import httpx2
 import pytest
+from exar.helpers import canonical_json
 from joserfc import jws
 from joserfc.jwk import OKPKey
 from pydantic import HttpUrl, SecretStr
@@ -18,6 +18,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
+from pydantic_core import from_json, to_json
 
 from hivegent import transparency
 from hivegent.config.llm import InferenceProvider, LlmProviderSettings
@@ -61,7 +62,7 @@ def _verified(
         token, OKPKey.import_key(jwk.model_dump()), algorithms=["Ed25519"]
     )
 
-    return signature.headers(), json.loads(signature.payload)
+    return signature.headers(), from_json(signature.payload)
 
 
 @pytest.mark.parametrize("issuer", [ISSUER, f"{ISSUER}/hivegent"])
@@ -75,7 +76,7 @@ async def test_detection_report_is_verifiable_and_contains_only_a_hash(
             str(request.url) == "https://inference.test/llmhop/proxy/watermark/detect"
         )
         assert request.headers["Authorization"] == "Bearer provider-key"
-        assert json.loads(request.content) == {"text": "marked text"}
+        assert from_json(request.content) == {"text": "marked text"}
 
         return httpx2.Response(
             200,
@@ -99,15 +100,11 @@ async def test_detection_report_is_verifiable_and_contains_only_a_hash(
     assert header["typ"] == "JWT"
     assert claims["iss"] == issuer
     assert claims["detector"] == f"{issuer}/api/v1/transparency/detect"
-    assert "marked text" not in json.dumps(claims)
+    assert "marked text" not in to_json(claims).decode()
 
 
 def _digest(message: object) -> str:
-    canonical = json.dumps(
-        message, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    )
-
-    return hashlib.sha256(canonical.encode()).hexdigest()
+    return hashlib.sha256(canonical_json(message)).hexdigest()
 
 
 def test_export_provenance_names_the_generated_messages_by_digest() -> None:
@@ -123,7 +120,7 @@ def test_export_provenance_names_the_generated_messages_by_digest() -> None:
         id="c1", title="Grüße", messages=messages, provenance=provenance
     )
 
-    exported = json.loads(conversation.model_dump_json(indent=2))
+    exported = from_json(conversation.model_dump_json(indent=2))
     header, claims = _verified(provenance)
 
     assert header["typ"] == transparency.PROVENANCE_TYPE

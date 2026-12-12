@@ -1,6 +1,5 @@
 """Unit tests for the document, search, mutation, and sandbox tools."""
 
-import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import partial
 from pathlib import Path
@@ -18,6 +17,7 @@ from exar.typing import Tool, ToolResult
 from PIL import Image
 from pydantic import TypeAdapter
 from pydantic_ai import RunContext
+from pydantic_core import to_json
 from pydantic_monty import AsyncMonty
 
 from hivegent.agents.tools.explore import (
@@ -604,7 +604,7 @@ class TestJq:
     async def test_a_filter_selects_values_and_none_reports_the_shape(
         self, tmp_path: Path
     ) -> None:
-        (tmp_path / "item.json").write_text(json.dumps({"title": "Hello", "n": 42}))
+        (tmp_path / "item.json").write_bytes(to_json({"title": "Hello", "n": 42}))
         tool = jq(_bare(tmp_path))
 
         selected = await tool(["item.json"], ".title")
@@ -629,7 +629,7 @@ class TestJq:
         self, tmp_path: Path, path: str, expression: str, message: str | None
     ) -> None:
         (tmp_path / "notes.md").write_text("# notes")
-        (tmp_path / "item.json").write_text(json.dumps({"x": 1}))
+        (tmp_path / "item.json").write_bytes(to_json({"x": 1}))
         (tmp_path / "broken.json").write_text("{not json")
 
         with pytest.raises(Retry, match=message):

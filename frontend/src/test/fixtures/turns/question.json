@@ -27,7 +27,7 @@
     {
       "type": "tool-input-delta",
       "toolCallId": "q1",
-      "inputTextDelta": "{\"questions\": [{\"header\": \"Scope\", \"question\": \"Which?\", \"options\": [{\"label\": \"All\"}, {\"label\": \"Some\"}]}]}"
+      "inputTextDelta": "{\"questions\":[{\"header\":\"Scope\",\"question\":\"Which?\",\"options\":[{\"label\":\"All\"},{\"label\":\"Some\"}]}]}"
     },
     {
       "type": "tool-input-available",

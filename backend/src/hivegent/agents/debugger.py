@@ -9,7 +9,6 @@ Findings leave the server only as a report that :class:`LeakCheck` holds
 against the conversation, so nothing concrete from it is repeated verbatim.
 """
 
-import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Sequence
@@ -36,6 +35,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
+from pydantic_core import to_json
 from spellchecker import SpellChecker
 
 from ..config import model_settings
@@ -342,7 +342,7 @@ class DebugDeps:
         return LeakCheck.of(
             (step.text for step in self.steps if step.kind != "model"),
             own=[
-                json.dumps([schema.model_dump() for schema in self.tools]),
+                to_json([schema.model_dump() for schema in self.tools]).decode(),
                 DEBUGGER_INSTRUCTIONS,
                 REPORT_INSTRUCTIONS,
             ],
@@ -544,7 +544,7 @@ def get_tool_schema(ctx: RunContext[DebugDeps], name: str) -> str:
             f"Unknown tool {name!r}, known are: {', '.join(sorted(schemas))}"
         )
 
-    return f"{schema.description}\n\n{json.dumps(schema.parameters, indent=1)}"
+    return f"{schema.description}\n\n{to_json(schema.parameters, indent=1).decode()}"
 
 
 debug_agent = Agent(

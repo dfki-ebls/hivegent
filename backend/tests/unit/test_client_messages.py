@@ -12,13 +12,13 @@ so the next such drift fails here rather than as a 422 in production.
 A compaction is a chat request flagged ``compact``, so the chat route covers it.
 """
 
-import json
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessage, ThinkingPart
+from pydantic_core import from_json, to_json
 
 from hivegent.server.vercel import ChatAdapter
 from hivegent.types import ConversationArchive
@@ -51,7 +51,7 @@ _ASSISTANT_TURN: dict[str, Any] = {
 
 def _via_chat(message: dict[str, Any]) -> list[ModelMessage]:
     body = {"trigger": "submit-message", "id": "c1", "messages": [message]}
-    run_input = ChatAdapter.build_run_input(json.dumps(body).encode())
+    run_input = ChatAdapter.build_run_input(to_json(body))
     return ChatAdapter.load_messages(run_input.messages)
 
 
@@ -91,8 +91,8 @@ def test_a_coerced_approval_is_still_refused(
     fails the whole request rather than releasing a call that asked for a human
     decision, so no accommodation of client parts may relax it.
     """
-    coerced = json.loads(
-        json.dumps(_ASSISTANT_TURN).replace('"approved": true', '"approved": 1')
+    coerced = from_json(
+        to_json(_ASSISTANT_TURN).replace(b'"approved":true', b'"approved":1')
     )
 
     with pytest.raises(ValidationError):

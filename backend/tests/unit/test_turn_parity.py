@@ -9,7 +9,6 @@ regenerated with ``UPDATE_FIXTURES=1``.
 """
 
 import base64
-import json
 import os
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -39,6 +38,7 @@ from pydantic_ai.models.function import (
     DeltaToolCalls,
     FunctionModel,
 )
+from pydantic_core import to_json
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
@@ -208,7 +208,7 @@ def _model(script: Script) -> FunctionModel:
 
 
 def _call(name: str, args: dict[str, Any], id: str) -> DeltaToolCalls:
-    return {0: DeltaToolCall(name, json.dumps(args), tool_call_id=id)}
+    return {0: DeltaToolCall(name, to_json(args).decode(), tool_call_id=id)}
 
 
 def _answered(messages: Sequence[ModelMessage]) -> bool:
@@ -230,8 +230,8 @@ async def _tools(messages: Sequence[ModelMessage]) -> Stream:
         return
 
     yield {
-        0: DeltaToolCall("lookup", json.dumps({"term": "a"}), tool_call_id="c1"),
-        1: DeltaToolCall("lookup", json.dumps({"term": "b"}), tool_call_id="c2"),
+        0: DeltaToolCall("lookup", to_json({"term": "a"}).decode(), tool_call_id="c1"),
+        1: DeltaToolCall("lookup", to_json({"term": "b"}).decode(), tool_call_id="c2"),
     }
 
 
@@ -261,7 +261,7 @@ async def _failing(_messages: Sequence[ModelMessage]) -> Stream:
 async def _cut_off(_messages: Sequence[ModelMessage]) -> Stream:
     """A model failing once a call's input streamed, before the call ran."""
     yield {0: DeltaToolCall("lookup", None, tool_call_id="x1")}
-    yield {0: DeltaToolCall(None, json.dumps({"term": "a"}))}
+    yield {0: DeltaToolCall(None, to_json({"term": "a"}).decode())}
     raise RuntimeError("simulated model failure")
 
 
@@ -354,7 +354,7 @@ def _record(
 
     fixture = _stable({"initial": initial, "chunks": chunks})
     path = _FIXTURES / f"{name}.json"
-    text = json.dumps(fixture, indent=2, ensure_ascii=False) + "\n"
+    text = to_json(fixture, indent=2).decode() + "\n"
 
     if os.environ.get("UPDATE_FIXTURES"):
         path.parent.mkdir(parents=True, exist_ok=True)

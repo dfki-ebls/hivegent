@@ -1,6 +1,5 @@
 """Unit tests for reranker config gating and the search over the document memory."""
 
-import json
 from collections.abc import Collection, Sequence
 from typing import Any
 from uuid import UUID
@@ -17,6 +16,7 @@ from exar.text import LineClip
 from exar.typing import Hit
 from pydantic import SecretStr, ValidationError
 from pydantic_ai import models
+from pydantic_core import from_json
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from hivegent import retrieval
@@ -243,7 +243,7 @@ async def test_openai_embedders_send_the_prefixes_and_request_settings() -> None
     bodies: list[dict[str, Any]] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        body = json.loads(request.content)
+        body = from_json(request.content)
         bodies.append(body)
         data = [
             {"object": "embedding", "index": i, "embedding": [0.0]}

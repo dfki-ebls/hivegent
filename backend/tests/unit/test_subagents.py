@@ -1,6 +1,5 @@
 """Tests for the subagents of a chat turn, delegated to with pydantic-ai-harness."""
 
-import json
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -31,6 +30,7 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.ui.vercel_ai.response_types import BaseChunk, FinishChunk
 from pydantic_ai.usage import RunUsage, UsageLimits
 from pydantic_ai_harness.sub_agents import DelegationTask, SubAgents, TaskOutputPart
+from pydantic_core import to_json
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
@@ -146,7 +146,7 @@ def _model(scripts: dict[str, Script]) -> FunctionModel:
                 yield {
                     index: DeltaToolCall(
                         part.tool_name,
-                        json.dumps(part.args),
+                        to_json(part.args).decode(),
                         tool_call_id=part.tool_call_id,
                     )
                 }
@@ -297,7 +297,7 @@ async def test_a_task_outlives_its_turn_and_wakes_the_conversation(
     shown = await tasks.get_conversation_task_messages(_CONVERSATION, task.id)
 
     # The turn ended on the receipt, and the turn the report woke continued its reply.
-    assert "found it" not in json.dumps(chunks)
+    assert "found it" not in to_json(chunks).decode()
     assert isinstance(reply, ModelResponse) and "found it" in (reply.text or "")
     assert [is_user_request(m) for m in loaded.messages].count(True) == 1
     assert (task.agent_name, task.status, task.outcome) == ("waiter", "finished", "ok")
@@ -335,7 +335,7 @@ async def test_teams_receives_an_auto_backgrounded_report_before_finish(
     )
 
     finish = next(i for i, chunk in enumerate(chunks) if chunk["type"] == "finish")
-    assert "found it" in json.dumps(chunks[:finish])
+    assert "found it" in to_json(chunks[:finish]).decode()
     assert await tasks.list_conversation_tasks(_CONVERSATION) == []
 
 
@@ -426,7 +426,7 @@ async def test_a_waited_task_reports_in_the_same_turn(
     stored = await _stored()
 
     # The report is the call's result, in the turn's own stream, and no report follows as a prompt.
-    assert "found it" in json.dumps(chunks)
+    assert "found it" in to_json(chunks).decode()
     assert any(
         isinstance(part, ToolReturnPart) and "found it" in str(part.content)
         for message in stored

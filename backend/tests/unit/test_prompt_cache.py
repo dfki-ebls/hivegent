@@ -4,7 +4,6 @@ See "Run state appends its changes" in the backend README for why each request
 must extend the previous one and add no user message mid-turn.
 """
 
-import json
 from collections.abc import Iterator, Sequence
 from datetime import date
 from itertools import pairwise
@@ -16,6 +15,7 @@ from pydantic_ai import FunctionToolset, ModelRetry, models
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.usage import UsageLimits
+from pydantic_core import from_json, to_json
 
 from hivegent import llm
 from hivegent.agents.app import chat_agent, turn_usage_limits
@@ -96,7 +96,7 @@ async def test_each_request_extends_the_previous_one(
     replies: list[Payload] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
-        requests.append(json.loads(request.content))
+        requests.append(from_json(request.content))
 
         return httpx2.Response(200, json=replies.pop(0))
 
@@ -183,7 +183,7 @@ async def test_each_request_extends_the_previous_one(
     )
 
     # Each change did reach the model, or the checks below would hold vacuously.
-    sent = json.dumps(requests[-1]["messages"])
+    sent = to_json(requests[-1]["messages"]).decode()
     assert "~/b.md" in sent and "Write mode" in sent and "Today is 2026-01-02." in sent
     assert "failed 3 times in a row" in sent
     assert "most of its 4 model requests" in sent

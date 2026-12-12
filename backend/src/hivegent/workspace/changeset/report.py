@@ -1,13 +1,12 @@
 """What a resolved changeset reports to a person approving it and to the clients following it."""
 
-import json
 from collections.abc import Callable, Sequence
 from hashlib import sha256
 from pathlib import Path
 from typing import assert_never
 
+from exar.helpers import canonical_json
 from exar.memory import digest
-from pydantic_core import to_jsonable_python
 
 from ...tools.changes import (
     MAX_DIFF_CHARS,
@@ -142,7 +141,7 @@ def fingerprint(resolved: Sequence[Resolved], plan: Plan) -> str:
     written = [at(path) for path in plan.written.values()]
     evicted = [unit_files(unit) for unit in plan.evicted]
 
-    return digest(json.dumps(to_jsonable_python((effects, written, evicted))))
+    return digest(canonical_json((effects, written, evicted)).decode())
 
 
 def summarize(resolved: Sequence[Resolved], plan: Plan) -> ChangesetSummary:

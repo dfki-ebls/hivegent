@@ -24,7 +24,6 @@ Public surface:
   model and re-embeds in place when the configured embedding model changes.
 """
 
-import json
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -50,6 +49,7 @@ from exar.memory import Gated
 from exar.policy import Effect
 from exar.typing import Chunk as ParsedChunk
 from exar.typing import Hit, Tool, ToolResult
+from pydantic import JsonValue, TypeAdapter
 from pydantic_ai.embeddings import Embedder
 from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -291,7 +291,8 @@ async def reconcile_index_state() -> None:
     every row in place once the fingerprint of the stored vectors changed.
     The fingerprint names what defines them, a remote model's request options
     included, not where the model is served, its headers, nor the query
-    prefix, which no stored vector holds, and changing its format re-embeds once.  The rebuild commits page by page, which is acceptable only
+    prefix, which no stored vector holds, compared by value so its formatting does
+    not matter.  The rebuild commits page by page, which is acceptable only
     because the lifespan awaits this before the server serves, and an
     interrupted one resumes with the chunks it left without a vector.
     """
@@ -307,14 +308,13 @@ async def reconcile_index_state() -> None:
         request = {}
         batch_size = 1000
 
-    fingerprint = json.dumps(
+    fingerprint = TypeAdapter(JsonValue).validate_python(
         {
             "provider": cfg.provider,
             "model": cfg.model,
             "document_prefix": cfg.document_prefix,
             "request": request,
-        },
-        sort_keys=True,
+        }
     )
 
     if await (await _indexer()).reconcile(fingerprint, batch_size=batch_size):

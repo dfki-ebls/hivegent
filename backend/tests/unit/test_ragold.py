@@ -2,7 +2,6 @@
 
 import hashlib
 import io
-import json
 import os
 from importlib.metadata import version
 from pathlib import Path
@@ -16,6 +15,7 @@ from exar.text import fenced
 from fastapi import HTTPException
 from pydantic import HttpUrl, ValidationError
 from pydantic_ai.ui.vercel_ai.request_types import UIMessage
+from pydantic_core import from_json, to_json
 from starlette.requests import Request
 
 from hivegent.config import settings
@@ -46,8 +46,8 @@ from hivegent.store import User
 from ..conftest import Configure
 from ..helpers import FakeIndex, owned
 
-SCHEMA: dict[str, Any] = json.loads(
-    (Path(__file__).parents[3] / "schemas" / "ragold.json").read_text()
+SCHEMA: dict[str, Any] = from_json(
+    (Path(__file__).parents[3] / "schemas" / "ragold.json").read_bytes()
 )
 _HTTP = Request({"type": "http", "headers": [(b"origin", b"https://hivegent.test")]})
 _REPLIED_AT = "2026-01-02T03:04:05.678Z"
@@ -149,7 +149,7 @@ async def test_archive_matches_the_ragold_schema() -> None:
     _workspace(User("u"))
 
     with await _export(_request()) as archive:
-        data = json.loads(archive.read("annotations.json"))
+        data = from_json(archive.read("annotations.json"))
         jsonschema.validate(
             data, SCHEMA, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
         )
@@ -230,7 +230,7 @@ async def test_ids_are_stable() -> None:
         (_workspace(User(user)) / "notes.md").write_text(notes)
 
         with await _export(request, User(user), conversation) as archive:
-            data = json.loads(archive.read("annotations.json"))
+            data = from_json(archive.read("annotations.json"))
 
         jsonschema.validate(
             data, SCHEMA, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
@@ -502,7 +502,7 @@ async def test_load_reads_a_full_ragold_export() -> None:
     buffer = io.BytesIO()
 
     with ZipFile(buffer, "w") as zip:
-        zip.writestr("annotations.json", json.dumps(archive))
+        zip.writestr("annotations.json", to_json(archive))
 
     dataset = load(buffer)
     [case] = dataset.cases

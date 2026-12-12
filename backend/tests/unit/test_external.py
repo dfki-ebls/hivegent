@@ -1,11 +1,11 @@
 """The operator's SQL databases and HTTP APIs as agent tools: effects, visibility, and boot validation."""
 
-import json
 from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
 from pydantic import ValidationError
+from pydantic_core import to_json
 
 from hivegent.agents.external import DataSource, _api, _database
 from hivegent.config import Settings
@@ -89,7 +89,7 @@ def test_database_instructions_follow_the_language_of_the_run() -> None:
 
 def test_api_offers_its_operations_with_effects(tmp_path: Path) -> None:
     spec = tmp_path / "crm.json"
-    _ = spec.write_text(json.dumps(SPEC))
+    _ = spec.write_bytes(to_json(SPEC))
     config = ApiSettings.model_validate(
         {
             "url": "https://crm.test/v1",

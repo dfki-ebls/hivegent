@@ -1,6 +1,5 @@
 """AI-generated text watermark detection, signed reports and export provenance."""
 
-import json
 import time
 from collections.abc import Collection, Sequence
 from functools import cache
@@ -10,6 +9,7 @@ import httpx2
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from exar.helpers import canonical_json
 from joserfc import jws
 from joserfc.jwk import OKPKey
 from pydantic import Field
@@ -165,7 +165,7 @@ def _sign(config: TransparencySettings, claims: ApiModel, typ: str) -> str:
 
     return jws.serialize_compact(
         {"alg": _ALG, "typ": typ, "kid": key.thumbprint()},
-        json.dumps(payload).encode(),
+        canonical_json(payload),
         key,
         algorithms=[_ALG],
     )
@@ -217,14 +217,7 @@ def sign_provenance(
     digests = [
         _Message(
             id=message.id,
-            sha256=sha256(
-                json.dumps(
-                    message.model_dump(mode="json"),
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                )
-            ),
+            sha256=sha256(canonical_json(message.model_dump(mode="json")).decode()),
         )
         for message in messages
     ]

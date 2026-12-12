@@ -8,13 +8,13 @@ checks the zod schemas and the tool labels and icons against it.  The fixture
 is regenerated with ``UPDATE_FIXTURES=1``.
 """
 
-import json
 import os
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
 from pydantic import TypeAdapter
+from pydantic_core import to_json
 
 from hivegent.agents.capabilities import SANDBOX_FUNCTION_NAMES, TOOL_NAMES
 from hivegent.agents.subagents import DELEGATION_TOOLS
@@ -53,7 +53,7 @@ def test_the_frontend_contract_is_current() -> None:
         "schemas": _schemas(),
         "tools": sorted(TOOL_NAMES | SANDBOX_FUNCTION_NAMES | DELEGATION_TOOLS.keys()),
     }
-    text = json.dumps(contract, indent=2, ensure_ascii=False) + "\n"
+    text = to_json(contract, indent=2).decode() + "\n"
 
     if os.environ.get("UPDATE_FIXTURES"):
         _FIXTURE.write_text(text)

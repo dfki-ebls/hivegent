@@ -1,7 +1,7 @@
 import type { Adapter, ChatInstance } from "chat";
 import { describe, expect, it } from "vitest";
 
-import { ADAPTER_REGISTRY, admits } from "./adapters.js";
+import { ADAPTER_REGISTRY, accepts, admits } from "./adapters.js";
 import type { BridgeConfig } from "./config.js";
 
 describe("teams adapter", () => {
@@ -43,5 +43,22 @@ describe("teams adapter", () => {
 
     expect(() => spec.create({ teams } as BridgeConfig)).toThrow("`oidc`");
     expect(() => spec.create({ oidc } as BridgeConfig)).toThrow("`teams`");
+  });
+});
+
+describe("web adapter", () => {
+  const request = (host: string, origin?: string) =>
+    new Request("http://localhost:3003/api/webhooks/web", {
+      headers: origin === undefined ? { host } : { host, origin },
+    });
+
+  it("takes requests from this machine alone", () => {
+    expect(accepts("web", request("localhost:3003", "http://localhost:5173"))).toBe(true);
+    expect(accepts("web", request("127.0.0.1:3003"))).toBe(true);
+    expect(accepts("web", request("[::1]:3003", "http://[::1]:5173"))).toBe(true);
+    expect(accepts("web", request("localhost:3003", "https://example.com"))).toBe(false);
+    expect(accepts("web", request("localhost:3003", "null"))).toBe(false);
+    expect(accepts("web", request("example.com:3003"))).toBe(false);
+    expect(accepts("teams", request("example.com"))).toBe(true);
   });
 });
