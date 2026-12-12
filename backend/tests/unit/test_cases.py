@@ -9,9 +9,10 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+from cbrkit.io import FileKey
 from cbrkit.model import Changes
 from cbrkit.spec import dumps
-from cbrkit.system import CaseBaseCache, Description, Outcome
+from cbrkit.system import CaseBaseCache, OperationResult, Outcome
 from cbrkit.typing import Remove
 from exar.errors import Retry
 from exar.helpers import get_name
@@ -37,7 +38,7 @@ from hivegent.tools.cases import (
     open_case_base,
     similar_cases,
 )
-from hivegent.tools.cases.casebase import CaseBase, Listing
+from hivegent.tools.cases.casebase import CaseBase, CaseValue, Listing
 from hivegent.tools.changes import (
     ChangeReason,
     ChangeRefused,
@@ -78,8 +79,8 @@ def _host(cache: CaseBaseCache | None = None) -> CaseHost:
 
 
 def _keys(
-    result: ToolResult[Outcome[int | str, JsonValue] | Description],
-) -> list[int | str]:
+    result: ToolResult[OperationResult[FileKey, CaseValue]],
+) -> list[FileKey]:
     """The keys of the cases *result* ranks."""
     assert isinstance(result.data, Outcome)
 
@@ -327,10 +328,10 @@ async def test_staged_duplicate_removal_depends_on_the_whole_folder(
     path = SearchPath.of(tmp_path, "~", policy=Reviewed())
     gateway = Gateway((Root(path),))
     base, listing = await casebase.open_listed((path,), "~/cars", _host())
-    removal = Remove(key="b.json", reason="duplicate")
+    removal = Remove[FileKey](key="b.json", reason="duplicate")
     read = Mock(wraps=casebase.read_bytes_or_retry)
     monkeypatch.setattr(casebase, "read_bytes_or_retry", read)
-    changes = listing.changeset(base, Changes[str, dict[str, int]](items=(removal,)))
+    changes = listing.changeset(base, Changes[FileKey, CaseValue](items=(removal,)))
     read.assert_not_called()
 
     conversation = owned("c1")

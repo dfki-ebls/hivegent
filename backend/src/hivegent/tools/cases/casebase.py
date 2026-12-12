@@ -21,12 +21,20 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from stat import S_ISREG
-from typing import Any
+from typing import Annotated, Any
 
 import anyio
 import anyio.to_thread
 from cbrkit.errors import Error, Unbound
-from cbrkit.io import FOLDER_SUFFIXES, SUFFIXES, is_casebase, members, render
+from cbrkit.io import (
+    FOLDER_SUFFIXES,
+    SUFFIXES,
+    FileGraph,
+    FileKey,
+    is_casebase,
+    members,
+    render,
+)
 from cbrkit.limits import Limits
 from cbrkit.model import Changes
 from cbrkit.spec import Config, Embedders, Models
@@ -34,6 +42,7 @@ from cbrkit.system import CaseBaseCache, Loaded, System, load
 from cbrkit.typing import Casebase
 from exar.errors import Retry
 from exar.tools.common import DEFAULT_EXCLUDE_DIRS, read_bytes_or_retry
+from pydantic import JsonValue, WithJsonSchema
 from pydantic_core import to_json
 
 from ..base import (
@@ -53,6 +62,7 @@ __all__ = [
     "Bindings",
     "CaseBase",
     "CaseHost",
+    "CaseValue",
     "Listing",
     "host_limits",
     "matches_revision",
@@ -102,6 +112,11 @@ class Bindings:
         return EMBEDDER if EMBEDDER in self.embedders else None
 
 
+type CaseValue = Annotated[
+    JsonValue | Mapping[str, Any] | FileGraph, WithJsonSchema({})
+]
+"""The tool publishes one JSON value, including for native records and graphs."""
+
 type Bind = Callable[[], Awaitable[Bindings]]
 """Gets the bindings of the host when a call needs them."""
 
@@ -133,11 +148,11 @@ class CaseBase:
     """
 
     path: str
-    system: System[int | str, Any]
-    loaded: Loaded[Any]
+    system: System[FileKey, CaseValue]
+    loaded: Loaded[CaseValue]
 
     @property
-    def cases(self) -> Casebase[int | str, Any]:
+    def cases(self) -> Casebase[FileKey, CaseValue]:
         """The cases by their keys."""
         return self.loaded.cases
 
@@ -150,13 +165,6 @@ class CaseBase:
     def graphs(self) -> bool:
         """Whether its cases are graphs."""
         return self.config.source.graphs
-
-    def query_schema(self) -> dict[str, Any]:
-        """The JSON Schema of a query, listing the values of a categorical attribute and the range of a number, empty for graphs.
-
-        It is built once per loaded case base, so a call may block for the first one.
-        """
-        return self.loaded.query_schema()
 
 
 type _Stats = tuple[tuple[str, ContentStat | None], ...]
@@ -225,11 +233,6 @@ class Listing:
 
         return CaseRevision(self.canonical, sha256(to_json(self.key())).hexdigest())
 
-    @property
-    def name(self) -> str:
-        """The name of the case base file or folder."""
-        return self.absolute.name
-
     def _read(self, path: Path) -> bytes:
         """The content of the regular file *path* below the search path, following no symlink.  Blocking."""
         sp = self.search_path
@@ -247,33 +250,31 @@ class Listing:
         return {name: self._read(path) for name, (path, _) in self.files.items()}
 
     def changeset(
-        self, case_base: CaseBase, changes: Changes[Any, Any]
+        self, case_base: CaseBase, changes: Changes[FileKey, CaseValue]
     ) -> Changeset[str]:
         """Render the patch and compare only files it may replace.  Blocking."""
         # A single file needs its original bytes to preserve untouched records.
         original = None if self.folder else self._read(self.absolute)
-        root = Path(self.name)
+        root = Path(self.absolute.name)
         rendered = render(
             root, case_base.config.source, case_base.cases, changes.patch(None), original
         )
         operations: list[Operation[str]] = []
 
         for path, data in sorted(rendered.items()):
-            name = path.relative_to(root).as_posix() if self.folder else self.name
+            name = path.relative_to(root).as_posix() if self.folder else root.name
             target = f"{self.canonical}/{name}" if self.folder else self.canonical
-            before = self.files.get(name)
 
-            if data is None:
-                if before is not None:
-                    operations.append(Delete(target, before[1]))
-            elif before is None:
-                operations.append(Write(target, data.decode(), "create"))
-            else:
-                member, stat = before
-                current = self._read(member) if original is None else original
+            match data, self.files.get(name):
+                case None, (_, stat):
+                    operations.append(Delete(target, stat))
+                case bytes(), None:
+                    operations.append(Write(target, data.decode(), "create"))
+                case bytes(), (member, stat):
+                    current = self._read(member) if original is None else original
 
-                if current != data:
-                    operations.append(Write(target, data.decode(), "replace", stat))
+                    if current != data:
+                        operations.append(Write(target, data.decode(), "replace", stat))
 
         reasons = tuple(
             ChangeReason(change.op, change.key, change.reason)
@@ -364,7 +365,8 @@ async def open_listed(
     """
     bound = await host.bind()
 
-    def build(listing: Listing) -> tuple[Loaded[Any], System[Any, Any]]:
+    def build() -> tuple[CaseBase, Listing]:
+        listing = _listing(paths, path, host.limits)
         loaded = load(
             listing.read,
             folder=listing.folder,
@@ -374,19 +376,16 @@ async def open_listed(
             key=listing.key(),
         )
 
-        return loaded, System.from_loaded(
-            loaded, bound.embedders, bound.models, host.limits
-        )
+        system = System.from_loaded(loaded, bound.embedders, bound.models, host.limits)
+
+        return CaseBase(listing.canonical, system, loaded), listing
 
     try:
-        listing = await anyio.to_thread.run_sync(_listing, paths, path, host.limits)
-        loaded, system = await anyio.to_thread.run_sync(build, listing)
+        return await anyio.to_thread.run_sync(build)
     except Unbound as exc:
         raise Retry(_unbound(path, exc)) from exc
     except Error as exc:
         raise Retry(f"'{path}' cannot be read as a case base: {exc}") from exc
-
-    return CaseBase(listing.canonical, system, loaded), listing
 
 
 async def open_case_base(

@@ -5,15 +5,10 @@ Its configuration is inferred from its data in memory (see
 :mod:`hivegent.tools.cases`), so reading and querying one write nothing.
 """
 
-from typing import Any
-
 import anyio.to_thread
 from cbrkit.errors import Error
-from cbrkit.io import malformed
 from cbrkit.model import Hit
-from cbrkit.model.graph import from_dict
-from cbrkit.system import System, operations
-from cbrkit.typing import Float
+from cbrkit.system import RETRIEVE
 from exar.errors import Retry
 from fastapi import APIRouter, HTTPException
 from pydantic import Field, JsonValue, ValidationError
@@ -76,7 +71,7 @@ class CaseQueryResponse(ApiModel, frozen=True):
     )
 
 
-def _match(hit: Hit[Any, Any, Float]) -> CaseMatch:
+def _match[V](hit: Hit[Key, V]) -> CaseMatch:
     return Hit(
         key=hit.key,
         value=to_jsonable_python(hit.value),
@@ -87,15 +82,6 @@ def _match(hit: Hit[Any, Any, Float]) -> CaseMatch:
 
 def _bad_request(exc: Error | Retry) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
-
-
-def _record(system: System[Any, Any], query: dict[str, JsonValue]) -> dict[str, Any]:
-    """The record query as the typed model of the case base validates it, which leaves out the attributes that it does not name."""
-    request = next(op.request for op in operations(system) if op.name == "retrieve")
-
-    return request.model_validate({"query": query}).model_dump(exclude_unset=True)[
-        "query"
-    ]
 
 
 def _paths(user: User) -> tuple[SearchPath, ...]:
@@ -122,29 +108,37 @@ async def query_case_base(
     system = case_base.system
 
     try:
-        query, text = await example(
+        query, query_key = await example(
             paths, host.limits, request.query, request.query_path, request.query_key
         )
-        key = None if text is None else system.key_adapter.validate_python(text)
+        arguments = RETRIEVE.bind(system).arguments(
+            {"query": query, "key": query_key, "limit": request.limit, "explain": True}
+        )
 
-        if query is not None:
-            with malformed("query"):
-                query = from_dict(query) if case_base.graphs else _record(system, query)
-
-        # Ranked by the snapshot shown below, so a concurrent edit cannot pair them.
-        ranking = await system.retrieve(query, key, request.limit, explain=True)
+        # Rank and display the query from the same snapshot.
+        ranking = await system.retrieve(**arguments)
     except (Retry, Error) as exc:
         raise _bad_request(exc) from exc
     except ValidationError as exc:
-        raise HTTPException(
-            status_code=400, detail="query_key is no key of the case base"
-        ) from exc
+        detail = (
+            "query_key is no key of the case base"
+            if any(error["loc"] == ("key",) for error in exc.errors())
+            else f"Malformed query: {exc}"
+        )
 
-    shown = query if key is None else case_base.cases.get(key)
+        raise HTTPException(status_code=400, detail=detail) from exc
+
+    shown = None
+
+    if case_base.graphs:
+        key = arguments["key"]
+        shown = to_jsonable_python(
+            arguments["query"] if key is None else case_base.cases.get(key)
+        )
 
     return CaseQueryResponse(
         matches=[_match(hit) for hit in ranking.hits],
-        query=to_jsonable_python(shown) if case_base.graphs else None,
+        query=shown,
     )
 
 
@@ -152,7 +146,7 @@ async def query_case_base(
 async def get_case_base(filepath: str, user: CurrentUser) -> CaseBaseResponse:
     """A case base with the configuration inferred from its data."""
     case_base = await _open(_paths(user), filepath, case_host())
-    query_schema = await anyio.to_thread.run_sync(case_base.query_schema)
+    query_schema = await anyio.to_thread.run_sync(case_base.loaded.query_schema)
 
     return CaseBaseResponse(
         path=case_base.path,

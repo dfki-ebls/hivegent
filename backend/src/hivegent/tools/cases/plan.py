@@ -7,11 +7,11 @@ user approves exactly the files that change.
 """
 
 from collections.abc import Mapping
-from typing import Any
 
 import anyio
 import anyio.to_thread
 from cbrkit.errors import Error
+from cbrkit.io import FileKey
 from cbrkit.model import Changes
 from exar.cbrkit import CaseBaseTool, Resolved, case_base_tools
 from exar.errors import Retry
@@ -20,7 +20,7 @@ from exar.tools import as_tool
 
 from ..base import SearchPath
 from ..changeset import CommitChanges, changes_report
-from .casebase import CaseHost, open_listed
+from .casebase import CaseHost, CaseValue, open_listed
 
 __all__ = ["case_changes"]
 
@@ -60,7 +60,7 @@ def case_changes(
     *,
     commit: CommitChanges,
     host: CaseHost,
-) -> list[CaseBaseTool[Any]]:
+) -> list[CaseBaseTool[CaseValue]]:
     """The tools that store accepted solutions in a case base below *paths* and review its cases, merging or removing those it does not need.
 
     Args:
@@ -69,7 +69,7 @@ def case_changes(
         host: What the case bases and the run may cost, the models they are bound to, and where they are kept.
     """
 
-    async def resolve(path: str) -> Resolved[Any]:
+    async def resolve(path: str) -> Resolved[CaseValue]:
         case_base, listing = await open_listed(paths, path, host)
         source = case_base.config.source
 
@@ -80,7 +80,7 @@ def case_changes(
                 "files of records and folders of JSON files can."
             )
 
-        async def write(changes: Changes[Any, Any]) -> str:
+        async def write(changes: Changes[FileKey, CaseValue]) -> str:
             try:
                 changeset = await anyio.to_thread.run_sync(
                     listing.changeset, case_base, changes
