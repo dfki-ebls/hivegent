@@ -94,6 +94,8 @@ export const parseOriginal: {
       RETURN_DOM_FRAGMENT: true,
     });
 
+    if (!html) throw new Error("Could not sanitize the document preview.");
+
     for (const link of html.querySelectorAll("a")) {
       link.target = "_blank";
       link.rel = "noopener noreferrer";
