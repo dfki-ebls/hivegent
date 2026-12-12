@@ -20,7 +20,7 @@ from concurrent.futures import Executor
 from dataclasses import replace
 from functools import cache, partial
 from pathlib import PurePosixPath
-from typing import Any, Protocol
+from typing import Protocol
 from urllib.parse import urlsplit
 
 from exar.ingest import (
@@ -63,6 +63,7 @@ from exar.ingest import (
 from exar.typing import Chunker, Parsed, Parser, SyncParser
 
 from ..config import model_settings, reveal
+from ..config.compute import PipelineOption
 from ..plugins.loader import LoadedPlugin, merge
 from ..shared.formats import LLM_MEDIA_TYPES
 from ..shared.l10n import Localized
@@ -206,7 +207,7 @@ HOST = Host(
 """What the server tells every pipeline it builds."""
 
 
-def _registry[R: Pipeline[Any]](
+def _registry[R: ChunkerPipeline | ConverterPipeline](
     kind: str,
     built_in: Mapping[str, R],
     contributed: Callable[[LoadedPlugin], Mapping[str, R]],
@@ -226,9 +227,12 @@ def _registry[R: Pipeline[Any]](
     return Registry(registry)
 
 
+type _Options = Mapping[str, PipelineOption]
+
+
 # The LLM pipelines import the LLM clients on use, which read the full
 # settings that the registries leave out.
-def _vision(options: Mapping[str, Any], host: Host) -> Parser:
+def _vision(options: _Options, host: Host) -> Parser:
     from .vision import VisionParser
 
     return configure(VisionParser, options, host)
@@ -245,21 +249,21 @@ class _Component[A, R](Protocol):
 
 
 def _light[A, R](
-    cls: type[_Component[A, R]], /, **defaults: object
-) -> Callable[[Mapping[str, Any], Host], Offloaded[A, R]]:
+    cls: type[_Component[A, R]], /, **defaults: PipelineOption
+) -> Callable[[_Options, Host], Offloaded[A, R]]:
     """The :func:`offloaded` *cls* of a cheap component, which runs in `LIGHT_POOL`."""
     build = offloaded(cls, **defaults)
 
     return lambda options, host: build(options, replace(host, executor=LIGHT_POOL))
 
 
-def _coref(options: Mapping[str, Any], host: Host) -> Chunker:
+def _coref(options: _Options, host: Host) -> Chunker:
     from .coref import MarkdownCoref
 
     return configure(MarkdownCoref, options, host)
 
 
-def _slumber(options: Mapping[str, Any], host: Host) -> Chunker:
+def _slumber(options: _Options, host: Host) -> Chunker:
     # Imported on use, since chonkie is too heavy for listing the pipelines.
     from .slumber import Slumber
 
@@ -496,8 +500,8 @@ class PipelineInfo(ApiModel, frozen=True):
 _AUTO = Localized(en="Auto", de="Automatisch")
 
 
-def _listing(
-    registry: Registry[Pipeline[Any]], auto: Localized[str]
+def _listing[T](
+    registry: Registry[Pipeline[T]], auto: Localized[str]
 ) -> list[PipelineInfo]:
     """The installed pipelines of *registry*, AUTO first, without importing them."""
     return [
@@ -744,10 +748,10 @@ async def prepare_pipelines() -> None:
     await _prepare("chunking", CHUNKERS, get_chunker)
 
 
-def _check_options(
+def _check_options[T](
     stage: str,
-    registry: Registry[Pipeline[Any]],
-    options: Mapping[str, Mapping[str, Any]],
+    registry: Registry[Pipeline[T]],
+    options: Mapping[str, _Options],
 ) -> None:
     for name, values in options.items():
         registration = registry.get(name)

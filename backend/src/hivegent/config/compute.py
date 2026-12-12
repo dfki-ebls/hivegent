@@ -1,6 +1,6 @@
 """Settings of the worker pools and of the document processing pipelines."""
 
-from typing import Any
+from datetime import date, datetime, time
 
 from exar.ingest import Device
 from pydantic import Field, PositiveFloat, PositiveInt
@@ -14,8 +14,14 @@ __all__ = [
     "IsolationSettings",
     "JobSettings",
     "OcrSettings",
+    "PipelineOption",
     "RemoteOcrSettings",
 ]
+
+
+type _Scalar = str | int | float | bool | datetime | date | time | None
+type PipelineOption = _Scalar | list[PipelineOption] | dict[str, PipelineOption]
+"""A value from TOML or the JSON environment override, validated by the pipeline."""
 
 
 class ComputeSettings(Section):
@@ -133,7 +139,7 @@ class ConversionSettings(Section):
     """
 
     ocr: OcrSettings = OcrSettings()
-    pipelines: dict[str, dict[str, Any]] = {}
+    pipelines: dict[str, dict[str, PipelineOption]] = {}
     extract_assets: bool = True
     extract_macros: bool = True
 
@@ -146,7 +152,7 @@ class ChunkingSettings(Section):
     The boot validates them against each chunker's fields.
     """
 
-    pipelines: dict[str, dict[str, Any]] = {}
+    pipelines: dict[str, dict[str, PipelineOption]] = {}
 
 
 class JobSettings(Section):

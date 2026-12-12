@@ -7,7 +7,7 @@ identity table lives in that table's own module (:mod:`.users`,
 
 from typing import Any
 
-from sqlalchemy import CursorResult, Result
+from sqlalchemy import ColumnElement, CursorResult, Result
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,7 +36,7 @@ async def ensure_row(s: AsyncSession, model: type[Base], /, **values: Any) -> No
     await s.execute(pg_insert(model).values(**values).on_conflict_do_nothing())
 
 
-def stem_subtree_filter(prefix: str):
+def stem_subtree_filter(prefix: str) -> ColumnElement[bool]:
     """WHERE matching stems strictly below *prefix* (``prefix/...``).
 
     Deliberately excludes ``stem_path == prefix`` itself: a stem equal to a
