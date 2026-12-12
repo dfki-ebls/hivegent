@@ -76,8 +76,9 @@ from pydantic_ai.capabilities import (
     WrapToolExecuteHandler,
     WrapToolValidateHandler,
 )
-from pydantic_ai.messages import ToolCallPart
+from pydantic_ai.messages import ToolCallPart, ToolReturn
 from pydantic_ai.tools import RunContext, ToolDefinition
+from pydantic_ai.ui.vercel_ai.response_types import DataChunk
 from pydantic_ai_harness import ToolOutputLimits
 from pydantic_ai_harness.tool_output_limits import (
     GREP_TOOL_NAME,
@@ -158,7 +159,7 @@ HOST_GATE = EffectGate[UserDeps](_tool_policy)
 """The gate for agent, debug and MCP listings, execution and deferred approval."""
 
 
-def _run_language(ctx: RunContext[Any]) -> Language:
+def _run_language[D](ctx: RunContext[D]) -> Language:
     """The run's own language where its deps carry one, else the request's.
 
     The guards ride on every agent, including ``title_agent``, whose runs have
@@ -170,7 +171,7 @@ def _run_language(ctx: RunContext[Any]) -> Language:
     return current_language()
 
 
-def _incomplete_tool_call(ctx: RunContext[Any], max_tokens: int | None) -> str:
+def _incomplete_tool_call[D](ctx: RunContext[D], max_tokens: int | None) -> str:
     return Localized(
         en=(
             f"Model token limit ({max_tokens or 'provider default'}) exceeded "
@@ -184,7 +185,7 @@ def _incomplete_tool_call(ctx: RunContext[Any], max_tokens: int | None) -> str:
     )[_run_language(ctx)]
 
 
-def max_images(ctx: RunContext[Any]) -> int | None:
+def max_images[D](ctx: RunContext[D]) -> int | None:
     """The image cap of the run's model, the global one without a model config."""
     llm = ctx.deps.llm if isinstance(ctx.deps, UserDeps) else None
 
@@ -216,7 +217,7 @@ See "Budgets of a turn" in the README.
 """
 
 
-class EnglishToolCalls(AbstractCapability[Any]):
+class EnglishToolCalls[D](AbstractCapability[D]):
     """Validate and execute every tool call in the default language.
 
     Tool results and retries are read by the model alone, and the workspace,
@@ -226,9 +227,10 @@ class EnglishToolCalls(AbstractCapability[Any]):
     tool starts included.
     """
 
+    @override
     async def wrap_tool_validate(
         self,
-        ctx: RunContext[Any],
+        ctx: RunContext[D],
         *,
         call: ToolCallPart,
         tool_def: ToolDefinition,
@@ -239,9 +241,10 @@ class EnglishToolCalls(AbstractCapability[Any]):
         with use_language(DEFAULT_LANGUAGE):
             return await handler(args)
 
+    @override
     async def wrap_tool_execute(
         self,
-        ctx: RunContext[Any],
+        ctx: RunContext[D],
         *,
         call: ToolCallPart,
         tool_def: ToolDefinition,
@@ -380,7 +383,7 @@ class ConversationSpill(ToolOutputLimits[UserDeps]):
         tool_def: ToolDefinition,
         args: ValidatedToolArgs,
         result: Any,
-    ) -> Any:
+    ) -> ToolReturn[Any]:
         """Wrap the typed data in the chunk the client receives, then bound both channels."""
         returned = with_data_chunk(result, call.tool_call_id)
         unpacked = from_return(returned)
@@ -397,18 +400,18 @@ class ConversationSpill(ToolOutputLimits[UserDeps]):
         if reduced is bounded and not too_large:
             return returned
 
+        text = str(reduced.return_value)
+
         if reduced is not bounded and (data := await self._data(call, chunk)):
-            reduced = replace(reduced, return_value=f"{reduced.return_value}\n\n{data}")
+            text = f"{text}\n\n{data}"
 
         return replace(
             returned,
-            return_value=as_return(
-                replace(unpacked, text=str(reduced.return_value))
-            ).return_value,
+            return_value=as_return(replace(unpacked, text=text)).return_value,
             metadata=None if too_large else chunk,
         )
 
-    async def _data(self, call: ToolCallPart, chunk: object) -> str | None:
+    async def _data(self, call: ToolCallPart, chunk: DataChunk | None) -> str | None:
         """Save the structured data of a spilled result as JSON, returning the note naming it.
 
         ``None`` without a store, without structured data, or when the data
@@ -426,12 +429,13 @@ class ConversationSpill(ToolOutputLimits[UserDeps]):
         except Retry:
             return None
 
-        parts = chunk.data if isinstance(chunk.data, list | tuple) else (chunk.data,)
-        count = (
-            f", {len(parts)} {plural(len(parts), 'entry', 'entries')}"
-            if isinstance(chunk.data, list | tuple)
-            else ""
-        )
+        if isinstance(chunk.data, list | tuple):
+            parts = chunk.data
+            count = f", {len(parts)} {plural(len(parts), 'entry', 'entries')}"
+        else:
+            parts = (chunk.data,)
+            count = ""
+
         clipped = (
             " The tool had already cut it short of what was asked for,"
             " so raise its limit or narrow the request for the rest."
@@ -446,7 +450,7 @@ class ConversationSpill(ToolOutputLimits[UserDeps]):
         )
 
 
-def _fence_instructions(ctx: RunContext[Any], tag: str) -> str:
+def _fence_instructions[D](ctx: RunContext[D], tag: str) -> str:
     return FENCE_INSTRUCTIONS[_run_language(ctx)].format(tag=tag)
 
 

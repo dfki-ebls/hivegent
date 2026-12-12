@@ -22,7 +22,7 @@ from exar.errors import Conflict, Retry
 from exar.pydantic_ai import Read, ToolNote, ToolOptions, latest_read
 from exar.text import replace_once
 from exar.tools import effect, retry_on
-from exar.typing import Tool, Update
+from exar.typing import Update
 from pydantic import Field
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelMessage
@@ -31,7 +31,7 @@ from ...config import model_settings
 from ...db.conversations import HIDDEN_KEY
 from ...db.memory import memory_fits, user_memory
 from ...store import User
-from ..common import AgentTools, Hooked, UserDeps
+from ..common import AgentTools, ToolEntry, UserDeps
 
 __all__ = [
     "MEMORY_NOTE",
@@ -159,11 +159,11 @@ async def write_memory(
     )
 
 
-def memory_tools(ctx: RunContext[UserDeps]) -> list[Tool | Hooked]:
+def memory_tools(ctx: RunContext[UserDeps]) -> list[ToolEntry]:
     """The tools of the user's persistent memory, the same for every run."""
     return [
         read_memory,
-        Hooked(write_memory, ToolOptions(args_validator=validate_memory_write)),
+        ToolOptions(write_memory, args_validator=validate_memory_write),
     ]
 
 

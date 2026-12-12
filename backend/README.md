@@ -991,7 +991,10 @@ A tool is a plain typed async function with the conventions of `exar.tools`: a f
 Generic wording, the descriptions of arguments and the rendering of results, is exar's default and is never repeated here, so the tools that follow migrate the same way.
 It returns an `exar.typing.ToolResult[T]` built as `ToolResult(data=..., text=...)`, or a plain string where the text is all there is, and its `text` is the compact text the model reads, with its `files` after it, and whose `data` is the typed data a program and the client receive, so the two channels need no envelope of their own and no adapter.
 `T` names that data, which pydantic-ai publishes as the return schema the sandbox declares, and `agents.guards.ConversationSpill` wraps it into the `data-tool-output` chunk stamped with the call's id (`agents.output.with_data_chunk`).
-`agents.common.AgentTools` builds a feature's tools per run from the run's deps and serves them through `exar.pydantic_ai.toolset` with their effects as metadata, which `HOST_GATE` holds to `host_policy`, installing the per-call hooks a tool declares by wrapping it with its `exar.pydantic_ai.ToolOptions` in `Hooked` (an argument validator, a `prepare` hook) and the typed `ToolFlags` of the host (gateway, people-only, seeing) as one metadata entry that `host_policy` and the guards read back with `flags_of`, while `static_tools` lists their definitions once, as a probe principal (`auth.PROBE`) in `write` mode is offered them, so nothing built for listing can be called.
+`agents.common.AgentTools` builds each feature's tools for the run and serves them through `exar.pydantic_ai.toolset`.
+A feature can supply an argument validator or a prepare hook with `ToolOptions`.
+The toolset records the effect and the host's `ToolFlags` for each tool, which `host_policy` and the guards read with `flags_of`.
+`static_tools` lists the definitions offered to a probe principal (`auth.PROBE`) in write mode and keeps no callable from that run.
 `AgentTools.build` builds a run's tools for every surface, the agents and their subagents, the sandbox, MCP, and the debug console, and `HOST_GATE` holds them to the run's policy (`UserDeps.policy`).
 The MCP endpoint serves the same tools under `guards.DIRECT_CALL`, which includes the shared gate.
 `exar.mcp.Confirmations` binds a retry to the reviewed changes.

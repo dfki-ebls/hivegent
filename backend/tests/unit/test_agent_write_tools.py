@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from exar.errors import Retry
 from exar.helpers import get_name
+from exar.pydantic_ai import ToolOptions
 from exar.typing import Tool
 from pydantic_ai import DeferredToolRequests, RunContext
 from pydantic_ai.exceptions import ApprovalRequired, ModelRetry
@@ -23,7 +24,7 @@ import hivegent.agents.tools.python as python_tools
 from hivegent import staging
 from hivegent.agents import invoke_agent_tool
 from hivegent.agents.approval import approval_metadata
-from hivegent.agents.common import Hooked, UserDeps, probe_context
+from hivegent.agents.common import UserDeps, probe_context
 from hivegent.agents.tools.write import (
     program_writes,
     retain_awaited_changes,
@@ -54,13 +55,15 @@ from tests.helpers import FakeIndex, doc, owned, run_context
 
 def _tool(deps: UserDeps, name: str) -> Tool:
     """The write tool *name* of a run over *deps*."""
-    deps = replace(deps, mode="write")
-    tools = [
-        item.func if isinstance(item, Hooked) else item
-        for item in write_tools(run_context(deps))
-    ]
+    ctx = run_context(replace(deps, mode="write"))
 
-    return partial({get_name(tool): tool for tool in tools}[name], run_context(deps))
+    for entry in write_tools(ctx):
+        tool = entry.tool if isinstance(entry, ToolOptions) else entry
+
+        if get_name(tool) == name:
+            return partial(tool, ctx)
+
+    raise KeyError(name)
 
 
 @pytest.fixture()

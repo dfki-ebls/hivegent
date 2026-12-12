@@ -11,7 +11,6 @@ from typing import Literal, LiteralString, Self, TypedDict, override
 import anyio
 import anyio.to_thread
 from exar.agents import RunConfig
-from exar.helpers import get_name
 from exar.memory.mounts import Mount
 from exar.pydantic_ai import ToolOptions, definition_action, run_context, toolset
 from exar.tools.web import WebSession
@@ -60,9 +59,9 @@ __all__ = [
     "AgentTools",
     "CompletionRefused",
     "Completions",
-    "Hooked",
     "PrefixRunKwargs",
     "RunPrefix",
+    "ToolEntry",
     "ToolFactory",
     "UserDeps",
     "probe_context",
@@ -435,23 +434,10 @@ SELF_BOUNDED = math.inf
 """The timeout of a tool that bounds itself, which ``None`` would leave to its toolset's."""
 
 
-@dataclass(frozen=True, slots=True)
-class Hooked:
-    """A plain tool with pydantic-ai's per-call hooks, which :class:`AgentTools` installs.
+type ToolEntry = Tool | ToolOptions[UserDeps]
+"""A tool offered by a feature, optionally with its own hooks and metadata."""
 
-    Args:
-        func: The tool.
-        options: Its hooks, such as an argument validator,
-            which refuses what the tool would refuse or asks per call
-            before the call is put in front of the user.
-            :class:`AgentTools` adds the host's metadata.
-    """
-
-    func: Tool
-    options: ToolOptions[UserDeps] = field(default_factory=ToolOptions[UserDeps])
-
-
-type ToolFactory = Callable[[RunContext[UserDeps]], Sequence[Tool | Hooked]]
+type ToolFactory = Callable[[RunContext[UserDeps]], Sequence[ToolEntry]]
 """Builds the tools of a feature for one run, closing over the run's deps."""
 
 
@@ -490,29 +476,11 @@ class AgentTools:
     def build(self, ctx: RunContext[UserDeps], /) -> FunctionToolset[UserDeps]:
         """The toolset of the tools of the run *ctx*, which every caller builds them by.
 
-        Built by `exar.pydantic_ai.toolset`, with the effect of each tool as
-        its metadata, which ``guards.HOST_GATE`` decides on.  The hooks of
-        :class:`Hooked` and the :class:`~hivegent.agents.policy.ToolFlags` of
-        each tool are its options, and a `exar.errors.Retry` of a validator
-        becomes a ``ModelRetry`` like one of its tool.
+        The hooks of each `ToolOptions` run alongside the host's policy,
+        which reads `ToolFlags` from the tool metadata.
         """
-        items = [
-            item if isinstance(item, Hooked) else Hooked(func=item)
-            for item in self.factory(ctx)
-        ]
-        options = {
-            get_name(item.func): replace(
-                item.options,
-                metadata={
-                    **item.options.metadata,
-                    **self.metadata(get_name(item.func)),
-                },
-            )
-            for item in items
-        }
-
         return toolset(
-            (item.func for item in items), options=options, timeout=self.timeout
+            self.factory(ctx), tool_metadata=self.metadata, timeout=self.timeout
         )
 
     def metadata(self, name: str) -> dict[str, JsonEntry]:

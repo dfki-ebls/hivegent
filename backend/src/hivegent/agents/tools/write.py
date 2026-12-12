@@ -58,7 +58,7 @@ from ...tools.mutations import (
 from ...tools.python import is_python_script
 from ...workspace.operations import Root
 from ..approval import approved_changes, ask
-from ..common import AgentTools, Hooked, UserDeps
+from ..common import AgentTools, ToolEntry, UserDeps
 
 __all__ = [
     "ProgramWrites",
@@ -274,7 +274,7 @@ def _offer_apply_changes(
     )
 
 
-def write_tools(ctx: RunContext[UserDeps]) -> list[Tool | Hooked]:
+def write_tools(ctx: RunContext[UserDeps]) -> list[ToolEntry]:
     """The tools that change files through the gateway, for one run.
 
     Each one authorizes the changeset it will commit, and ``apply_changes`` is offered only where a program's
@@ -295,7 +295,7 @@ def write_tools(ctx: RunContext[UserDeps]) -> list[Tool | Hooked]:
         write_document(paths, hint=_run_python_pointer, commit=commit),
         move_documents(paths, commit=commit),
         delete_documents(paths, commit=commit),
-        Hooked(_apply_changes(gateway), ToolOptions(prepare=_offer_apply_changes)),
+        ToolOptions(_apply_changes(gateway), prepare=_offer_apply_changes),
     ]
 
 

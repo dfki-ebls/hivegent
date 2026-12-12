@@ -57,7 +57,6 @@ from ..common import (
     AgentTools,
     CompletionRefused,
     Completions,
-    Hooked,
     UserDeps,
     probe_context,
 )
@@ -398,9 +397,9 @@ async def validate_run_python(
     _ = validate_program_source(code, script_path, args)
 
 
-def python_tools(ctx: RunContext[UserDeps]) -> list[Tool | Hooked]:
+def python_tools(ctx: RunContext[UserDeps]) -> list[ToolOptions[UserDeps]]:
     """The ``run_python`` tool, for one run."""
-    return [Hooked(_run_python(ctx), ToolOptions(args_validator=validate_run_python))]
+    return [ToolOptions(_run_python(ctx), args_validator=validate_run_python)]
 
 
 python_toolset = AgentTools(factory=python_tools, gateway=True, timeout=SELF_BOUNDED)

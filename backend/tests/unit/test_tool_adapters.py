@@ -9,7 +9,7 @@ from exar.pydantic_ai import ToolOptions, from_return
 from exar.pydantic_ai.guards import LenientArguments
 from exar.tools import effect
 from exar.tools.batch import batch_field
-from exar.typing import Tool, ToolResult
+from exar.typing import ToolResult
 from pydantic_ai import ApprovalRequired, FunctionToolset, RunContext
 from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tool_manager import ToolManager
@@ -17,7 +17,7 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.ui.vercel_ai.response_types import BaseChunk
 from pydantic_core import from_json
 
-from hivegent.agents.common import AgentTools, Hooked, UserDeps, run_context
+from hivegent.agents.common import AgentTools, ToolEntry, UserDeps, run_context
 from hivegent.agents.guards import HOST_GATE
 from hivegent.agents.output import ToolOutputChunk, with_data_chunk
 from hivegent.agents.policy import HOST_FLAGS, ToolFlags
@@ -51,8 +51,8 @@ def _offer_nothing(
     return None
 
 
-def _tools(ctx: RunContext[UserDeps]) -> list[Tool | Hooked]:
-    return [echo, save, Hooked(look, ToolOptions(prepare=_offer_nothing))]
+def _tools(ctx: RunContext[UserDeps]) -> list[ToolEntry]:
+    return [echo, save, ToolOptions(look, prepare=_offer_nothing)]
 
 
 def _context() -> RunContext[UserDeps]:
