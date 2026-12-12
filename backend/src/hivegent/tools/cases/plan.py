@@ -12,7 +12,6 @@ from typing import Any
 import anyio
 import anyio.to_thread
 from cbrkit.errors import Error
-from cbrkit.io import render
 from cbrkit.model import Changes
 from exar.cbrkit import CaseBaseTool, Resolved, case_base_tools
 from exar.errors import Retry
@@ -20,7 +19,6 @@ from exar.helpers import effect_of
 from exar.tools import as_tool
 
 from ..base import SearchPath
-from ..changes import ChangeReason, Changeset
 from ..changeset import CommitChanges, changes_report
 from .casebase import CaseHost, open_listed
 
@@ -83,29 +81,12 @@ def case_changes(
             )
 
         async def write(changes: Changes[Any, Any]) -> str:
-            # The planned files are compared with what the stats of the listing name,
-            # so a change made since is refused on commit.
-            files = await anyio.to_thread.run_sync(listing.read)
-
             try:
-                rendered = await anyio.to_thread.run_sync(
-                    render,
-                    listing.name,
-                    source,
-                    case_base.cases,
-                    changes.patch(None),
-                    None if source.folder else files[listing.name].data,
+                changeset = await anyio.to_thread.run_sync(
+                    listing.changeset, case_base, changes
                 )
             except Error as exc:
                 raise Retry(f"'{case_base.path}' refused the run: {exc}") from exc
-
-            changeset = Changeset(
-                tuple(listing.operations(files, rendered)),
-                tuple(
-                    ChangeReason(change.op, change.key, change.reason)
-                    for change in changes.items
-                ),
-            )
 
             if not changeset.operations:
                 return "Nothing was written."

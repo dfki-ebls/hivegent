@@ -4,16 +4,20 @@ import inspect
 import threading
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from cbrkit.model import Changes
 from cbrkit.spec import dumps
 from cbrkit.system import CaseBaseCache, Description, Outcome
+from cbrkit.typing import Remove
 from exar.errors import Retry
 from exar.helpers import get_name
 from exar.typing import ToolResult
 from fastapi import HTTPException
 from pydantic import BaseModel, JsonValue
 
+from hivegent import staging
 from hivegent.server.routes import cases as routes
 from hivegent.server.routes.cases import (
     CaseQueryRequest,
@@ -21,7 +25,7 @@ from hivegent.server.routes.cases import (
     query_case_base,
 )
 from hivegent.store import User
-from hivegent.tools.base import SearchPath
+from hivegent.tools.base import Direct, SearchPath
 from hivegent.tools.cases import (
     Bindings,
     CaseHost,
@@ -32,8 +36,11 @@ from hivegent.tools.cases import (
     similar_cases,
 )
 from hivegent.tools.cases.casebase import CaseBase, Listing
-from hivegent.tools.changes import ChangeReason, Changeset, Write
+from hivegent.tools.changes import ChangeReason, ChangeRefused, Changeset, Write
 from hivegent.tools.changeset import AppliedChanges, ChangesetOutcome
+from hivegent.workspace import Gateway
+from hivegent.workspace.operations import Root
+from tests.helpers import owned
 
 _BPMN = """<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="d">
@@ -81,7 +88,7 @@ async def test_ranks_records_by_example_without_writing_and_caches_by_content(
     reads: list[str] = []
     read = Listing.read
 
-    def counting(self: Listing) -> object:
+    def counting(self: Listing) -> dict[str, bytes]:
         reads.append(self.canonical)
 
         return read(self)
@@ -296,3 +303,41 @@ async def test_retains_a_solution_as_a_planned_write(tmp_path: Path) -> None:
 
     with pytest.raises(Retry, match="does not enable maintain"):
         await tools["maintain_case_base"]("cars.csv")
+
+
+@pytest.mark.parametrize("changed", ["a.json", "new.json"])
+@pytest.mark.usefixtures("index")
+async def test_staged_duplicate_removal_depends_on_the_whole_folder(
+    tmp_path: Path, changed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "cars"
+    folder.mkdir()
+
+    for name in ("a.json", "b.json"):
+        (folder / name).write_text('{"price": 100}')
+
+    path = SearchPath.of(tmp_path, "~", policy=Direct())
+    gateway = Gateway((Root(path),))
+    base, listing = await casebase.open_listed((path,), "~/cars", _host())
+    removal = Remove(key="b.json", reason="duplicate")
+    read = Mock(wraps=casebase.read_bytes_or_retry)
+    monkeypatch.setattr(casebase, "read_bytes_or_retry", read)
+    changes = listing.changeset(base, Changes[str, dict[str, int]](items=(removal,)))
+    read.assert_not_called()
+
+    conversation = owned("c1")
+    key = await staging.stage(conversation, changes)
+    staged = await staging.load_staged(conversation, key)
+
+    assert staged is not None
+    summary = await gateway.plan(staged)
+
+    assert summary.reasons == (ChangeReason("remove", "b.json", "duplicate"),)
+
+    (folder / changed).write_text('{"price": 2500}')
+
+    with pytest.raises(ChangeRefused) as exc:
+        await gateway.apply(staged)
+
+    assert exc.value.status_code == 409
+    assert (folder / "b.json").read_text() == '{"price": 100}'

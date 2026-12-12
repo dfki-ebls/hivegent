@@ -123,7 +123,7 @@ class Ws:
     async def apply(self, *operations: Operation[str]) -> workspace.AppliedChangeset:
         return await self.gateway.apply(Changeset(operations))
 
-    async def plan(self, *operations: Operation[str]) -> workspace.PlannedChangeset:
+    async def plan(self, *operations: Operation[str]) -> ChangesetSummary:
         return await self.gateway.plan(Changeset(operations))
 
 
@@ -528,12 +528,12 @@ async def test_staged_directories_reject_changed_contents_or_kind(
 
 async def test_approval_binds_to_the_files_it_deletes(layout: Ws) -> None:
     changeset = Changeset((_delete("a.md"),))
-    approved = (await layout.gateway.plan(changeset)).summary.fingerprint
+    approved = (await layout.gateway.plan(changeset)).fingerprint
     approval = WriteApproval(uuid4(), int(time.time()) + 60, approved)
     (layout.root / "a.md").unlink()
     (layout.root / "a.md").write_text("replaced after approval")
 
-    assert (await layout.gateway.plan(changeset)).summary.fingerprint != approved
+    assert (await layout.gateway.plan(changeset)).fingerprint != approved
 
     with pytest.raises(ChangeRefused) as exc:
         await layout.gateway.apply(changeset, approval)
@@ -545,7 +545,7 @@ async def test_approval_binds_to_the_files_it_deletes(layout: Ws) -> None:
 async def test_plan_summarizes_what_a_person_approves(layout: Ws) -> None:
     layout.put({"b.pdf": b"%PDF"})
 
-    planned = await layout.plan(
+    summary = await layout.plan(
         _move("a.md", "b.md"),
         _delete("b.md"),
         _move("dir", "moved"),
@@ -554,7 +554,7 @@ async def test_plan_summarizes_what_a_person_approves(layout: Ws) -> None:
         CreateDir("~/empty"),
     )
 
-    assert replace(planned.summary, fingerprint="") == ChangesetSummary(
+    assert replace(summary, fingerprint="") == ChangesetSummary(
         "",
         creates=(
             FileDiff("~/new.md", "--- /dev/null\n+++ ~/new.md\n@@ -0,0 +1 @@\n+x\n"),

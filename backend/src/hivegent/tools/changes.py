@@ -27,6 +27,7 @@ __all__ = [
     "MAX_DIFF_CHARS",
     "MAX_SUMMARY_DIFF_CHARS",
     "Basis",
+    "CaseRevision",
     "ChangeReason",
     "ChangeRefused",
     "Changeset",
@@ -222,6 +223,14 @@ class ChangeReason:
 
 
 @dataclass(slots=True, frozen=True)
+class CaseRevision[L]:
+    """The folder a case planner reviewed and the digest of its visible member stats."""
+
+    folder: L
+    digest: str
+
+
+@dataclass(slots=True, frozen=True)
 class Changeset[L]:
     """A batch of workspace operations that commits all or nothing, at once.
 
@@ -232,14 +241,16 @@ class Changeset[L]:
             and target the workspace after it.
         reasons: Why the planner that made the operations made them, which
             the approval of the changeset shows along with them.
+        revision: The whole case folder a plan depends on, including untouched files.
     """
 
     operations: tuple[Operation[L], ...]
     reasons: tuple[ChangeReason, ...] = ()
+    revision: CaseRevision[L] | None = None
 
     @property
     def locations(self) -> tuple[L, ...]:
-        """Every path the changeset names, in order.
+        """Every path the operations name, in order.
 
         >>> Changeset((Move("~/a.md", "~/b.md"), Delete("~/c.md"))).locations
         ('~/a.md', '~/b.md', '~/c.md')

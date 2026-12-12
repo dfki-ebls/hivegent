@@ -6,7 +6,15 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 
 from ...config import sanitize_document_path
-from ...tools.changes import Basis, ChangeRefused, Delete, DeleteKind, Move
+from ...tools.cases.casebase import matches_revision
+from ...tools.changes import (
+    Basis,
+    CaseRevision,
+    ChangeRefused,
+    Delete,
+    DeleteKind,
+    Move,
+)
 from ...tools.entries import (
     EntryPaths,
     Listdir,
@@ -35,6 +43,7 @@ from .rules import (
     DOCUMENT_EXISTS,
     NOT_FOUND,
     carries_hidden,
+    changed_meanwhile,
     claimed_twice,
     crosses_roots,
     describes_nothing,
@@ -64,6 +73,7 @@ class Plan:
 
     host: bool = False
     """Whether the host commits, which may change what a root reserves and evict to fit."""
+    revision: CaseRevision[Location] | None = None
     vacated: _Claims = field(default_factory=dict)
     landed: _Claims = field(default_factory=dict)
     moves: dict[int, tuple[Unit, Unit]] = field(default_factory=dict)
@@ -394,6 +404,13 @@ def _source(
 def locate_sources(plan: Plan, operations: list[Item]) -> Sources:
     """Spell every move's and delete's source, and every upload's target, as the disk does, in place."""
     sources: Sources = {}
+
+    if plan.revision is not None:
+        folder = plan.revision.folder
+        expected = CaseRevision(folder.canonical, plan.revision.digest)
+
+        if not matches_revision(folder.root.search_path, expected):
+            raise ChangeRefused(409, changed_meanwhile(folder.canonical).current)
 
     for index, op in enumerate(operations):
         match op:

@@ -76,7 +76,7 @@ from ...db import engine as db_engine
 from ...metadata import EntryMetadata
 from ...shared.tree import tree
 from ...store import Workspace
-from ...tools.changes import ChangeRefused, Edit, WorkspaceChanged, Write
+from ...tools.changes import CaseRevision, ChangeRefused, Edit, WorkspaceChanged, Write
 from ...tools.entries import (
     ContentStat,
     EntryPaths,
@@ -115,6 +115,8 @@ from .model import (
     depth,
     vacate_of,
 )
+from .plan import Plan
+from .report import changed_paths
 from .report import fingerprint as fingerprint_of
 from .resolve import resolve_all
 from .rules import changed_meanwhile, changed_since_approved
@@ -458,12 +460,6 @@ def _move_rows(source: Unit, destination: Unit) -> list[RowChange]:
     return changes
 
 
-def _remove_entry_files(journal: Journal, workspace: Path, entry: EntryPaths) -> None:
-    """Park an entry's description, original, and assets in *journal*."""
-    for path in entry.files:
-        journal.remove(workspace / path)
-
-
 async def _remove_entry_rows(
     s: AsyncSession, store: Workspace, entry: EntryPaths
 ) -> None:
@@ -478,13 +474,8 @@ type _Park = tuple[Path, Unit]
 """Where a moved unit waits between leaving and landing: its files' directory, its rows' stem."""
 
 
-def _leave(effect: Vacate, journal: Journal, park: _Park) -> list[RowChange]:
-    """Delete a unit, or park its files in a staging directory and its rows on a stem."""
-    unit = effect.unit
-
-    if effect.destination is None:
-        return _remove(unit, journal)
-
+def _park(unit: Unit, journal: Journal, park: _Park) -> list[RowChange]:
+    """Park a move's files in a staging directory and its rows on a stem."""
     parked, stem = park
     workspace = unit.root.path
 
@@ -495,18 +486,9 @@ def _leave(effect: Vacate, journal: Journal, park: _Park) -> list[RowChange]:
     return _move_rows(unit, stem)
 
 
-def _remove(unit: Unit, journal: Journal) -> list[RowChange]:
-    """Park a deleted unit's files for good, returning its rows to drop.
-
-    A plain file has no rows, an entry its own, and a tree all those below its path.
-    """
-    path, owner, entry = unit.root.path, unit.root.store, unit.entry
-
-    if entry is None:
-        for file in unit.files:
-            journal.remove(path / file)
-    else:
-        _remove_entry_files(journal, path, entry)
+def _remove_rows(unit: Unit) -> list[RowChange]:
+    """Drop the rows of a deleted entry or tree. A plain file has none."""
+    owner, entry = unit.root.store, unit.entry
 
     if owner is None:
         return []
@@ -602,8 +584,9 @@ def _land(
 
 @dataclass(slots=True)
 class _Installed:
-    """What a commit installed: the projections to index, the row changes to make, and the units landed in another workspace."""
+    """The commit receipt, projections to index, row changes and units moved across workspaces."""
 
+    applied: AppliedChangeset
     pending: list[list[_Indexing]] = field(default_factory=list[list[_Indexing]])
     rows: list[RowChange] = field(default_factory=list[RowChange])
     landed: list[_Landed] = field(default_factory=list[_Landed])
@@ -611,7 +594,8 @@ class _Installed:
 
 def _install_files(
     resolved: Sequence[Resolved],
-    evicted: Iterable[Unit],
+    plan: Plan,
+    scopes: tuple[str, ...],
     converted: Mapping[int, _Converted],
     staged: Mapping[int, Iterable[WorkspaceChange]],
     journal: Journal,
@@ -621,6 +605,13 @@ def _install_files(
     Blocking, and the caller's journal restores the files on failure.  The
     files a quota evicts leave with the deletes.  The journal is begun by :func:`_stage_all`.
     """
+    # Name the moves and deletes while all original paths still exist.
+    changed = WorkspaceChanged(
+        scopes, *changed_paths(resolved, plan, lambda item: item.indexed)
+    )
+    reports = tuple(item.report for item in resolved)
+    installed = _Installed(AppliedChangeset(reports, changed))
+    rows, pending = installed.rows, installed.pending
     staging = _new_area(journal)
     vacates = (
         *(
@@ -628,42 +619,37 @@ def _install_files(
             for index, item in enumerate(resolved)
             if (vacate := vacate_of(item.effect)) is not None
         ),
-        *((len(resolved) + n, Vacate(unit, None)) for n, unit in enumerate(evicted)),
+        *((i, Vacate(unit, None)) for i, unit in enumerate(plan.evicted, len(resolved))),
     )
     vacating = sorted(vacates, key=lambda pair: depth(pair[1].unit.path), reverse=True)
-    moving = sorted(
-        (
-            (index, effect.unit, destination)
-            for index, effect in vacating
-            if (destination := effect.destination) is not None
-        ),
-        key=lambda move: depth(move[2].path),
-    )
+    moving: list[tuple[int, Unit, Unit, _Park]] = []
     # Rows wait on a stem no document has, so a swap never meets itself.
     token = f"{_PARK_STEM}/{new_id()}"
-    parks: dict[int, _Park] = {}
-    installed = _Installed()
-    rows, pending = installed.rows, installed.pending
 
     for index, effect in vacating:
         unit = effect.unit
 
-        if index in converted:
-            # A superseding upload drops the old files here,
-            # its rows follow the new projection in _converted_rows.
-            _remove_entry_files(journal, unit.root.path, unit.paths)
+        if effect.destination is None:
+            for path in unit.files:
+                journal.remove(unit.root.path / path)
+
+            # A superseding upload updates its rows with the new projection.
+            if index not in converted:
+                rows += _remove_rows(unit)
+
             continue
 
-        parks[index] = (
+        park = (
             staging / "park" / str(index),
             unit.at(unit.root, f"{token}/{index}"),
         )
-        rows += _leave(effect, journal, parks[index])
+        rows += _park(unit, journal, park)
+        moving.append((index, unit, effect.destination, park))
 
-    for index, unit, destination in moving:
-        landed, reindex = _land(
-            unit, destination, journal, parks[index], staging / str(index)
-        )
+    moving.sort(key=lambda move: depth(move[2].path))
+
+    for index, unit, destination, park in moving:
+        landed, reindex = _land(unit, destination, journal, park, staging / str(index))
         rows += landed
 
         if reindex:
@@ -909,16 +895,22 @@ async def _commit(
     host: bool,
     record: RowChange | None,
     fingerprint: str | None,
+    revision: CaseRevision[Location] | None,
 ) -> AppliedChangeset:
     roots = [location.root for location in locations(items)]
+    scopes = tuple(
+        sorted({root.store.scope.prefix for root in roots if root.store is not None})
+    )
+
+    if revision is not None:
+        roots.append(revision.folder.root)
+
     rows_to_index: _Pendings = {}
 
     async def install(
         journal: Journal, staged: Mapping[int, Iterable[WorkspaceChange]]
-    ) -> tuple[
-        tuple[tuple[AppliedChangeset, _Installed], WorkspaceChanged], list[RowChange]
-    ]:
-        resolved, plan, changed = await resolve_all(items, host=host)
+    ) -> tuple[tuple[_Installed, WorkspaceChanged], list[RowChange]]:
+        resolved, plan = await resolve_all(items, host=host, revision=revision)
 
         if fingerprint is not None and (
             await anyio.to_thread.run_sync(fingerprint_of, resolved, plan) != fingerprint
@@ -935,9 +927,9 @@ async def _commit(
                 )
 
         installed = await anyio.to_thread.run_sync(
-            _install_files, resolved, plan.evicted, converted, staged, journal
+            _install_files, resolved, plan, scopes, converted, staged, journal
         )
-        rows = list(installed.rows)
+        rows = installed.rows
 
         if any(installed.pending):
             rows.append(_upsert_rows(installed.pending, rows_to_index))
@@ -945,11 +937,9 @@ async def _commit(
         if record is not None:
             rows.append(record)
 
-        applied = AppliedChangeset(tuple(item.report for item in resolved), changed)
+        return (installed, installed.applied.changed), rows
 
-        return ((applied, installed), changed), rows
-
-    applied, installed = await commit_change(
+    installed = await commit_change(
         roots, lambda journal: _stage_all(converted, journal), install
     )
 
@@ -960,9 +950,9 @@ async def _commit(
         await moved.index()
 
     if failure is not None:
-        raise IndexingFailed(applied) from failure
+        raise IndexingFailed(installed.applied) from failure
 
-    return applied
+    return installed.applied
 
 
 async def apply_changeset(
@@ -971,6 +961,7 @@ async def apply_changeset(
     host: bool = False,
     record: RowChange | None = None,
     fingerprint: str | None = None,
+    revision: CaseRevision[Location] | None = None,
 ) -> AppliedChangeset:
     """Commit *items* all or nothing, see the module docstring for the phases.
 
@@ -985,6 +976,7 @@ async def apply_changeset(
         fingerprint: The fingerprint the user approved, see
             :func:`~hivegent.workspace.changeset.report.fingerprint`, which
             the items must still have under the locks.
+        revision: The case folder snapshot to verify under the locks.
 
     Returns:
         The reports and how the workspaces changed.
@@ -1005,7 +997,7 @@ async def apply_changeset(
     converted: dict[int, _Converted] = {}
 
     if any(_converts(op) for op in items):
-        planned, _plan, _changed = await resolve_all(items, host=host)
+        planned, _plan = await resolve_all(items, host=host, revision=revision)
         converting = {
             index: (store, effect)
             for index, item in enumerate(planned)
@@ -1020,7 +1012,7 @@ async def apply_changeset(
 
     # Indexing what committed runs to completion too, which the startup
     # reconcile would only catch up on otherwise.
-    return await shielded(_commit(items, converted, host, record, fingerprint))
+    return await shielded(_commit(items, converted, host, record, fingerprint, revision))
 
 
 def _converts(op: Item) -> bool:

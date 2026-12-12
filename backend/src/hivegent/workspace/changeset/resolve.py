@@ -13,15 +13,15 @@ workspace's filesystem compares them, case-insensitively where it is, and an
 existing path is respelled the way the disk spells it.  The rows of every
 source are fetched in one query, and everything that reads the disk runs in a
 worker thread.  A directory move carrying what the caller's filter hides is
-refused where its source is located, naming only the directory.  It returns
-the resolved changeset with the :class:`~hivegent.tools.changes.ChangesetSummary` a
+refused where its source is located, naming only the directory.  Planning returns
+the :class:`~hivegent.tools.changes.ChangesetSummary` a
 person approving it reads, which leaves a folder's items out, since only a
 workspace change is put to a person.
 """
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from itertools import chain
 from pathlib import Path
 
@@ -34,6 +34,7 @@ from ...metadata import EntryMetadata
 from ...shared.formats import writes_as_text
 from ...store import Workspace
 from ...tools.changes import (
+    CaseRevision,
     ChangeRefused,
     Changeset,
     ChangesetSummary,
@@ -41,7 +42,6 @@ from ...tools.changes import (
     Delete,
     Edit,
     Move,
-    WorkspaceChanged,
     Write,
 )
 from ...tools.entries import (
@@ -64,7 +64,7 @@ from ..documents import (
     write_mutation,
 )
 from ..metadata import entry_paths, merge_entry_paths
-from ..operations import Item, Location, Root, Upload, locations
+from ..operations import Item, Location, Root, Upload
 from ..paths import (
     DIRECTORY_PATH_REQUIRED,
     already_exists,
@@ -80,7 +80,7 @@ from .model import (
     Vacate,
 )
 from .plan import Plan, Sources, check_landing, landing_of, locate_sources
-from .report import summarize, workspace_changed
+from .report import summarize
 from .rules import (
     created_directory,
     deleted,
@@ -90,10 +90,7 @@ from .rules import (
     uploaded,
 )
 
-__all__ = [
-    "PlannedChangeset",
-    "plan_changeset",
-]
+__all__ = ["plan_changeset"]
 
 
 def _resolve_text(
@@ -237,14 +234,8 @@ def _settle(
     operations: list[Item],
     sources: Sources,
     rows: Mapping[tuple[Workspace, str], EntryMetadata],
-    scopes: tuple[str, ...],
-) -> tuple[list[Resolved], WorkspaceChanged]:
-    """Resolve every item from its located source and rows, sources first.
-
-    Returns the items with how they change the workspaces of *scopes*, the
-    paths they move and delete read off the disk in the same pass, before
-    anything moves.
-    """
+) -> list[Resolved]:
+    """Resolve every item from its located source and rows, sources first."""
     units: dict[int, Unit] = {}
 
     for index, (location, is_dir) in sources.items():
@@ -306,15 +297,8 @@ def _settle(
         plan.check_slot(unit, overwrite=True)
 
     _admit(plan, resolved)
-    indexed = any(item.indexed for item in resolved)
 
-    changed = (
-        workspace_changed(resolved, plan, scopes, lambda item: item.indexed)
-        if indexed
-        else WorkspaceChanged(scopes)
-    )
-
-    return resolved, changed
+    return resolved
 
 
 def _admit(plan: Plan, resolved: Sequence[Resolved]) -> None:
@@ -366,19 +350,10 @@ def _admit(plan: Plan, resolved: Sequence[Resolved]) -> None:
 
 
 async def resolve_all(
-    items: Sequence[Item], *, host: bool
-) -> tuple[list[Resolved], Plan, WorkspaceChanged]:
+    items: Sequence[Item], *, host: bool, revision: CaseRevision[Location] | None = None
+) -> tuple[list[Resolved], Plan]:
     """Resolve every item: the disk in worker threads, the rows in between in one query."""
-    plan = Plan(host=host)
-    scopes = tuple(
-        sorted(
-            {
-                store.scope.prefix
-                for location in locations(items)
-                if (store := location.root.store) is not None
-            }
-        )
-    )
+    plan = Plan(host=host, revision=revision)
     operations = list(items)
     sources = await anyio.to_thread.run_sync(locate_sources, plan, operations)
     overwritten = (
@@ -392,35 +367,16 @@ async def resolve_all(
         )
         if (store := location.root.store) is not None
     )
-    resolved, changed = await anyio.to_thread.run_sync(
-        _settle, plan, operations, sources, rows, scopes
-    )
+    resolved = await anyio.to_thread.run_sync(_settle, plan, operations, sources, rows)
 
-    return resolved, plan, changed
-
-
-@dataclass(slots=True, frozen=True)
-class PlannedChangeset:
-    """A changeset the gateway would commit, and what approving it shows.
-
-    Attributes:
-        changeset: The operations with sanitized paths and every move
-            destination resolved to the path it lands on, ready to be stored
-            and applied.
-        summary: The creates and updates with their capped diffs, the moves
-            of every file and directory and the deletes with every companion
-            they take along, and the new directories.
-    """
-
-    changeset: Changeset[Location]
-    summary: ChangesetSummary
+    return resolved, plan
 
 
 async def plan_changeset(
     changeset: Changeset[Location],
     *,
     host: bool = False,
-) -> PlannedChangeset:
+) -> ChangesetSummary:
     """Resolve and validate *changeset* without changing anything.
 
     Args:
@@ -428,7 +384,7 @@ async def plan_changeset(
         host: Whether the host asks, which may change what a root reserves.
 
     Returns:
-        The resolved changeset and its summary.
+        The summary a person approving the changeset reads.
 
     Raises:
         ChangeRefused: When an item is invalid on its own (a missing source,
@@ -436,11 +392,8 @@ async def plan_changeset(
             directory carrying hidden entries) or claims a path another item
             claims.
     """
-    resolved, plan, _changed = await resolve_all(changeset.operations, host=host)
-    operations = tuple(
-        op for item in resolved if not isinstance(op := item.operation, Upload)
+    resolved, plan = await resolve_all(
+        changeset.operations, host=host, revision=changeset.revision
     )
 
-    return PlannedChangeset(
-        Changeset(operations), await anyio.to_thread.run_sync(summarize, resolved, plan)
-    )
+    return await anyio.to_thread.run_sync(summarize, resolved, plan, changeset.reasons)

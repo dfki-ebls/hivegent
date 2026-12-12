@@ -1,15 +1,15 @@
 """The gateway bound to the roots a caller may change."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...db import confirmations
 from ...tools.base import CommitPolicy
-from ...tools.changes import ChangeRefused, Changeset, WriteApproval
+from ...tools.changes import ChangeRefused, Changeset, ChangesetSummary, WriteApproval
 from ..operations import Root, policy_of, route
 from .apply import AppliedChangeset, RowChange, apply_changeset
-from .resolve import PlannedChangeset, plan_changeset
+from .resolve import plan_changeset
 
 __all__ = [
     "Gateway",
@@ -39,20 +39,14 @@ class Gateway:
         """
         return tuple(map(policy_of, route(changeset, self.roots).operations))
 
-    async def plan(self, changeset: Changeset[str]) -> PlannedChangeset:
-        """Route and plan *changeset*, see :func:`plan_changeset`.
-
-        Its summary carries the reasons of *changeset*, which routing leaves behind.
+    async def plan(self, changeset: Changeset[str]) -> ChangesetSummary:
+        """Route and summarize *changeset*, see :func:`plan_changeset`.
 
         Raises:
             ValueError: When a path names none of :attr:`roots`.
             ChangeRefused: When the gateway refuses the changeset.
         """
-        routed = route(changeset, self.roots)
-        planned = await plan_changeset(routed, host=self.host)
-        summary = replace(planned.summary, reasons=changeset.reasons)
-
-        return replace(planned, summary=summary)
+        return await plan_changeset(route(changeset, self.roots), host=self.host)
 
     async def apply(
         self, changeset: Changeset[str], approval: WriteApproval | None = None
@@ -63,7 +57,7 @@ class Gateway:
             ValueError: When a path names none of :attr:`roots`.
             ChangeRefused: When the gateway refuses the changeset.
         """
-        operations = route(changeset, self.roots).operations
+        routed = route(changeset, self.roots)
         record: RowChange | None = None
 
         if approval is not None:
@@ -79,7 +73,8 @@ class Gateway:
             record = consume
 
         return await apply_changeset(
-            operations,
+            routed.operations,
+            revision=routed.revision,
             host=self.host,
             record=record,
             fingerprint=None if approval is None else approval.fingerprint,

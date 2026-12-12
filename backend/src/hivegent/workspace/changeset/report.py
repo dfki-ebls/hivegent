@@ -11,10 +11,10 @@ from exar.memory import digest
 from ...tools.changes import (
     MAX_DIFF_CHARS,
     MAX_SUMMARY_DIFF_CHARS,
+    ChangeReason,
     ChangesetSummary,
     FileDiff,
     PathMove,
-    WorkspaceChanged,
     capped_diff,
 )
 from ...tools.entries import ContentStat, TreeStat
@@ -41,13 +41,12 @@ def _shown_files(unit: Unit) -> tuple[str, ...]:
     ) or (entry.description_path,)
 
 
-def workspace_changed(
+def changed_paths(
     resolved: Sequence[Resolved],
     plan: Plan,
-    scopes: tuple[str, ...],
     include: Callable[[Resolved], bool],
-) -> WorkspaceChanged:
-    """How *resolved* changes *scopes*, what the items *include* takes move and delete.
+) -> tuple[tuple[PathMove, ...], tuple[str, ...]]:
+    """The paths moved and deleted by the included items.
 
     Blocking, and named before anything changed.  What a client follows takes
     the items of a workspace, and what an approval shows those of every root
@@ -87,7 +86,7 @@ def workspace_changed(
                     for path in _shown_files(unit)
                 )
 
-    return WorkspaceChanged(scopes, tuple(moves), tuple(deletes))
+    return tuple(moves), tuple(deletes)
 
 
 def _stamp(path: Path) -> ContentStat | TreeStat | None:
@@ -104,6 +103,9 @@ def fingerprint(resolved: Sequence[Resolved], plan: Plan) -> str:
         return [at(Location(unit.root, path)) for path in unit.files]
 
     effects: list[object] = []
+
+    if plan.revision is not None:
+        effects.append(("cases", plan.revision.folder.canonical, plan.revision.digest))
 
     for item in resolved:
         match item.effect:
@@ -144,12 +146,14 @@ def fingerprint(resolved: Sequence[Resolved], plan: Plan) -> str:
     return digest(canonical_json((effects, written, evicted)).decode())
 
 
-def summarize(resolved: Sequence[Resolved], plan: Plan) -> ChangesetSummary:
+def summarize(
+    resolved: Sequence[Resolved], plan: Plan, reasons: tuple[ChangeReason, ...]
+) -> ChangesetSummary:
     """What *resolved* does as a person approving it reads it, before anything changed.
 
     A direct folder's change is never put to a person, so it is left out.
     """
-    changed = workspace_changed(resolved, plan, (), lambda item: item.shown)
+    moves, deletes = changed_paths(resolved, plan, lambda item: item.shown)
     creates: list[FileDiff] = []
     updates: list[FileDiff] = []
     mkdirs: list[str] = []
@@ -173,7 +177,8 @@ def summarize(resolved: Sequence[Resolved], plan: Plan) -> ChangesetSummary:
         fingerprint(resolved, plan),
         tuple(creates),
         tuple(updates),
-        changed.moves,
-        changed.deletes,
+        moves,
+        deletes,
         tuple(mkdirs),
+        reasons,
     )

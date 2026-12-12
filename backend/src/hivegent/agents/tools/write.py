@@ -97,7 +97,7 @@ async def _authorize(
         return approval
 
     if _asks(ctx.deps, gateway, changeset):
-        ask((await gateway.plan(changeset)).summary)
+        ask(await gateway.plan(changeset))
 
     return None
 
@@ -160,7 +160,7 @@ def _program_commit(deps: UserDeps, gateway: workspace.Gateway) -> CommitChanges
             persistent = tuple(not isinstance(policy, Direct) for policy in policies)
 
             if any(map(deps.asks, policies)):
-                summary = (await gateway.plan(changeset)).summary
+                summary = await gateway.plan(changeset)
                 changeset_id = await staging.stage(_conversation(deps), changeset)
 
                 return PendingChanges(changeset_id, summary, persistent.count(False))

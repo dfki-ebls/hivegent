@@ -62,13 +62,12 @@ modules for the phases.
 
 from .apply import AppliedChangeset, IndexingFailed, RowChange, apply_changeset
 from .gateway import Gateway
-from .resolve import PlannedChangeset, plan_changeset
+from .resolve import plan_changeset
 
 __all__ = [
     "AppliedChangeset",
     "Gateway",
     "IndexingFailed",
-    "PlannedChangeset",
     "RowChange",
     "apply_changeset",
     "plan_changeset",

@@ -18,6 +18,7 @@ A configuration naming anything else is refused when it is used.
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from stat import S_ISREG
 from typing import Any
@@ -25,13 +26,15 @@ from typing import Any
 import anyio
 import anyio.to_thread
 from cbrkit.errors import Error, Unbound
-from cbrkit.io import FOLDER_SUFFIXES, SUFFIXES, is_casebase, members
+from cbrkit.io import FOLDER_SUFFIXES, SUFFIXES, is_casebase, members, render
 from cbrkit.limits import Limits
+from cbrkit.model import Changes
 from cbrkit.spec import Config, Embedders, Models
 from cbrkit.system import CaseBaseCache, Loaded, System, load
 from cbrkit.typing import Casebase
 from exar.errors import Retry
 from exar.tools.common import DEFAULT_EXCLUDE_DIRS, read_bytes_or_retry
+from pydantic_core import to_json
 
 from ..base import (
     SearchPath,
@@ -39,7 +42,7 @@ from ..base import (
     resolve_accessible_file,
     resolve_file_or_retry,
 )
-from ..changes import Delete, Operation, Write
+from ..changes import CaseRevision, ChangeReason, Changeset, Delete, Operation, Write
 from ..entries import ContentStat
 
 __all__ = [
@@ -52,6 +55,7 @@ __all__ = [
     "CaseHost",
     "Listing",
     "host_limits",
+    "matches_revision",
     "open_case_base",
 ]
 
@@ -158,13 +162,6 @@ class CaseBase:
 type _Stats = tuple[tuple[str, ContentStat | None], ...]
 
 
-@dataclass(slots=True, frozen=True)
-class _File:
-    data: bytes
-    stat: ContentStat | None
-    """Taken before *data* was read, so a change made since is refused on commit."""
-
-
 def _members(
     sp: SearchPath, local: str, absolute: Path, limits: Limits
 ) -> list[tuple[Path, ContentStat]]:
@@ -221,6 +218,14 @@ class Listing:
         )
 
     @property
+    def revision(self) -> CaseRevision[str] | None:
+        """Pin the reviewed folder to the same snapshot used to load its cases."""
+        if not self.folder:
+            return None
+
+        return CaseRevision(self.canonical, sha256(to_json(self.key())).hexdigest())
+
+    @property
     def name(self) -> str:
         """The name of the case base file or folder."""
         return self.absolute.name
@@ -233,42 +238,49 @@ class Listing:
             sp.mount, path.relative_to(sp.path).as_posix(), self.canonical
         )
 
-    def read(self) -> Mapping[str, _File]:
-        """Read the files, each with its stat of the listing.  Blocking.
+    def read(self) -> dict[str, bytes]:
+        """Read the listed files on a cache miss.  Blocking.
 
         Raises:
             Retry: When a file of the case base can no longer be read.
         """
-        return {
-            name: _File(self._read(path), stat)
-            for name, (path, stat) in self.files.items()
-        }
+        return {name: self._read(path) for name, (path, _) in self.files.items()}
 
-    def _target(self, name: str) -> str:
-        return f"{self.canonical}/{name}" if self.folder else self.canonical
-
-    def operations(
-        self, files: Mapping[str, _File], rendered: Mapping[Path, bytes | None]
-    ) -> list[Operation[str]]:
-        """The writes and deletes of the *rendered* files, which `cbrkit.io.render` gave below ``Path(self.name)``, compared with the *files* read of the listing."""
+    def changeset(
+        self, case_base: CaseBase, changes: Changes[Any, Any]
+    ) -> Changeset[str]:
+        """Render the patch and compare only files it may replace.  Blocking."""
+        # A single file needs its original bytes to preserve untouched records.
+        original = None if self.folder else self._read(self.absolute)
         root = Path(self.name)
+        rendered = render(
+            root, case_base.config.source, case_base.cases, changes.patch(None), original
+        )
         operations: list[Operation[str]] = []
 
         for path, data in sorted(rendered.items()):
             name = path.relative_to(root).as_posix() if self.folder else self.name
-            before = files.get(name)
+            target = f"{self.canonical}/{name}" if self.folder else self.canonical
+            before = self.files.get(name)
 
             if data is None:
                 if before is not None:
-                    operations.append(Delete(self._target(name), before.stat))
+                    operations.append(Delete(target, before[1]))
             elif before is None:
-                operations.append(Write(self._target(name), data.decode(), "create"))
-            elif before.data != data:
-                operations.append(
-                    Write(self._target(name), data.decode(), "replace", before.stat)
-                )
+                operations.append(Write(target, data.decode(), "create"))
+            else:
+                member, stat = before
+                current = self._read(member) if original is None else original
 
-        return operations
+                if current != data:
+                    operations.append(Write(target, data.decode(), "replace", stat))
+
+        reasons = tuple(
+            ChangeReason(change.op, change.key, change.reason)
+            for change in changes.items
+        )
+
+        return Changeset(tuple(operations), reasons, self.revision)
 
 
 def _resolve(paths: tuple[SearchPath, ...], path: str) -> tuple[SearchPath, str, Path]:
@@ -323,6 +335,16 @@ def _listing(paths: tuple[SearchPath, ...], path: str, limits: Limits) -> Listin
     return Listing(canonical, sp, absolute, folder, files)
 
 
+def matches_revision(sp: SearchPath, revision: CaseRevision[str]) -> bool:
+    """Check folder membership and member stats with the caller's current filters."""
+    try:
+        listing = _listing((sp,), revision.folder, Limits(max_cases=LIMITS.max_cases))
+    except (Error, Retry, OSError):
+        return False
+
+    return listing.revision == revision
+
+
 def _unbound(path: str, exc: Unbound) -> str:
     return (
         f"The similarity configuration of '{path}' cannot be used: {exc}. Hivegent "
@@ -344,7 +366,7 @@ async def open_listed(
 
     def build(listing: Listing) -> tuple[Loaded[Any], System[Any, Any]]:
         loaded = load(
-            lambda: {name: file.data for name, file in listing.read().items()},
+            listing.read,
             folder=listing.folder,
             limits=host.limits,
             embedder=bound.embedder,

@@ -29,6 +29,7 @@ from ..store import Workspace
 from ..tools.base import CommitPolicy, PathFilter, SearchPath, strictest
 from ..tools.changes import (
     Basis,
+    CaseRevision,
     ChangeRefused,
     Changeset,
     CreateDir,
@@ -316,4 +317,12 @@ def route(changeset: Changeset[str], roots: Sequence[Root]) -> Changeset[Locatio
     Raises:
         ValueError: When a path names no root in *roots*.
     """
-    return Changeset(tuple(_routed(op, roots) for op in changeset.operations))
+    revision = changeset.revision
+
+    return Changeset(
+        tuple(_routed(op, roots) for op in changeset.operations),
+        reasons=changeset.reasons,
+        revision=CaseRevision(_located(roots, revision.folder), revision.digest)
+        if revision is not None
+        else None,
+    )
