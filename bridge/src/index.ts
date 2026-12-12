@@ -4,25 +4,16 @@
 import { serve, type ServerRequest } from "srvx";
 import { BodyTooLargeError } from "srvx/body-limit";
 
+import { accepts } from "./adapters.js";
 import { createBot } from "./bot.js";
 import { loadConfig } from "./config.js";
 import { ServiceTokenProvider } from "./hivegent/auth.js";
-import { requireServicePrincipal } from "./hivegent/client.js";
-import { retryTransient } from "./hivegent/retry.js";
 
 // Adapters buffer the body before verifying the platform JWT, so cap what an anonymous sender can make us hold.
 const MAX_BODY_BYTES = 1024 * 1024;
 
 const cfg = loadConfig();
 const token = cfg.oidc ? new ServiceTokenProvider(cfg.oidc) : undefined;
-
-// Without a service principal every Teams user would share one person's memory and conversations.
-// Retried while the IdP or the backend is still starting, so a boot beside them does not exit.
-if (token) {
-  await retryTransient("service principal check", async () =>
-    requireServicePrincipal(cfg, await token.getToken()),
-  );
-}
 
 const chat = await createBot(cfg, { token });
 
@@ -34,7 +25,10 @@ const routes = new Map<string, (request: ServerRequest) => Response | Promise<Re
     ([name, handler]) =>
       [
         `POST /api/webhooks/${name}`,
-        (request: ServerRequest) => handler(request, { waitUntil: request.waitUntil }),
+        (request: ServerRequest) =>
+          accepts(name, request)
+            ? handler(request, { waitUntil: request.waitUntil })
+            : new Response(null, { status: 403 }),
       ] as const,
   ),
 ]);

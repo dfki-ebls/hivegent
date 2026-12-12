@@ -1,0 +1,214 @@
+# The Compose target of the deployment schema: a module rendering the
+# `services` of a stack as a Compose file for Docker and Podman, running each
+# in a container of its image, those of the flake or upstream ones.
+#
+# Every container runs as an unprivileged user on a read-only root without
+# capabilities or new privileges, with a private /tmp and its runtime volumes
+# in memory of a bounded size, which no option changes.
+# Every pair of a service and a dependency shares an internal network of its
+# own, so a container reaches only what it depends on, and every network is
+# internal but `<service>.internet`, which a service with `internet` joins
+# alone, and `ingress`, which a service publishing its port joins, since
+# Docker publishes no port of an internal network, so either reaches out.
+# A service on no network at all has none.
+# `<service>.internet` is a plain bridge that also reaches the private networks
+# of the host, which the proxies refuse on their own, while any other service
+# is not confined to public addresses.
+#
+# Every value is escaped for Compose, so the file interpolates no variable but
+# the tag of the images, and refers to no store path, so it runs wherever the
+# images can be pulled.
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
+let
+  inherit (lib) mkOption types;
+  cfg = config;
+
+  # Compose interpolates `$` in every value, so the generated ones escape it.
+  escape = lib.replaceStrings [ "$" ] [ "$$" ];
+  nonEmpty = lib.filterAttrs (_: value: value != [ ] && value != { } && value != null);
+
+  # Every pair of a service and a dependency it talks to, unlike one it only
+  # waits for to complete, named by the network they share.
+  edges = lib.concatLists (
+    lib.mapAttrsToList (
+      name: service:
+      map (dep: [
+        name
+        dep
+      ]) (lib.attrNames (lib.filterAttrs (_: dep: dep.condition != "completed") service.dependsOn))
+    ) cfg.services
+  );
+  edgeName = lib.concatStringsSep "-";
+  networksOf = name: map edgeName (lib.filter (lib.elem name) edges);
+
+  # The plain bridges, which a service joins alone so that none reaches another through it.
+  outbound = name: "${name}.internet";
+  bridged = lib.attrNames (lib.filterAttrs (_: service: service.internet) cfg.services);
+  plain = [ "ingress" ] ++ map outbound bridged;
+
+  # Distinct edges and bridges can share a name when services use hyphens or dots.
+  byName = lib.groupBy lib.id (map edgeName edges ++ plain);
+  clashes = lib.attrNames (lib.filterAttrs (_: names: lib.length names > 1) byName);
+
+  # A config keeps its name unless services mount different files under it.
+  configName =
+    service: file:
+    let
+      files = lib.concatMap (
+        other: lib.optional (other.configData ? ${file}) (toString other.configData.${file}.file)
+      ) (lib.attrValues cfg.services);
+    in
+    if lib.length (lib.unique files) == 1 then file else "${service}-${file}";
+
+  # The volumes kept by the engine, unlike those in memory.
+  kept = lib.filterAttrs (_: volume: volume.kind != "runtime");
+  mounted =
+    service:
+    lib.mapAttrsToList (_: volume: "${volume.path}:${tmpfs}") (
+      lib.filterAttrs (_: volume: volume.kind == "runtime") service.volumes
+    );
+  readOnly = value: lib.optionalString value.readOnly ":ro";
+
+  # The memory a tmpfs may take, half of RAM otherwise, while nothing large
+  # lands in /tmp, since the backend keeps its temporary files in its data directory.
+  tmpfs = "mode=1777,size=64m";
+
+  conditions = {
+    started = "service_started";
+    healthy = "service_healthy";
+    completed = "service_completed_successfully";
+  };
+
+  generate =
+    name: service:
+    assert lib.assertMsg (service.image != null) "The service ${name} has no image.";
+    let
+      networks =
+        networksOf name
+        ++ lib.optional service.internet (outbound name)
+        ++ lib.optional (service.container.publish != [ ]) "ingress";
+    in
+    nonEmpty {
+      image = cfg.images.${service.image} or service.image;
+      # The entrypoint of the image is the program.
+      command = map escape (lib.drop 1 service.process.argv);
+      environment = lib.mapAttrs (_: escape) service.environment;
+      env_file = lib.optional (service.environmentFile != null) service.environmentFile;
+      working_dir = service.workingDirectory;
+      configs = lib.mapAttrsToList (file: value: {
+        source = configName name file;
+        target = value.path;
+      }) service.configData;
+      # Mounted under their own names in `/run/secrets`.
+      secrets = lib.attrNames service.credentials.files;
+      volumes =
+        lib.mapAttrsToList (volume: value: "${volume}:${value.path}${readOnly value}") (
+          kept service.volumes
+        )
+        ++ lib.mapAttrsToList (path: value: "${path}:${path}${readOnly value}") service.binds;
+      depends_on = lib.mapAttrs (_: dep: {
+        condition = conditions.${dep.condition};
+        inherit (dep) required;
+      }) service.dependsOn;
+      networks = lib.genAttrs networks (_: nonEmpty { inherit (service.container) aliases; });
+      # Compose's default bridge would reach outside.
+      network_mode = if networks == [ ] then "none" else null;
+      ports = map (address: "${address}:${toString service.port}") service.container.publish;
+      extra_hosts = lib.mapAttrsToList (host: address: "${host}:${address}") service.container.extraHosts;
+      healthcheck = lib.mapNullable (check: {
+        test = [ "CMD" ] ++ map escape check.command;
+        interval = "${toString check.interval}s";
+        timeout = "5s";
+        start_period = "${toString check.startPeriod}s";
+        retries = 5;
+      }) service.healthcheck;
+      stop_grace_period = "${toString service.stopTimeout}s";
+      pids_limit = service.tasksMax;
+      # Only daemons come back after an engine restart.
+      restart = if service.type == "daemon" then "unless-stopped" else null;
+      inherit (service.container) user;
+      read_only = true;
+      cap_drop = [ "ALL" ];
+      security_opt = [ "no-new-privileges:true" ];
+      tmpfs = [ "/tmp:${tmpfs}" ] ++ mounted service;
+    };
+
+  services = lib.mapAttrs generate cfg.services;
+
+  # The files of the configs, formatted by the build, by config name.
+  configFiles = lib.concatMapAttrs (
+    name: service:
+    lib.mapAttrs' (file: value: lib.nameValuePair (configName name file) value.file) service.configData
+  ) cfg.services;
+
+  compose = nonEmpty {
+    inherit (cfg) name;
+    inherit services;
+    networks = lib.genAttrs (lib.concatMap (service: lib.attrNames service.networks or { }) (
+      lib.attrValues services
+    )) (network: lib.optionalAttrs (!lib.elem network plain) { internal = true; });
+    volumes = lib.genAttrs (lib.concatMap (service: lib.attrNames (kept service.volumes)) (
+      lib.attrValues cfg.services
+    )) (_: { });
+    secrets = lib.concatMapAttrs (
+      _: service: lib.mapAttrs (_: file: { inherit file; }) service.credentials.files
+    ) cfg.services;
+  };
+in
+{
+  _class = "deployStack";
+
+  options = {
+    name = mkOption {
+      type = types.str;
+      description = "The name of the Compose project.";
+    };
+
+    images = mkOption {
+      type = types.attrsOf types.str;
+      default = { };
+      example = {
+        backend = "ghcr.io/dfki-ebls/hivegent/backend:latest";
+      };
+      description = "The references of the images of the flake by the names services give in `image`.";
+    };
+
+    compose = mkOption {
+      type = types.package;
+      readOnly = true;
+      description = "The Compose file of the stack.";
+    };
+  };
+
+  config.compose =
+    assert lib.assertMsg (clashes == [ ])
+      "The services of ${cfg.name} give different networks the same name, ${lib.concatStringsSep ", " clashes}, so rename a service.";
+    assert lib.assertMsg (
+      !lib.hasContext (lib.toJSON compose)
+    ) "The Compose file of ${cfg.name} refers to a store path, which only exists where it was built.";
+    pkgs.runCommand "${cfg.name}-compose.yaml"
+      {
+        nativeBuildInputs = [ pkgs.yq-go ];
+        # Only the builder sees the store paths, which load_str replaces with their contents.
+        compose = lib.toJSON (
+          compose
+          // lib.optionalAttrs (configFiles != { }) {
+            configs = lib.mapAttrs (_: file: { content = toString file; }) configFiles;
+          }
+        );
+        passAsFile = [ "compose" ];
+      }
+      ''
+        {
+          echo "# Generated from the Nix flake, do not edit."
+          yq --prettyPrint --input-format json --output-format yaml \
+            'with(select(has("configs")); (.configs[].content) |= (load_str(.) | sub("\$", "$$$$")))' \
+            "$composePath"
+        } > $out
+      '';
+}

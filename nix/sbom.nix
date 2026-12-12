@@ -12,9 +12,10 @@
   cyclonedx-python,
 }:
 {
-  backend,
-  frontend,
-  smokescreen,
+  pname ? "hivegent",
+  backend ? null,
+  frontend ? null,
+  smokescreen ? null,
   docs ? null,
   bridge ? null,
   # An image whose own contents are described as well.
@@ -22,7 +23,7 @@
 }:
 let
   buildSbom = pkgs.callPackage ./sbom { inherit cyclonedx-spec; };
-  backendProject = (lib.importTOML backend.pyproject).project;
+  project = (lib.importTOML ../backend/pyproject.toml).project;
 
   # An ecosystem that vendors its dependencies into a single derivation needs a
   # tool of its own to describe them; bombon merges whatever a package carries
@@ -139,46 +140,55 @@ let
           gathered.cdx.json > "$sbom"
       '';
 
-  components = {
+  # The document of each shipped package by name.
+  builders = {
     # bombon walks `drvAttrs`, so a store path that reaches the closure only
     # interpolated into the wrapper has no derivation to describe it. Naming them
     # one by one is what makes them describable: joining them into a single path
     # first would hand bombon a `paths` list it does not see derivations in, and
     # everything behind it loses its metadata.
-    "components/backend.cdx.json" = bombon.buildBom (pythonSbom backend) {
-      extraPaths = backend.runtimeInputs ++ [ backend.tessdata ];
-      # A venv symlinks into each dependency's own store path, so every Python
-      # package is a runtime reference of the app as well as a component of the
-      # dist-info SBOM. bombon deduplicates on the purl, and `pkg:nix/httpx` is
-      # not `pkg:pypi/httpx`, so the Nix view is dropped: it carries neither the
-      # license nor the name the ecosystem knows the package by.
-      excludes = map (package: lib.escapeRegex package.outPath) backend.venvPackages;
-    };
+    backend =
+      package:
+      bombon.buildBom (pythonSbom package) {
+        extraPaths = package.runtimeInputs ++ [ package.tessdata ];
+        # A venv symlinks into each dependency's own store path, so every Python
+        # package is a runtime reference of the app as well as a component of the
+        # dist-info SBOM. bombon deduplicates on the purl, and `pkg:nix/httpx` is
+        # not `pkg:pypi/httpx`, so the Nix view is dropped: it carries neither the
+        # license nor the name the ecosystem knows the package by.
+        excludes = map (dependency: lib.escapeRegex dependency.outPath) package.venvPackages;
+      };
     # The frontend declares what its bundle inlines as runtime dependencies,
     # Tailwind's CSS imports included. The bridge runs from its pruned `node_modules`.
-    "components/frontend.cdx.json" = bombon.buildBom (npmSbom frontend) { };
-    "components/smokescreen.cdx.json" = bombon.buildBom (goSbom smokescreen) { };
-  }
-  // lib.optionalAttrs (docs != null) {
-    "components/docs.cdx.json" = bombon.buildBom docs { };
-  }
-  // lib.optionalAttrs (bridge != null) {
-    "components/bridge.cdx.json" = bombon.buildBom (npmSbom bridge) { };
-  }
-  // lib.optionalAttrs (image != null) {
+    frontend = package: bombon.buildBom (npmSbom package) { };
+    smokescreen = package: bombon.buildBom (goSbom package) { };
+    docs = package: bombon.buildBom package { };
+    bridge = package: bombon.buildBom (npmSbom package) { };
     # The image itself, whose runtime closure bombon reads from the derivation.
     # It describes only the store paths it can reach through `drvAttrs`, which
-    # leaves out the components above with documents of their own and the
-    # packages the image names only by store path, its `runtimeInputs`.
-    "components/image.cdx.json" = bombon.buildBom image {
-      extraPaths = image.runtimeInputs;
-    };
+    # leaves out the components above with documents of their own.
+    image = package: bombon.buildBom package { };
   };
+
+  components =
+    lib.mapAttrs'
+      (name: package: lib.nameValuePair "components/${name}.cdx.json" (builders.${name} package))
+      (
+        lib.filterAttrs (_: package: package != null) {
+          inherit
+            backend
+            frontend
+            smokescreen
+            docs
+            bridge
+            image
+            ;
+        }
+      );
 in
 buildSbom {
-  pname = "hivegent";
-  inherit (backend) version;
-  creator = lib.head backendProject.authors;
-  inherit (backendProject) license;
+  inherit pname;
+  inherit (project) version license;
+  creator = lib.head project.authors;
   inherit components;
 }

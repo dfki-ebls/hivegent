@@ -6,13 +6,15 @@
   spdx-license-list-data,
   version,
   license,
+  # The name of the image, such as `backend`.
+  image,
 }:
 let
   repo = "https://github.com/dfki-ebls/hivegent";
   doc = "usr/share/doc/hivegent";
-  installable = "git+${repo}?ref=refs/tags/v${version}#packages.${stdenv.hostPlatform.system}.docker";
+  installable = "git+${repo}?ref=refs/tags/v${version}#packages.${stdenv.hostPlatform.system}.image-${image}";
 in
-linkFarm "hivegent-notices-${version}" {
+linkFarm "hivegent-${image}-notices-${version}" {
   "${doc}/LICENSE" = ../LICENSE;
   "${doc}/TERMS" = ../TERMS;
   "usr/share/licenses" = "${spdx-license-list-data.text}/text";
@@ -20,9 +22,9 @@ linkFarm "hivegent-notices-${version}" {
     Hivegent ${version} is licensed under the ${license.fullName} in LICENSE, with additional terms in TERMS.
     Third-party components and their licenses are listed in the SBOM attested to this image:
       cosign download attestation --platform linux/${stdenv.hostPlatform.go.GOARCH} \
-        --predicate-type https://cyclonedx.org/bom ghcr.io/dfki-ebls/hivegent:${version}
+        --predicate-type https://cyclonedx.org/bom ghcr.io/dfki-ebls/hivegent/${image}:${version}
     The SBOM of an image built locally is `nix build '${installable}.sbom'`.
-    License texts are in /usr/share/licenses, the *.dist-info directories, and the web app at /licenses.txt.
+    License texts are in /usr/share/licenses, the *.dist-info directories of the backend, and the web app at /licenses.txt.
 
     Corresponding source per GPL-3.0 section 6(d) is the repository at tag v${version}, whose lockfiles pin every component:
       ${repo}/tree/v${version}

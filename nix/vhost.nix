@@ -1,5 +1,5 @@
-# Caddy site body shared by the NixOS vhost module (`nixos/caddy.nix`) and the
-# proxy Docker image (`docker.nix`).  It carries only what Hivegent itself
+# Caddy site body of the deployment (`hivegent/module.nix`), served by the
+# NixOS virtual host and by the `web` container alike.  It carries only what Hivegent itself
 # needs, reverse proxying the API, serving the SPA, and the security headers
 # its OIDC/speech flows require.  Site-wide hardening such as geoblocking or
 # scanner honeypots is deployment policy and is injected verbatim through
@@ -25,8 +25,7 @@
   enableHsts ? false,
   # Origins (`scheme://host[:port]`) of the OIDC provider the SPA signs in with,
   # which its Content-Security-Policy lets it fetch from and frame for silent
-  # session restoration. Required, since the backend always authenticates, and
-  # an entry may be a Caddy placeholder expanding to several.
+  # session restoration. Required, since the backend always authenticates.
   idpOrigins,
   # Backend upload limits in bytes; the edge body caps are sized just above
   # them. Mirror the backend `limits.max_file_size_bytes` and
@@ -114,10 +113,13 @@ in
         # Static mdbook handbook. Bare `${docsPath}` redirects to the
         # trailing-slash root where the language redirect lives; `strip_prefix`
         # maps the remaining request onto the book's own layout.
+        # mdbook's pages set their theme in inline scripts and mermaid styles
+        # its diagrams inline, while everything else is the book's own.
         redir ${docsPath} ${docsPath}/
         handle ${docsPath}/* {
           uri strip_prefix ${docsPath}
           root * ${docs}
+          header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'self'"
           file_server
         }
       ''
@@ -127,7 +129,7 @@ in
     # Chat-platform webhooks are handled by the bridge, not the API backend.
     # Placed before `/api/*` so its mutually-exclusive `handle` group wins.
     handle /api/webhooks/* {
-      # Just above the bridge's 100 kB body-parser default.
+      # Far below the bridge's own 1 MiB cap, which Bot Framework activities stay under.
       request_body {
         max_size 128KB
       }
@@ -165,8 +167,8 @@ in
   }
 
   # The backend serves `/mcp` only with `mcp.base_url` set, and answers 404 otherwise,
-  # with the discovery documents of its OAuth resource and proxy at the root (RFC 9728, RFC 8414).
-  @mcp path /mcp /mcp/* /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server/mcp /.well-known/openid-configuration/mcp
+  # with the discovery document of its OAuth resource at the root (RFC 9728).
+  @mcp path /mcp /.well-known/oauth-protected-resource/mcp
   handle @mcp {
     reverse_proxy ${upstream} {
       flush_interval -1

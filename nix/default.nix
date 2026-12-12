@@ -1,38 +1,35 @@
-{ inputs, moduleWithSystem, ... }:
+{
+  inputs,
+  moduleWithSystem,
+  flake-parts-lib,
+  ...
+}:
 {
   systems = import inputs.systems;
 
   imports = [
-    ./processes.nix
+    ./deploy/flake-module.nix
+    ./development.nix
     ./treefmt.nix
   ];
 
-  # Native deployment: a self-contained NixOS module whose `package` and
-  # `caddy.frontend` default to this flake's builds for the host platform.
-  # `moduleWithSystem` resolves `perSystem.config` against the importing
-  # system, so a consumer only needs to import the module and set options.
-  # It passes only the arguments the function names, so keep `{ config }`.
+  # Native deployment: the deployment of `hivegent/module.nix` as confined
+  # systemd units, with the packages defaulting to this flake's builds for the
+  # host platform. `moduleWithSystem` resolves `perSystem.config` against the
+  # importing system, so a consumer only needs to import the module and set
+  # options. It passes only the arguments the function names, so keep `{ config }`.
   flake.nixosModules.default = moduleWithSystem (
     perSystem@{ config }:
-    { lib, config, ... }:
-    let
-      # The book's `site-url`, tracked from `caddy.docsPath`.
-      docsSite = "${config.services.hivegent.caddy.docsPath}/";
-    in
     {
-      imports = [ ./nixos ];
-      services.hivegent = {
-        package = lib.mkDefault perSystem.config.packages.backend;
-        bridge.package = lib.mkDefault perSystem.config.packages.bridge;
-        caddy.frontend = lib.mkDefault perSystem.config.packages.frontend;
-        caddy.docs = lib.mkDefault (perSystem.config.packages.docs.override { sitePath = docsSite; });
-      };
-      services.smokescreen.package = lib.mkDefault perSystem.config.packages.smokescreen;
+      imports = [ ./hivegent/nixos.nix ];
+      services.hivegent.imports = [
+        (flake-parts-lib.importApply ./hivegent/packages.nix perSystem.config.packages)
+      ];
     }
   );
 
   # Independent instances on one host, each in a container running the module above.
-  flake.nixosModules.instances = import ./nixos/instances.nix inputs.self.nixosModules.default;
+  flake.nixosModules.instances = flake-parts-lib.importApply ./hivegent/instances.nix inputs.self.nixosModules.default;
 
   perSystem =
     {
@@ -51,29 +48,124 @@
       };
     in
     {
-      devShells.default = pkgs.callPackage ./shell.nix {
-        treefmt = config.treefmt.build.wrapper;
-        inherit (config.packages) hivegent backend;
-      };
       # Everything the flake builds is checked, derived from `packages` rather
       # than listed beside it so the two cannot drift: a package added below is
       # built by CI without anyone remembering to name it here.  Outputs CI must
       # not build go to `legacyPackages` instead.
-      checks = config.packages // {
-        inherit (config.packages.backend.passthru.tests) pytest;
-      };
-      legacyPackages = {
-        # Pushes and signs the image index, with the SBOM attested to the image.
-        # It refers to the x86_64-linux image from any system, so it is no package.
-        docker-manifest = inputs'.flocken.legacyPackages.mkDockerManifest {
-          github.enable = true;
-          # The image carries its SBOM as `passthru.sbom`.
-          images = [ inputs.self.packages.x86_64-linux.docker ];
-          # `latest` and the version tags cover the release branch.
-          autoTags.branch = false;
-          cosign.enable = true;
+      checks =
+        config.packages
+        // {
+          inherit (config.packages.backend.passthru.tests) pytest;
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          nixos = pkgs.testers.runNixOSTest {
+            imports = [ ./hivegent/test.nix ];
+            defaults.imports = [ inputs.self.nixosModules.default ];
+          };
         };
+
+      deploy = {
+        repository = "ghcr.io/dfki-ebls/hivegent";
+        # The release the files are built at, whose version tags each image
+        # publishes on its own, so one that failed to publish fails the pull
+        # instead of mixing releases like `latest` would.  An operator may pick another.
+        tag = "\${HIVEGENT_TAG:-${config.packages.backend.version}}";
+        inherit (config.packages.backend) version;
+
+        images =
+          let
+            inherit (config.packages) backend;
+            # The handbook of the web image, for the default `web.docsPath` of the containers.
+            docs = config.packages.docs.override { sitePath = "/docs/"; };
+            labels = title: {
+              "org.opencontainers.image.title" = title;
+              "org.opencontainers.image.description" = backend.meta.description;
+              "org.opencontainers.image.version" = backend.version;
+              "org.opencontainers.image.licenses" = backend.meta.license.spdxId;
+              "org.opencontainers.image.source" = "https://github.com/dfki-ebls/hivegent";
+              "org.opencontainers.image.vendor" = "DFKI";
+            };
+            notices =
+              image:
+              pkgs.callPackage ./notices.nix {
+                inherit (backend) version;
+                inherit (backend.meta) license;
+                inherit image;
+              };
+            sbom =
+              name: components: image:
+              "${
+                mkSbom (
+                  components
+                  // {
+                    pname = "hivegent-${name}";
+                    inherit image;
+                  }
+                )
+              }/hivegent-${name}.cdx.json";
+          in
+          {
+            backend = {
+              contents = [
+                backend
+                (notices "backend")
+              ];
+              labels = labels "Hivegent backend";
+              sbom = sbom "backend" { inherit backend; };
+            };
+            web = {
+              contents = [
+                pkgs.caddy
+                (notices "web")
+                (pkgs.linkFarm "hivegent-web-root" {
+                  "srv/app" = config.packages.frontend;
+                  "srv/docs" = docs;
+                })
+              ];
+              labels = labels "Hivegent web server";
+              sbom = sbom "web" {
+                inherit (config.packages) frontend;
+                inherit docs;
+              };
+            };
+            bridge = {
+              contents = [
+                config.packages.bridge
+                (notices "bridge")
+              ];
+              labels = labels "Hivegent chat bridge";
+              sbom = sbom "bridge" { inherit (config.packages) bridge; };
+            };
+          };
+
+        # The images run the bridge too.
+        release.bridge.enable = true;
+        base.imports = [
+          ./hivegent/module.nix
+          ./hivegent/compose.nix
+          (flake-parts-lib.importApply ./hivegent/packages.nix config.packages)
+        ];
+        stacks.hivegent = ./hivegent/example.nix;
       };
+
+      legacyPackages = {
+        # Pushes and signs the index of each image, with the SBOM attested to it,
+        # as a nested package of the repository, tagged with the commit too.
+        # It refers to the x86_64-linux image from any system, so it is no package.
+        docker-manifests = lib.mapAttrs (
+          name: _:
+          inputs'.flocken.legacyPackages.mkDockerManifest {
+            github.enable = true;
+            registries."ghcr.io".repo = "dfki-ebls/hivegent/${name}";
+            images = [ inputs.self.packages.x86_64-linux."image-${name}" ];
+            tags = [ "$GITHUB_SHA" ];
+            # `latest` and the version tags cover the release branch.
+            autoTags.branch = false;
+            cosign.enable = true;
+          }
+        ) config.deploy.images;
+      };
+
       packages = {
         backend = pkgs.callPackage ../backend {
           inherit (inputs) uv2nix pyproject-nix pyproject-build-systems;
@@ -107,35 +199,6 @@
             pkgs.uv
           ];
         };
-      }
-      // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
-        # All-in-one container (backend + Caddy proxy/SPA under dinit); see
-        # `docker.nix`. The database stays external (the upstream `pgvector`
-        # image, wired up in `compose.yaml`). x86_64-linux only: build it on
-        # such a host or remote builder (`nix build .#packages.x86_64-linux.docker`).
-        # `bridge` is threaded in but off by default; build the bridge-enabled
-        # variant with `docker.override { enableBridge = true; }`.
-        # The SBOM is attached here, where `.override` re-applies it, so a
-        # variant such as the bridge-enabled one describes what it contains.
-        docker =
-          (pkgs.callPackage ./docker.nix {
-            inherit (config.packages)
-              backend
-              frontend
-              docs
-              bridge
-              smokescreen
-              ;
-          }).overrideAttrs
-            (
-              finalAttrs: prev: {
-                passthru = prev.passthru // {
-                  sbom = "${
-                    mkSbom (prev.passthru.components // { image = finalAttrs.finalPackage; })
-                  }/hivegent.cdx.json";
-                };
-              }
-            );
       };
     };
 }

@@ -1,8 +1,8 @@
 /**
  * Configuration: one JSON file of non-secret settings validated by `FileSchema`,
  * read from `BRIDGE_CONFIG_FILE` (default `config.json`), plus the secrets named
- * in `resolveConfig`, each read from its environment variable or else from the
- * credential file `hivegent-bridge.<NAME>` in `$CREDENTIALS_DIRECTORY`.
+ * in `resolveConfig`, each read from the credential file `hivegent-bridge.<NAME>`
+ * in `$CREDENTIALS_DIRECTORY`.
  */
 
 import { readFileSync } from "node:fs";
@@ -14,7 +14,7 @@ const nonEmpty = z.string().min(1);
 const httpUrl = z.url({ protocol: /^https?$/ });
 
 /** Whether *host* names the loopback interface, as a URL hostname with IPv6 brackets or a bare bind address. */
-function isLoopback(host: string): boolean {
+export function isLoopback(host: string): boolean {
   return ["localhost", "127.0.0.1", "[::1]", "::1"].includes(host) || host.endsWith(".localhost");
 }
 
@@ -23,17 +23,18 @@ export function isSecureEndpoint(url: URL): boolean {
   return url.protocol === "https:" || (url.protocol === "http:" && isLoopback(url.hostname));
 }
 
-const secureUrl = httpUrl.refine(
-  (url) => isSecureEndpoint(new URL(url)),
-  "must be https, or http on a loopback host",
-);
+const insecure = "must be https, or http on a loopback host";
+
+const secureUrl = httpUrl.refine((url) => isSecureEndpoint(new URL(url)), insecure);
 
 // Carries the bearer token and the chat, and paths are appended to it, so a trailing slash would double up.
-const backendUrl = secureUrl.refine((url) => !url.endsWith("/"), "must not end with a slash");
+const backendUrl = httpUrl.refine((url) => !url.endsWith("/"), "must not end with a slash");
 
 export const FileSchema = z
   .strictObject({
     backendUrl,
+    /** Whether the network to the backend is private to the two, such as a container network of its own, so plain http stays on the host. */
+    privateBackend: z.boolean().default(false),
     host: nonEmpty.default("127.0.0.1"),
     port: z.int().min(1).max(65535).default(3003),
     botUserName: nonEmpty.default("hivegent"),
@@ -51,6 +52,10 @@ export const FileSchema = z
         allowedTenants: z.array(nonEmpty).min(1),
       })
       .optional(),
+  })
+  .refine((cfg) => cfg.privateBackend || isSecureEndpoint(new URL(cfg.backendUrl)), {
+    message: `${insecure}, unless privateBackend is set`,
+    path: ["backendUrl"],
   })
   .refine((cfg) => !cfg.adapters.web || (!cfg.oidc && isLoopback(cfg.host)), {
     // Unauthenticated, so it may only reach a backend that needs no credentials, and only from this machine.
@@ -72,17 +77,9 @@ export type BridgeConfig = Omit<FileConfig, "oidc" | "teams"> & {
 /** Looks up a secret by name, undefined when it is not set. */
 export type SecretSource = (name: string) => string | undefined;
 
-/** Secrets from the environment, else from credential files in `$CREDENTIALS_DIRECTORY`. */
-export function secretSource(env: NodeJS.ProcessEnv): SecretSource {
-  const dir = env.CREDENTIALS_DIRECTORY;
-
+/** Secrets from the credential files in *dir*, `$CREDENTIALS_DIRECTORY`. */
+export function secretSource(dir: string | undefined): SecretSource {
   return (name) => {
-    const value = env[name];
-
-    if (value) {
-      return value;
-    }
-
     if (!dir) {
       return undefined;
     }
@@ -125,5 +122,5 @@ export function loadConfig(): BridgeConfig {
   const path = process.env.BRIDGE_CONFIG_FILE ?? "config.json";
   const file: unknown = JSON.parse(readFileSync(path, "utf8"));
 
-  return resolveConfig(file, secretSource(process.env));
+  return resolveConfig(file, secretSource(process.env.CREDENTIALS_DIRECTORY));
 }

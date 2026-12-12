@@ -11,14 +11,9 @@
   i18next-cli,
   git,
   lib,
-  stdenv,
   formats,
+  configFile,
 }:
-let
-  # The task of the embedding queries and the reranker, as on raise.
-  retrievalTask = "Given a question, retrieve passages that answer it";
-  embeddingDimension = 1024;
-in
 mkShell {
   shellHook = ''
     ROOT_DIR="$(${lib.getExe git} rev-parse --show-toplevel)"
@@ -37,71 +32,15 @@ mkShell {
     # --- Bridge ---
     # Chat SDK state (node-postgres) shares the dev Postgres over the same socket,
     # in its own `chat_state_*` tables (keyPrefix `hivegent-bridge`).
-    export POSTGRES_URL="postgresql:///hivegent?host=$ROOT_DIR/data/db"
+    # Secrets are read from credential files alone, like the deployed bridge does.
+    export CREDENTIALS_DIRECTORY="$ROOT_DIR/data/credentials"
+    mkdir -p "$CREDENTIALS_DIRECTORY"
+    echo "postgresql:///hivegent?host=$ROOT_DIR/data/db" > "$CREDENTIALS_DIRECTORY/hivegent-bridge.POSTGRES_URL"
     npm --prefix "$ROOT_DIR/bridge" install
   '';
 
-  # === Backend (config.toml like the NixOS module, HIVEGENT_* still override it) ===
-  HIVEGENT_CONFIG_FILE = (formats.toml { }).generate "hivegent-config.toml" {
-    accept_terms = true;
-    debug.enable = true;
-    llm = {
-      default = "qwen3.8-27b";
-      aux = "qwen3.6-35b-a3b";
-      providers.vllm = {
-        base_url = "http://localhost:18080/v1";
-        inference_provider = "vllm";
-      };
-      models = {
-        "qwen3.8-27b" = {
-          provider = "vllm";
-          model = "qwen3.8-27b";
-          reasoning = [
-            "low"
-            "medium"
-            "high"
-          ];
-          vision = true;
-          max_images = 16;
-        };
-        "qwen3.6-35b-a3b" = {
-          provider = "vllm";
-          model = "qwen3.6-35b-a3b";
-          vision = true;
-          max_images = 4;
-          chat = false;
-        };
-      };
-    };
-    # pythia's embedding, reranking, and OCR models, as on raise.
-    embedding = {
-      provider = "openai";
-      endpoint = "vllm";
-      model = "qwen3-embedding-4b";
-      dimension = embeddingDimension;
-      query_prefix = "Instruct: ${retrievalTask}\nQuery:";
-      request = {
-        dimensions = embeddingDimension;
-        extra_body.truncate_prompt_tokens = -1;
-      };
-    };
-    rerank = {
-      provider = "http";
-      endpoint = "vllm";
-      model = "qwen3-reranker-4b";
-      instruction = retrievalTask;
-      request.truncate_prompt_tokens = -1;
-    };
-    conversion.ocr.model = {
-      endpoint = "vllm";
-      model = "lightonocr-3-4b";
-      preset = "lightonocr3_4b";
-    };
-    # Monty measures CPU time on Linux alone.
-    sandbox.execution_clock = if stdenv.hostPlatform.isLinux then "cpu" else "wall";
-    # RAGold's dev server (`npm run dev` in the ragold repo).
-    ragold.url = "http://localhost:3002";
-  };
+  # The settings of the dev stack, which HIVEGENT_* variables still override.
+  HIVEGENT_CONFIG_FILE = configFile;
   UV_PYTHON = lib.getExe backend.python;
   # tesserocr (in-process docling OCR) resolves tessdata from this prefix.
   TESSDATA_PREFIX = backend.tessdata;

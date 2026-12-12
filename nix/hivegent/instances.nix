@@ -9,6 +9,8 @@ let
   cfg = config.services.hivegent.instances;
 in
 {
+  _class = "nixos";
+
   options.services.hivegent.instances = lib.mkOption {
     default = { };
     description = ''
@@ -41,7 +43,7 @@ in
             default = { };
             description = ''
               NixOS configuration of the container, such as its
-              `services.hivegent.settings` and `caddy.idpOrigins`.
+              `services.hivegent.settings` and `web.idpOrigins`.
             '';
           };
 
@@ -84,7 +86,7 @@ in
             postgresql.createLocally = lib.mkDefault true;
             # Plain HTTP on any host name, since the host's Caddy terminates TLS
             # and passes the instance's domain on.
-            caddy = {
+            web = {
               enable = true;
               hostName = ":80";
               hsts = false;

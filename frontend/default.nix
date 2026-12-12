@@ -40,8 +40,8 @@ buildNpmPackage (finalAttrs: {
     runHook postInstall
   '';
 
-  meta = with lib; {
-    license = licenses.mit;
-    maintainers = with maintainers; [ mirkolenz ];
+  meta = {
+    license = lib.licenses.mit;
+    maintainers = with lib.maintainers; [ mirkolenz ];
   };
 })

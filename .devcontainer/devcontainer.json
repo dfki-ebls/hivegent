@@ -1,0 +1,17 @@
+{
+  "name": "Hivegent",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "containerEnv": {
+    "HIVEGENT_CONFIG_FILE": "${containerWorkspaceFolder}/data/config.toml"
+  },
+  "mounts": ["source=hivegent-postgresql,target=/var/lib/postgresql,type=volume"],
+  "postCreateCommand": {
+    "backend": "uv --directory backend sync --all-extras",
+    "frontend": "npm --prefix frontend install",
+    "bridge": "npm --prefix bridge install"
+  },
+  "postStartCommand": "sudo service postgresql start",
+  "forwardPorts": [5173, 8000]
+}

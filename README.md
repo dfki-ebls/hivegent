@@ -14,9 +14,12 @@ The Nix flake carries the whole environment, including PostgreSQL with `pgvector
 
 ```sh
 nix develop          # dev shell for the backend, frontend, and bridge
-nix run .#hivegent   # full dev stack: database, backend, frontend, egress proxy, SearXNG
+nix run .#hivegent   # full dev stack: database, model fetch, backend, frontend, egress proxy, SearXNG
 nix flake check      # everything CI runs
+nix build .#compose-hivegent   # the example Compose stack of the setup guide
 ```
+
+Without Nix, the devcontainer in `.devcontainer` provides the toolchain and reads the settings from `data/config.toml`, which you create.
 
 ## Documentation
 

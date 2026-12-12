@@ -68,6 +68,9 @@ jobs:
     needs:
       - release
       - check-release
+    strategy:
+      matrix:
+        image: [backend, web, bridge]
     permissions:
       contents: read
       packages: write # push the image index to GHCR
@@ -75,7 +78,7 @@ jobs:
       attestations: write # store the provenance attestation
     environment:
       name: release
-      url: https://github.com/dfki-ebls/hivegent/pkgs/container/hivegent
+      url: https://github.com/dfki-ebls/hivegent/pkgs/container/hivegent%2F${{ matrix.image }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -84,7 +87,7 @@ jobs:
       - uses: $/.github/actions/setup-nix
         with:
           cachix-token: ${{ secrets.CACHIX_TOKEN }}
-      - run: nix run .#docker-manifest
+      - run: nix run .#docker-manifests.${{ matrix.image }}
         id: manifest
         env:
           VERSION: ${{ needs.release.outputs.version }}

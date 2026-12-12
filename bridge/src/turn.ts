@@ -11,6 +11,8 @@ import { parseHivegentStream, type Reopen } from "./hivegent/stream.js";
 // the reader that an AI system is answering, as the web UI's persistent notice does.
 const AI_DISCLOSURE = "_Hivegent is AI and can make mistakes. Please double-check responses._";
 
+const TURN_ERROR = "⚠️ Hivegent could not answer, please try again.";
+
 /** Per-thread state persisted by the Chat SDK (maps to a hivegent conversation). */
 export interface ThreadState extends Record<string, unknown> {
   hivegentConversationId?: string;
@@ -53,22 +55,28 @@ export function createTurnHandler(
     // The state read and token fetch are independent round-trips, the typing indicator needs none.
     thread.startTyping().catch(logTypingError);
 
-    const [state, accessToken] = await Promise.all([
-      thread.state,
-      token ? token.getToken() : Promise.resolve(undefined),
-    ]);
+    try {
+      const [state, accessToken] = await Promise.all([
+        thread.state,
+        token ? token.getToken() : Promise.resolve(undefined),
+      ]);
 
-    const existing = state?.hivegentConversationId;
-    const text = [...(context?.skipped ?? []), message].map((item) => item.text).join("\n\n");
-    const { response, conversationId } = await runChat(existing, text, accessToken);
-    const reopen: Reopen = async () => follow(conversationId, await token?.getToken(), cfg);
+      const existing = state?.hivegentConversationId;
+      const text = [...(context?.skipped ?? []), message].map((item) => item.text).join("\n\n");
+      const { response, conversationId } = await runChat(existing, text, accessToken);
+      const reopen: Reopen = async () => follow(conversationId, await token?.getToken(), cfg);
 
-    const started = conversationId !== existing;
+      // Saved only once the disclosure is out, so a failed first post is disclosed again on the retry.
+      if (conversationId !== existing) {
+        await thread.post(AI_DISCLOSURE);
+        await thread.setState({ hivegentConversationId: conversationId });
+      }
 
-    await Promise.all([
-      started ? thread.setState({ hivegentConversationId: conversationId }) : undefined,
-      thread.post(relay(thread, response, reopen, started)),
-    ]);
+      await thread.post(relay(thread, response, reopen));
+    } catch (err) {
+      console.error("turn failed", err);
+      await thread.post(TURN_ERROR);
+    }
   };
 }
 
@@ -81,12 +89,7 @@ async function* relay(
   thread: Thread<ThreadState>,
   response: Response,
   reopen: Reopen,
-  disclose: boolean,
 ): AsyncGenerator<string> {
-  if (disclose) {
-    yield `${AI_DISCLOSURE}\n\n`;
-  }
-
   let label: string | undefined;
 
   for await (const event of parseHivegentStream(response, reopen)) {

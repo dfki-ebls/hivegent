@@ -1,0 +1,99 @@
+# A NixOS VM running the deployment confined, with a local PostgreSQL, the
+# egress proxy, and the Caddy site. The backend is a stand-in, which checks what
+# the deployment provides: its settings, credentials, volumes, the database
+# socket, and the health endpoint Caddy proxies to, while the backend's own
+# tests cover the app.
+{
+  _class = "nixosTest";
+
+  name = "hivegent";
+
+  nodes.machine =
+    { pkgs, ... }:
+    let
+      hivegent =
+        pkgs.writers.writePython3Bin "hivegent" { libraries = [ pkgs.python3Packages.psycopg ]; }
+          ''
+            import http.server
+            import os
+            import pathlib
+            import sys
+            import tomllib
+
+            import psycopg
+
+            command = sys.argv[1]
+
+            if command not in ("fetch", "serve"):
+                print("usage: hivegent fetch | serve")
+                sys.exit(0)
+
+            settings = tomllib.loads(
+                pathlib.Path(os.environ["HIVEGENT_CONFIG_FILE"]).read_text()
+            )
+            credentials = pathlib.Path(os.environ["CREDENTIALS_DIRECTORY"])
+
+            if command == "fetch":
+                pathlib.Path("/var/cache/hivegent/model").write_text("weights")
+                sys.exit(0)
+
+            assert (credentials / "hivegent.LLM__API_KEY").read_text() == "secret"
+            assert pathlib.Path("/var/cache/hivegent/model").read_text() == "weights"
+            pathlib.Path(settings["data_dir"], "probe").write_text("written")
+
+            with psycopg.connect("host=/run/postgresql dbname=hivegent") as db:
+                db.execute("SELECT 1")
+
+
+            class Health(http.server.BaseHTTPRequestHandler):
+                def do_GET(self) -> None:
+                    self.send_response(200 if self.path == "/api/v1/health" else 404)
+                    self.end_headers()
+
+
+            host, port = sys.argv[3], int(sys.argv[5])
+            http.server.HTTPServer((host, port), Health).serve_forever()
+          '';
+    in
+    {
+      services.postgresql = {
+        enable = true;
+        extensions = extensions: [ extensions.pgvector ];
+      };
+
+      environment.etc."hivegent/llm-api-key".text = "secret";
+
+      services.hivegent = {
+        enable = true;
+        package = hivegent;
+        postgresql.createLocally = true;
+        allowedAddresses = [ ];
+        credentials.LLM__API_KEY = "/etc/hivegent/llm-api-key";
+        # Runs the egress proxy of web_fetch.
+        webUrls.allowHosts = [ "*" ];
+        web = {
+          enable = true;
+          hostName = ":80";
+          idpOrigins = [ "https://auth.example.com" ];
+        };
+      };
+    };
+
+  testScript = ''
+    machine.wait_for_unit("hivegent-backend.service")
+    machine.wait_until_succeeds("curl -fsS http://localhost/api/v1/health", timeout=120)
+
+    # The confined root holds the closure and the volumes, not the host's files.
+    pid = machine.succeed("systemctl show -P MainPID hivegent-backend.service").strip()
+    machine.fail(f"test -e /proc/{pid}/root/etc/passwd")
+    machine.fail(f"test -e /proc/{pid}/root/etc/hivegent")
+    machine.succeed(f"test -f /proc/{pid}/root/var/lib/hivegent/probe")
+
+    # The egress proxy refuses private addresses.
+    machine.wait_for_unit("hivegent-egress.service")
+    machine.wait_for_open_port(4750)
+    machine.fail("curl -fsS --proxy http://127.0.0.1:4750 http://10.0.0.1/")
+
+    machine.succeed("hivegent-manage --help")
+  '';
+}

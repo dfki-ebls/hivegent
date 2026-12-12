@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BridgeConfig } from "../config.js";
-import { buildRequestBody, chat, requireServicePrincipal } from "./client.js";
+import { buildRequestBody, chat } from "./client.js";
 
 describe("buildRequestBody", () => {
   it("builds a schema-valid submit-message with one user text part", () => {
@@ -18,25 +18,6 @@ describe("buildRequestBody", () => {
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
     );
     expect(messages[0]?.parts).toEqual([{ type: "text", text: "Hello" }]);
-  });
-});
-
-describe("requireServicePrincipal", () => {
-  const cfg = { backendUrl: "http://hivegent" } as BridgeConfig;
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("accepts a service principal and refuses a person", async () => {
-    const principal = (kind: string) =>
-      vi.fn<typeof fetch>(async () => Response.json({ id: "bot", kind }));
-
-    vi.stubGlobal("fetch", principal("service"));
-    await expect(requireServicePrincipal(cfg, "t")).resolves.toBeUndefined();
-
-    vi.stubGlobal("fetch", principal("person"));
-    await expect(requireServicePrincipal(cfg, "t")).rejects.toThrow("service_client_id");
   });
 });
 

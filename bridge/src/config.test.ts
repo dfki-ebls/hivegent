@@ -9,16 +9,15 @@ import { resolveConfig, secretSource } from "./config.js";
 const secrets = (values: Record<string, string>) => (name: string) => values[name];
 
 describe("secretSource", () => {
-  it("prefers the variable, then the prefixed credential file", () => {
+  it("reads the prefixed credential file alone", () => {
     const dir = mkdtempSync(join(tmpdir(), "credentials-"));
     writeFileSync(join(dir, "hivegent-bridge.OIDC_CLIENT_SECRET"), "s3cret\n");
     writeFileSync(join(dir, "hivegent.POSTGRES_URL"), "backend\n");
-    const source = secretSource({ CREDENTIALS_DIRECTORY: dir, TEAMS_APP_PASSWORD: "env" });
+    const source = secretSource(dir);
 
     expect(source("OIDC_CLIENT_SECRET")).toBe("s3cret");
-    expect(source("TEAMS_APP_PASSWORD")).toBe("env");
     expect(source("POSTGRES_URL")).toBeUndefined();
-    expect(secretSource({})("POSTGRES_URL")).toBeUndefined();
+    expect(secretSource(undefined)("POSTGRES_URL")).toBeUndefined();
   });
 });
 
@@ -33,6 +32,7 @@ describe("resolveConfig", () => {
 
     expect(cfg).toEqual({
       backendUrl: "http://127.0.0.1:8000",
+      privateBackend: false,
       host: "127.0.0.1",
       port: 3003,
       botUserName: "hivegent",
@@ -48,6 +48,9 @@ describe("resolveConfig", () => {
 
     expect(() => resolveConfig({ ...base, backendUrl: "https://backend/" }, ok)).toThrow("slash");
     expect(() => resolveConfig({ ...base, backendUrl: "http://backend" }, ok)).toThrow("loopback");
+    expect(
+      resolveConfig({ ...base, backendUrl: "http://backend", privateBackend: true }, ok).backendUrl,
+    ).toBe("http://backend");
     expect(() =>
       resolveConfig({ ...base, oidc: { issuer: "http://idp", clientId: "bot" } }, ok),
     ).toThrow("loopback");

@@ -1,10 +1,8 @@
 /** HTTP client for hivegent's chat endpoints (Vercel AI SDK request contract). */
 
 import type { UIMessage } from "ai";
-import { z } from "zod";
 
 import type { BridgeConfig } from "../config.js";
-import { fetchRetryable, HttpError } from "./retry.js";
 
 /** Raised when a conversation id belongs to another identity (HTTP 404). */
 export class ConversationNotFoundError extends Error {}
@@ -81,30 +79,7 @@ async function ensureOk(response: Response): Promise<void> {
       // Keep the placeholder.
     }
 
-    throw new HttpError(response.status, `hivegent request failed (${response.status}): ${detail}`);
-  }
-}
-
-const Principal = z.object({ kind: z.enum(["person", "service"]) });
-
-/**
- * Refuse to run unless the token authenticates as hivegent's service principal,
- * which hivegent grants only to `auth.service_client_id`.
- */
-export async function requireServicePrincipal(cfg: BridgeConfig, token: string): Promise<void> {
-  const response = await fetchRetryable(`${cfg.backendUrl}/api/v1/principal`, {
-    headers: authHeaders(token),
-    signal: AbortSignal.timeout(HEADERS_TIMEOUT_MS),
-  });
-
-  await ensureOk(response);
-
-  const { kind } = Principal.parse(await response.json());
-
-  if (kind !== "service") {
-    throw new Error(
-      `hivegent authenticates the bridge as a ${kind}, set auth.service_client_id to its OIDC client id`,
-    );
+    throw new Error(`hivegent request failed (${response.status}): ${detail}`);
   }
 }
 

@@ -7,16 +7,31 @@
 import { createTeamsAdapter } from "@chat-adapter/teams";
 import type { Adapter } from "chat";
 
-import type { BridgeConfig } from "./config.js";
+import { type BridgeConfig, isLoopback } from "./config.js";
 
 interface AdapterSpec {
   /** Construct the adapter; may be async (e.g. a dynamic import). */
   create(cfg: BridgeConfig): Adapter | Promise<Adapter>;
-  /**
-   * Whether the bot answers a message, given its platform payload, every message when absent.
-   * Asked by the handlers, so only of a payload the adapter has authenticated.
-   */
-  readonly admits?: (cfg: BridgeConfig, raw: unknown) => boolean;
+  /** Whether the bot answers a message, given its platform payload, asked only of one the adapter has authenticated. */
+  readonly admits: (cfg: BridgeConfig, raw: unknown) => boolean;
+  /** Whether the webhook takes a request at all, before the adapter reads it, every request if absent. */
+  readonly accepts?: (request: Request) => boolean;
+}
+
+/** Whether a URL, or a Host header prefixed with a scheme, names a loopback host. */
+function loopbackUrl(value: string): boolean {
+  return URL.canParse(value) && isLoopback(new URL(value).hostname);
+}
+
+/**
+ * Whether a request comes from a browser or client on this machine: its Host is a loopback name,
+ * which DNS rebinding cannot forge, and its Origin, if any, too, which another site's page cannot forge.
+ */
+export function fromLoopback(request: Request): boolean {
+  const host = request.headers.get("host");
+  const origin = request.headers.get("origin");
+
+  return host !== null && loopbackUrl(`http://${host}`) && (origin === null || loopbackUrl(origin));
 }
 
 interface TeamsActivity {
@@ -66,16 +81,23 @@ export const ADAPTER_REGISTRY: Record<keyof BridgeConfig["adapters"], AdapterSpe
       const { createWebAdapter } = await import("@chat-adapter/web");
       return createWebAdapter({ userName: cfg.botUserName, getUser: () => ({ id: "dev" }) });
     },
+    admits: () => true,
+    accepts: fromLoopback,
   },
 };
 
-/** Whether the bot answers *raw*, a message the adapter named *adapter* received. */
-export function admits(cfg: BridgeConfig, adapter: string, raw: unknown): boolean {
-  const spec = Object.hasOwn(ADAPTER_REGISTRY, adapter)
-    ? ADAPTER_REGISTRY[adapter as keyof typeof ADAPTER_REGISTRY]
-    : undefined;
+const SPECS = new Map<string, AdapterSpec>(Object.entries(ADAPTER_REGISTRY));
 
-  return spec?.admits?.(cfg, raw) ?? true;
+/** Whether the webhook of the adapter named *adapter* takes *request*, none of an unknown adapter. */
+export function accepts(adapter: string, request: Request): boolean {
+  const spec = SPECS.get(adapter);
+
+  return spec !== undefined && (spec.accepts?.(request) ?? true);
+}
+
+/** Whether the bot answers *raw*, a message the adapter named *adapter* received, none of an unknown adapter. */
+export function admits(cfg: BridgeConfig, adapter: string, raw: unknown): boolean {
+  return SPECS.get(adapter)?.admits(cfg, raw) ?? false;
 }
 
 export async function buildAdapters(cfg: BridgeConfig): Promise<Record<string, Adapter>> {
