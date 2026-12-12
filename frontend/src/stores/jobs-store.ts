@@ -59,10 +59,11 @@ const unsubscribeAll =
 const jobSettled = channel<[JobView]>();
 const jobStarted = channel<[JobView]>();
 const workspaceChanged = channel<[WorkspaceChanged]>();
-const conversationsChanged = channel<[]>();
 const conversationActivity = channel<[ConversationActivity]>();
-const skillsChanged = channel<[]>();
-const sourcesChanged = channel<[]>();
+// The stale channels fire on a change and after every feed handshake, which may have missed some.
+const conversationsStale = channel<[]>();
+const skillsStale = channel<[]>();
+const sourcesStale = channel<[]>();
 /** Fired after the feed has replayed state on each connect. */
 const feedReady = channel<[]>();
 
@@ -115,9 +116,7 @@ export function onWorkspaceStale(listener: (changed: WorkspaceChanged | "all") =
  * changed: a change by any tab, run, or import, or a feed handshake that may
  * have missed some. Returns an unsubscribe function.
  */
-export function onConversationsStale(listener: () => void) {
-  return unsubscribeAll(conversationsChanged.on(listener), feedReady.on(listener));
-}
+export const onConversationsStale = conversationsStale.on;
 
 /**
  * Register a callback fired whenever the conversation *conversationId* shows
@@ -143,9 +142,7 @@ export function onConversationActivity(
  * changed (admins only), or after a feed handshake that may have missed some.
  * Returns an unsubscribe function.
  */
-export function onSourcesStale(listener: () => void) {
-  return unsubscribeAll(sourcesChanged.on(listener), feedReady.on(listener));
-}
+export const onSourcesStale = sourcesStale.on;
 
 /**
  * Refetch the skills in *client* whenever they may have changed: an install,
@@ -153,9 +150,7 @@ export function onSourcesStale(listener: () => void) {
  * missed some. Returns the unsubscribe.
  */
 export function syncSkillQueries(client: QueryClient): () => void {
-  const refetch = () => void client.invalidateQueries({ queryKey: ["skills"] });
-
-  return unsubscribeAll(skillsChanged.on(refetch), feedReady.on(refetch));
+  return skillsStale.on(() => void client.invalidateQueries({ queryKey: ["skills"] }));
 }
 
 /**
@@ -243,12 +238,15 @@ export const useJobsStore = create<JobsStore>((set, get) => ({
           onReady: () => {
             seeding = false;
             feedReady.emit();
+            conversationsStale.emit();
+            skillsStale.emit();
+            sourcesStale.emit();
           },
           onWorkspaceChanged: publishWorkspaceChanged,
-          onConversationsChanged: conversationsChanged.emit,
+          onConversationsChanged: conversationsStale.emit,
           onConversationActivity: conversationActivity.emit,
-          onSkillsChanged: skillsChanged.emit,
-          onSourcesChanged: sourcesChanged.emit,
+          onSkillsChanged: skillsStale.emit,
+          onSourcesChanged: sourcesStale.emit,
         });
       } catch {
         // A failed connect counts as a drop; the backoff below handles it.

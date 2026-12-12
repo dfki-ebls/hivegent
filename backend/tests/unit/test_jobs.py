@@ -212,16 +212,25 @@ async def test_settled_jobs_are_retained_until_their_retention_passed(
     assert [job.id for job in manager.list_jobs({"u1"})] == ids[1:]
 
 
-async def test_subscribe_seeds_retained_jobs_then_ready_marker() -> None:
-    """A new subscriber replays current jobs, then a FeedReady ends the seed."""
-    manager = JobManager()
-    view, _ = await _settle(manager, _noop)
+async def test_feed_overflow_preserves_the_seed_then_forces_a_refresh() -> None:
+    """Even a full live queue cannot displace a retained job or the ready marker."""
+    manager = JobManager(queue_maxsize=1)
+    _, first = await _settle(manager, _noop)
+    _, second = await _settle(manager, _noop)
+    changed = WorkspaceChanged(("~",), deletes=("~/a.md",))
 
     async with aclosing(manager.subscribe({"u1"})) as feed:
-        seed = await anext(feed)
+        assert await anext(feed) == first
+        manager.publish("u1", changed)
+        manager.publish("u1", WorkspaceChanged(("~",)))
+        manager.publish("u1", jobs.SkillsChanged())
 
-        assert isinstance(seed, JobView) and seed.id == view.id
+        assert await anext(feed) == second
         assert isinstance(await anext(feed), FeedReady)
+        assert await anext(feed) == changed
+
+        with pytest.raises(StopAsyncIteration):
+            await anext(feed)
 
 
 async def test_bulk_runner_raises_so_failures_are_not_a_false_success() -> None:

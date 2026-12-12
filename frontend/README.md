@@ -213,7 +213,6 @@ A `skills-changed` feed event refetches the skills wherever someone changed them
 ## Instructions are a preference
 
 `/settings/instructions` is one textarea over the `instructions` preference (`GET` and `PATCH /preferences`), which the server renders into every run at the user's authority, so the client sends no instructions with a chat request.
-The legacy migration (`migrations/legacy-system-message.ts`) turns a custom system message a browser kept into these instructions once the user signs in there, only while they are empty.
 
 ## Interface language
 

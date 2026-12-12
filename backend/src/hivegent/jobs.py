@@ -35,7 +35,7 @@ from uuid import UUID
 
 import anyio
 from anyio import TaskHandle
-from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
+from anyio.streams.memory import MemoryObjectSendStream
 from exar.helpers import new_id
 
 from .aio import background
@@ -217,21 +217,15 @@ class _Subscription:
     owners: frozenset[str]
     follows: Mapping[str, str]
     send: MemoryObjectSendStream[FeedEvent]
-    receive: MemoryObjectReceiveStream[FeedEvent]
 
     def enqueue(self, event: FeedEvent) -> None:
-        """Enqueue *event*, dropping the oldest snapshot when a slow consumer is full.
-
-        Every snapshot is full state, so a lagging feed still converges on the
-        latest after the drop; the bound is purely a memory guard.
-        """
+        """Close a full feed so the client reconnects and refreshes missed changes."""
         try:
             self.send.send_nowait(event)
         except anyio.WouldBlock:
-            with contextlib.suppress(anyio.WouldBlock):
-                _ = self.receive.receive_nowait()
-
-            self.send.send_nowait(event)
+            self.send.close()
+        except anyio.ClosedResourceError:
+            pass  # The subscriber is draining the last events before reconnecting.
 
 
 @dataclass(slots=True, frozen=True)
@@ -534,13 +528,16 @@ class JobManager:
         generator (e.g. via :func:`contextlib.aclosing`).
         """
         send, receive = anyio.create_memory_object_stream[FeedEvent](self.queue_maxsize)
-        subscription = _Subscription(frozenset(owners), follows, send, receive)
+        subscription = _Subscription(frozenset(owners), follows, send)
         self._subscribers.append(subscription)
-        for job in self._owners_jobs(owners):
-            subscription.enqueue(job.view)
-        subscription.enqueue(FeedReady())
+
         try:
             with send, receive:
+                for snapshot in self.list_jobs(owners):
+                    yield snapshot
+
+                yield FeedReady()
+
                 async for event in receive:
                     yield event
         finally:

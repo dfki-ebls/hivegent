@@ -20,7 +20,6 @@ import { ChatSuggestions } from "@/components/chat/suggestions";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
 import { useChatActions } from "@/hooks/chat/use-chat-actions";
-import { useChatErrorLogger } from "@/hooks/chat/use-chat-error-logger";
 import { useSteeringQueue } from "@/hooks/chat/use-steering-queue";
 import { isOpenPrompt } from "@/lib/chat/layout";
 import { downloadJson } from "@/lib/download";
@@ -52,8 +51,6 @@ export function ChatSidebar() {
   });
   const [activeTab, setActiveTab] = useState<ChatTab>("chat");
   const importInputRef = useRef<HTMLInputElement>(null);
-
-  useChatErrorLogger();
 
   // Leaves the input untouched: the steering queue drains while the user may
   // already type the next message, so the composer clears itself on submit.

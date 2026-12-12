@@ -158,10 +158,9 @@ class JobSettings(Section):
     images, and again through its chunking and embedding, the reconcile's too.
     Size it at or above :attr:`ComputeSettings.worker_processes`, so the
     worker pool stays busy while documents wait on remote models.
-    ``retain_seconds`` is how long a finished job
-    stays visible before it is pruned; ``queue_maxsize`` bounds each subscriber's
-    snapshot queue so a stalled SSE consumer cannot leak memory, at least one
-    event, since a feed without a buffer could not seed its snapshot.
+    ``retain_seconds`` is how long a finished job stays visible before it is pruned.
+    ``queue_maxsize`` bounds each subscriber's live events during and after replay.
+    A full queue closes the feed so the client reconnects and refreshes its state.
     ``max_owner_jobs`` and ``max_owner_spool_bytes`` bound the unfinished upload
     jobs of one user and the bytes they hold spooled on disk, refusing more with 429.
     """

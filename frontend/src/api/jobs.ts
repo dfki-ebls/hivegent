@@ -1,4 +1,5 @@
 import { mutationOptions } from "@tanstack/react-query";
+import { parseJsonEventStream } from "ai";
 import { z } from "zod";
 
 import { checkedResponse, requestVoid } from "@/api/client";
@@ -121,51 +122,6 @@ function cancelJob(id: string): Promise<void> {
 }
 
 /**
- * Read the `data:` lines of a server-sent event stream, validating each against
- * *schema*, until the connection ends. Malformed events are skipped.
- */
-async function readSseEvents<T>(
-  res: Response,
-  schema: z.ZodType<T>,
-  onEvent: (event: T) => void,
-): Promise<void> {
-  const reader = res.body?.getReader();
-
-  if (!reader) throw new Error("No response body");
-
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  for (;;) {
-    const { done, value } = await reader.read();
-
-    if (done) return;
-
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-
-      if (!trimmed.startsWith("data: ")) continue;
-
-      let raw: unknown;
-
-      try {
-        raw = JSON.parse(trimmed.slice(6));
-      } catch {
-        continue;
-      }
-
-      const event = schema.safeParse(raw);
-
-      if (event.success) onEvent(event.data);
-    }
-  }
-}
-
-/**
  * Subscribe to the caller's job feed, invoking `onJob` for every snapshot,
  * `onReady` once the initial replay of current jobs is complete,
  * `onWorkspaceChanged` for every change to a workspace the user may read,
@@ -191,17 +147,27 @@ export async function subscribeJobs(
 ): Promise<void> {
   const res = await checkedResponse(apiUrl("/jobs/events"), "jobFeed", { signal });
 
+  if (!res.body) throw new Error("No response body");
+
   // The feed never ends on its own, so its end is a dropped connection, which
-  // the caller's reconnect loop handles.
-  await readSseEvents(res, FeedEventSchema, (event) => {
-    if (!("type" in event)) onJob(event);
-    else if (event.type === "ready") onReady();
-    else if (event.type === "conversations-changed") onConversationsChanged();
-    else if (event.type === "conversation-activity") onConversationActivity(event);
-    else if (event.type === "skills-changed") onSkillsChanged();
-    else if (event.type === "source-changed") onSourcesChanged();
-    else onWorkspaceChanged(event);
-  });
+  // the caller's reconnect loop handles. Malformed events are skipped.
+  await parseJsonEventStream({ stream: res.body, schema: FeedEventSchema }).pipeTo(
+    new WritableStream({
+      write: (result) => {
+        if (!result.success) return;
+
+        const event = result.value;
+
+        if (!("type" in event)) onJob(event);
+        else if (event.type === "ready") onReady();
+        else if (event.type === "conversations-changed") onConversationsChanged();
+        else if (event.type === "conversation-activity") onConversationActivity(event);
+        else if (event.type === "skills-changed") onSkillsChanged();
+        else if (event.type === "source-changed") onSourcesChanged();
+        else onWorkspaceChanged(event);
+      },
+    }),
+  );
 
   throw new Error("Stream ended without completion event");
 }

@@ -92,6 +92,10 @@ function createChat(id: string, messages: ChatMessage[]): Chat<ChatMessage> {
     messageMetadataSchema: messageSchemas.metadataSchema,
     dataPartSchemas: messageSchemas.dataSchemas,
     sendAutomaticallyWhen: shouldContinueRun,
+    // The backend logs the run error but streams only a generic one,
+    // so the messages recover the inputs that caused the failure.
+    onError: (error) =>
+      console.error("Chat request failed", { conversationId: id, error, messages: chat.messages }),
     onData: (part) => {
       if (part.type === "data-turn") {
         stored = parseMessages(part.data).catch(() => undefined);
