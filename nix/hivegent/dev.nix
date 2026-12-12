@@ -20,6 +20,7 @@ in
 
   settings = {
     accept_terms = true;
+    data_dir = "data";
     debug.enable = true;
     llm = {
       default = "qwen3.8-27b";

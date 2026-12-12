@@ -318,6 +318,14 @@ async def test_an_expired_stream_forwards_no_buffered_event(clock: FakeClock) ->
     assert [event async for event in until_expiry(events(), NOW + 10)] == []
 
 
+async def test_a_read_finishing_at_expiry_is_discarded(clock: FakeClock) -> None:
+    async def events() -> AsyncIterator[int]:
+        clock.advance_to(NOW + 10)
+        yield 1
+
+    assert [event async for event in until_expiry(events(), NOW + 10)] == []
+
+
 async def test_a_cancelled_stream_lets_its_source_close(clock: FakeClock) -> None:
     """Cancelling the reader settles the pending read, so closing the source succeeds."""
 

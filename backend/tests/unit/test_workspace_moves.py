@@ -14,6 +14,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
+from unittest.mock import patch
 from uuid import uuid4
 
 import anyio
@@ -48,6 +49,7 @@ from hivegent.tools.entries import (
     ContentStat,
     EntryPaths,
     Part,
+    TreeStat,
 )
 from hivegent.tools.workspace_os import WORKSPACE_MOUNT, WorkspaceOS
 from hivegent.workspace import Gateway, Root
@@ -524,6 +526,18 @@ async def test_staged_directories_reject_changed_contents_or_kind(
     assert (layout.root / "dir").exists()
     assert not (layout.root / "moved").exists()
     assert layout.index.outcomes == []
+
+
+async def test_approval_snapshots_each_tree_once_per_plan(layout: Ws) -> None:
+    layout.put({"other/d.md": "d"})
+    swap = Changeset((_move("dir", "other"), _move("other", "dir")))
+
+    with patch.object(TreeStat, "from_path", wraps=TreeStat.from_path) as snapshot:
+        first = await layout.gateway.plan(swap)
+        assert snapshot.call_count == 2
+
+    (layout.root / "dir/c.md").write_text("changed")
+    assert (await layout.gateway.plan(swap)).fingerprint != first.fingerprint
 
 
 async def test_approval_binds_to_the_files_it_deletes(layout: Ws) -> None:

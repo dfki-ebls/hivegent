@@ -143,7 +143,8 @@ service_client_id = "hivegent-bot"
 - `conversion.extract_macros`: ob eine Konvertierung die Makros und Skripte anhängt, die ein Dokument enthält, etwa das VBA einer Office-Datei, Python in Excel oder die Basic- und Python-Makros einer OpenDocument-Datei, als Codeblöcke unter einer Überschrift `Macros`, gelesen, ohne sie auszuführen (standardmäßig an).
   Bereits konvertierte Dokumente bleiben, wie sie sind.
 - `db.url`: die PostgreSQL-Verbindungszeichenfolge, die ihr Passwort enthält, geben Sie sie daher als Geheimnis `hivegent.DB__URL` an, es sei denn, sie hat keines, wie etwa eine über den Unix-Socket eines lokalen PostgreSQL.
-  Die mitgelieferte Datenbank hat pgvector bereits aktiviert.
+  Verwenden Sie PostgreSQL 17 oder neuer mit aktiviertem pgvector.
+  Die mitgelieferte Datenbank erfüllt diese Anforderungen.
 - `db.pool_size`, `db.max_overflow` und `db.pool_timeout_seconds`: die Verbindungen, die ein Server offen hält (Standard 10), die, die er unter Last zusätzlich öffnet (Standard 10), und wie lange eine Anfrage auf eine wartet, bevor sie scheitert (Standard 30 Sekunden).
   Die Sperren des Servers halten eigene Verbindungen außerhalb des Pools, bemessen Sie `max_connections` von PostgreSQL daher für `pool_size + max_overflow` plus etwa 2 je Server.
 - `auth.issuer`: die Aussteller-URL des OIDC-Anbieters, ohne die `hivegent serve` nicht startet, über `https` bereitgestellt, außer ihr Host ist `localhost`, eine Subdomain davon, `127.0.0.1` oder `::1`.

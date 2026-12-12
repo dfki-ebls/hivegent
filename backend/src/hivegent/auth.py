@@ -21,7 +21,6 @@ from typing import Annotated, Any, Literal, LiteralString
 
 import anyio
 import httpx2
-from exar.helpers import task_group
 from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastmcp.server.auth.oidc_proxy import OIDCConfiguration
@@ -952,27 +951,21 @@ async def until_expiry[T](
 
 async def _next_before[T](events: AsyncIterator[T], at: float) -> tuple[T] | None:
     """The next of *events*, None once they ended or the UNIX time *at* passed first."""
-    # A buffered read returns before the watcher below ever runs.
-    if _lapsed(at):
+    remaining = at - clock.now()
+
+    if remaining <= 0:
         return None
 
-    async with task_group() as group:
-        _ = group.start_soon(_cancel_at, group.cancel_scope, at)
-
+    # End the cancellation scope before yielding to the caller.
+    with anyio.move_on_after(remaining):
         try:
-            return (await anext(events),)
+            event = await anext(events)
         except StopAsyncIteration:
             return None
-        finally:
-            group.cancel()
+
+        return None if _lapsed(at) else (event,)
 
     return None
-
-
-async def _cancel_at(scope: anyio.CancelScope, at: float) -> None:
-    """Cancel *scope* once the UNIX time *at* passed."""
-    await clock.until(at)
-    scope.cancel()
 
 
 type CurrentPrincipal = Annotated[User, Depends(get_current_principal)]

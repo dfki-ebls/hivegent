@@ -1,6 +1,7 @@
 """What a resolved changeset reports to a person approving it and to the clients following it."""
 
 from collections.abc import Callable, Sequence
+from functools import cache
 from hashlib import sha256
 from pathlib import Path
 from typing import assert_never
@@ -95,9 +96,10 @@ def _stamp(path: Path) -> ContentStat | TreeStat | None:
 
 def fingerprint(resolved: Sequence[Resolved], plan: Plan) -> str:
     """Bind the whole resolved mutation to the versions of the files it touches."""
+    stamp = cache(_stamp)
 
     def at(location: Location) -> tuple[str, str, ContentStat | TreeStat | None]:
-        return location.root.store_key, location.path, _stamp(location.full_path)
+        return location.root.store_key, location.path, stamp(location.full_path)
 
     def unit_files(unit: Unit) -> list[tuple[str, str, ContentStat | TreeStat | None]]:
         return [at(Location(unit.root, path)) for path in unit.files]

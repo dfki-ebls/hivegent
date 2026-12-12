@@ -143,7 +143,8 @@ service_client_id = "hivegent-bot"
 - `conversion.extract_macros`: whether a conversion appends the macros and scripts a document embeds, such as the VBA of an Office file, Python in Excel, or the Basic and Python macros of an OpenDocument file, as code blocks under a heading `Macros`, read without running them (on by default).
   The documents already converted stay as they are.
 - `db.url`: the PostgreSQL connection string, which holds its password, so give it as the secret `hivegent.DB__URL` unless it has none, such as one over the unix socket of a local PostgreSQL.
-  The bundled database has pgvector enabled.
+  Use PostgreSQL 17 or newer with pgvector enabled.
+  The bundled database meets these requirements.
 - `db.pool_size`, `db.max_overflow`, and `db.pool_timeout_seconds`: the connections a server keeps open (default 10), the ones it opens beyond them under load (default 10), and how long a request waits for one before it fails (default 30 seconds).
   The server's locks hold connections of their own outside the pool, so size `max_connections` of PostgreSQL for `pool_size + max_overflow` plus about 2 per server.
 - `auth.issuer`: the OIDC issuer URL, which `hivegent serve` requires to start, served over `https` unless its host is `localhost`, a subdomain of it, `127.0.0.1`, or `::1`.

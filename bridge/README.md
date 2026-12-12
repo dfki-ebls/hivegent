@@ -44,6 +44,8 @@ The Teams adapter refuses to start without `oidc`, and the bot answers only mess
 
 ## Develop
 
+The bridge requires Node.js 24 or later.
+
 ```bash
 npm install
 npm test

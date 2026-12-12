@@ -87,13 +87,15 @@ class Slumber:
         if llm is None:
             raise ValueError("Slumber chunking needs the llm.aux model")
 
-        chunker = SlumberChunker(
+        return await to_thread(self._chunk, llm, text)
+
+    def _chunk(self, llm: LlmConfig, text: str) -> list[Chunk]:
+        chunks = SlumberChunker(
             genie=_Genie(llm),
             chunk_size=self.size,
             candidate_size=self.candidate_size,
             min_characters_per_chunk=self.min_characters,
-        )
-        chunks = await to_thread(chunker.chunk, text)
+        ).chunk(text)
 
         own = [
             Chunk(
