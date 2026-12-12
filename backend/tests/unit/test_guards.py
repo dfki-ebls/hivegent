@@ -8,7 +8,7 @@ from typing import Any, TypeGuard
 import pytest
 from exar.pydantic_ai.guards import count_images
 from exar.text import tagged
-from exar.tools.batch import tool_return
+from exar.typing import ToolResult
 from pydantic_ai import (
     Agent,
     BinaryContent,
@@ -43,13 +43,13 @@ from hivegent.agents.common import ASK_USER_TOOL, UserDeps, static_tools
 from hivegent.agents.guards import (
     HOST_GATE,
     INCOMPLETE_TOOL_CALLS,
+    LIMIT_NOTES,
     OFFERED_TOOLS,
     PROMPT_IMAGE_LIMIT,
     TOOL_OUTPUT_FENCE,
     VISIONLESS_IMAGES,
     ConversationSpill,
     SavedResults,
-    limit_notes,
 )
 from hivegent.agents.output import with_data_chunk
 from hivegent.agents.policy import flags_of
@@ -276,7 +276,7 @@ async def test_a_result_too_large_to_show_is_saved_and_read_back(
 ) -> None:
     rows = [_Row(f"row {i}") for i in range(300)]
     text = "\n".join(row.text for row in rows)
-    result = with_data_chunk(tool_return(rows, text), "call-1")
+    result = with_data_chunk(ToolResult(data=rows, text=text), "call-1")
 
     spilled = await _spill(result)
 
@@ -303,7 +303,7 @@ async def test_data_too_large_for_the_frontend_is_dropped_and_a_small_result_pas
     data_dir: Path,
 ) -> None:
     large = with_data_chunk(
-        tool_return([_Row("x" * 1_000) for _ in range(100)], "short"), None
+        ToolResult(data=[_Row("x" * 1_000) for _ in range(100)], text="short"), None
     )
     spilled = await _spill(large)
 
@@ -311,7 +311,7 @@ async def test_data_too_large_for_the_frontend_is_dropped_and_a_small_result_pas
     assert spilled.return_value == "short"
     assert spilled.metadata is None
 
-    small = with_data_chunk(tool_return([_Row("a")], "a"), None)
+    small = with_data_chunk(ToolResult(data=[_Row("a")], text="a"), None)
 
     assert await _spill(small) is small
     assert not (data_dir / "conversations").exists()
@@ -350,7 +350,7 @@ async def test_a_content_list_bounds_its_text_and_keeps_its_images(
     assert isinstance(spilled, list)
     preview, kept = spilled
     assert _saved(preview, data_dir).read_text() == "line\n" * 2_000
-    assert kept is image
+    assert kept == image
 
 
 async def test_the_approval_note_wraps_the_spill_whatever_the_list_order(
@@ -398,7 +398,7 @@ async def test_the_retry_note_rides_a_rejected_calls_retry_prompt() -> None:
 
         return ModelResponse(parts=[ToolCallPart(tool_name="count", args={"n": "x"})])
 
-    result = await Agent(deps_type=UserDeps, capabilities=[limit_notes(1_000)]).run(
+    result = await Agent(deps_type=UserDeps, capabilities=[LIMIT_NOTES]).run(
         "go",
         model=FunctionModel(call_count),
         deps=UserDeps(user=User("u"), mode="read"),

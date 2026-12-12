@@ -19,19 +19,15 @@ class LifespanResource[T]:
 
     Args:
         name: The resource as an error message names it.
-        opened_by: Name of the public lifespan wrapper, quoted to a caller
-            that reached the resource before it was open.
         open_resource: Builds the resource and tears it down on exit.
     """
 
     def __init__(
         self,
         name: str,
-        opened_by: str,
         open_resource: Callable[[], AbstractAsyncContextManager[T]],
     ) -> None:
         self._name = name
-        self._opened_by = opened_by
         self._open_resource = open_resource
         self._active = False
         self._resource: T | None = None
@@ -55,8 +51,8 @@ class LifespanResource[T]:
         """Return the open resource, or raise when the lifespan is not active."""
         if self._resource is None:
             raise RuntimeError(
-                f"{self._name} is not initialised. Wrap the entrypoint in "
-                f"`{self._opened_by}()` (the FastAPI lifespan does this for you)."
+                f"{self._name} is not initialised. Wrap the entrypoint in its "
+                "lifespan (the FastAPI lifespan does this for you)."
             )
 
         return self._resource

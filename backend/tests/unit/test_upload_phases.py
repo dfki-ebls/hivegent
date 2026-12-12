@@ -53,7 +53,7 @@ class Caption:
 def caption(monkeypatch: pytest.MonkeyPatch) -> Caption:
     """The vision model of every image, answering ``caption``."""
     answer = Caption()
-    monkeypatch.setattr(prepare, "_build_image_description", answer)
+    monkeypatch.setattr(prepare, "build_image_description", answer)
 
     return answer
 

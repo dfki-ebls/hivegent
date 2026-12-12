@@ -72,4 +72,4 @@ async def test_search_conversation_searches_the_current_conversation(
 
     result = await tools.search_conversation(ctx, "total")
 
-    assert result.return_value == "[0] user:\nWhat is the total?"
+    assert result.text == "[0] user:\nWhat is the total?"

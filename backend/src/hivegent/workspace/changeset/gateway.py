@@ -2,10 +2,13 @@
 
 from dataclasses import dataclass, replace
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ...db import confirmations
 from ...tools.base import CommitPolicy
-from ...tools.changes import Changeset
+from ...tools.changes import ChangeRefused, Changeset, WriteApproval
 from ..operations import Root, policy_of, route
-from .apply import AppliedChangeset, apply_changeset
+from .apply import AppliedChangeset, RowChange, apply_changeset
 from .resolve import PlannedChangeset, plan_changeset
 
 __all__ = [
@@ -51,17 +54,39 @@ class Gateway:
 
         return replace(planned, summary=summary)
 
-    async def apply(self, changeset: Changeset[str]) -> AppliedChangeset:
-        """Route and apply *changeset*, see :func:`apply_changeset`.
+    async def apply(
+        self, changeset: Changeset[str], approval: WriteApproval | None = None
+    ) -> AppliedChangeset:
+        """Apply *changeset*, consuming its review in the same commit when it has one.
 
         Raises:
             ValueError: When a path names none of :attr:`roots`.
             ChangeRefused: When the gateway refuses the changeset.
         """
+        operations = route(changeset, self.roots).operations
+        record: RowChange | None = None
+
+        if approval is not None:
+
+            async def consume(s: AsyncSession) -> None:
+                if not await confirmations.spend(
+                    f"workspace:{approval.nonce}", approval.expires_at, s=s
+                ):
+                    raise ChangeRefused(
+                        409, "This approval has expired or was already used."
+                    )
+
+            record = consume
+
         return await apply_changeset(
-            route(changeset, self.roots).operations, host=self.host
+            operations,
+            host=self.host,
+            record=record,
+            fingerprint=None if approval is None else approval.fingerprint,
         )
 
-    async def commit(self, changeset: Changeset[str]) -> str:
+    async def commit(
+        self, changeset: Changeset[str], approval: WriteApproval | None = None
+    ) -> str:
         """Apply *changeset* as :meth:`apply` does, its reports joined into one receipt."""
-        return "\n".join((await self.apply(changeset)).reports)
+        return "\n".join((await self.apply(changeset, approval)).reports)

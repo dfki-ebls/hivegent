@@ -17,6 +17,8 @@ such as a file name from rewriting the line around it.
 
 import logging
 import warnings
+from collections.abc import Mapping
+from types import MappingProxyType
 
 from .config import model_settings
 
@@ -30,14 +32,16 @@ __all__ = ["configure_logging"]
 # LibreOffice, which the project does not ship, so they log errors only.
 # sentence-transformers draws a tqdm bar per embedding or rerank call while its
 # logger is at INFO, whose carriage returns journald shows as blob data.
-_LIBRARY_LEVELS: dict[str, int] = {
-    "sentence_transformers": logging.WARNING,
-    "docling": logging.WARNING,
-    "docling.pipeline": logging.INFO,
-    "docling.backend.msword_backend": logging.ERROR,
-    "docling.backend.mspowerpoint_backend": logging.ERROR,
-    "docling.backend.msexcel_backend": logging.ERROR,
-}
+_LIBRARY_LEVELS: Mapping[str, int] = MappingProxyType(
+    {
+        "sentence_transformers": logging.WARNING,
+        "docling": logging.WARNING,
+        "docling.pipeline": logging.INFO,
+        "docling.backend.msword_backend": logging.ERROR,
+        "docling.backend.mspowerpoint_backend": logging.ERROR,
+        "docling.backend.msexcel_backend": logging.ERROR,
+    }
+)
 
 # joserfc warns on every EdDSA verification that RFC 9864 deprecates the generic
 # ``EdDSA`` alg in favour of ``Ed25519``.  We only verify tokens, so the signing
@@ -55,9 +59,9 @@ _REJECTED = (
     *range(0xFDD0, 0xFDF0),
     *(plane | low for plane in range(0, 0x110000, 0x10000) for low in (0xFFFE, 0xFFFF)),
 )
-_ESCAPES: dict[int, str] = {
-    code: chr(code).encode("unicode_escape").decode() for code in _REJECTED
-}
+_ESCAPES: Mapping[int, str] = MappingProxyType(
+    {code: chr(code).encode("unicode_escape").decode() for code in _REJECTED}
+)
 
 
 class _PrintableFormatter(logging.Formatter):

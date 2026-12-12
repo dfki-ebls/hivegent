@@ -5,12 +5,13 @@ package, the pipelines, and the app agree on one table per question rather than 
 its own.
 """
 
-from collections.abc import Set as AbstractSet
+from collections.abc import Mapping
 from enum import StrEnum
 from mimetypes import MimeTypes
-from pathlib import Path, PurePath
+from pathlib import Path
+from types import MappingProxyType
 
-from exar.ingest.model import BINARY_MEDIA_TYPES, MARKUP_SUFFIXES, VISION_MEDIA_TYPES
+from exar.ingest import BINARY_MEDIA_TYPES, MARKUP_SUFFIXES, VISION_MEDIA_TYPES
 from exar.tools.formats import DELIMITERS, TABULAR_SUFFIXES
 
 __all__ = [
@@ -34,7 +35,6 @@ __all__ = [
     "is_markdown_suffix",
     "is_tabular",
     "is_textual_media_type",
-    "match_file_extension",
     "media_type",
     "projection_for",
     "writes_as_text",
@@ -66,11 +66,13 @@ class BinaryContentMode(StrEnum):
 # All converted documents are stored as markdown.
 DOCUMENT_EXTENSION = ".md"
 
-IMAGE_MEDIA_TYPES: dict[str, str] = {
-    suffix: kind
-    for suffix, kind in VISION_MEDIA_TYPES.items()
-    if kind.startswith("image/")
-}
+IMAGE_MEDIA_TYPES: Mapping[str, str] = MappingProxyType(
+    {
+        suffix: kind
+        for suffix, kind in VISION_MEDIA_TYPES.items()
+        if kind.startswith("image/")
+    }
+)
 """Extension → media type for every image format recognised here, those a vision model is shown.
 
 The image half of :data:`exar.ingest.VISION_MEDIA_TYPES`, declared there rather
@@ -81,11 +83,13 @@ the host happens to ship.  exar encodes each anew before a model sees it
 
 IMAGE_EXTENSIONS = frozenset(IMAGE_MEDIA_TYPES)
 
-VIDEO_MEDIA_TYPES: dict[str, str] = {
-    suffix: kind
-    for suffix, kind in VISION_MEDIA_TYPES.items()
-    if kind.startswith("video/")
-}
+VIDEO_MEDIA_TYPES: Mapping[str, str] = MappingProxyType(
+    {
+        suffix: kind
+        for suffix, kind in VISION_MEDIA_TYPES.items()
+        if kind.startswith("video/")
+    }
+)
 """Extension → media type for the supported video containers, those a vision model is shown frames of."""
 
 
@@ -108,13 +112,15 @@ def _is_video_suffix(suffix: str) -> bool:
     return suffix.lower() in VIDEO_MEDIA_TYPES
 
 
-LLM_MEDIA_TYPES: dict[str, str] = {
-    ".pdf": "application/pdf",
-    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    **IMAGE_MEDIA_TYPES,
-}
+LLM_MEDIA_TYPES: Mapping[str, str] = MappingProxyType(
+    {
+        ".pdf": "application/pdf",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        **IMAGE_MEDIA_TYPES,
+    }
+)
 """Extension → media type the LLM converter sends as ``BinaryContent``.
 
 The image half is composed from :data:`IMAGE_MEDIA_TYPES`
@@ -233,17 +239,6 @@ def writes_as_text(filename: str) -> bool:
     True
     """
     return Path(filename).suffix.lower() not in BINARY_SUFFIXES
-
-
-def match_file_extension(filename: str, extensions: AbstractSet[str]) -> str:
-    """Return the longest registered extension matching *filename*."""
-    suffixes = PurePath(filename).suffixes
-    for index in range(len(suffixes)):
-        extension = "".join(suffixes[index:]).casefold()
-        if extension in extensions:
-            return extension
-
-    return suffixes[-1].casefold() if suffixes else ""
 
 
 def _media_types() -> MimeTypes:

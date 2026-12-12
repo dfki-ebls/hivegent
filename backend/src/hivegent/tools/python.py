@@ -1,7 +1,6 @@
 """Run small Python programs in the Monty sandbox."""
 
 import ast
-import asyncio
 import keyword
 import reprlib
 from collections.abc import Callable, Mapping, Sequence
@@ -9,12 +8,14 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Annotated
 
+import anyio
+import anyio.to_thread
+from exar.errors import Retry
 from exar.text import hint_suffix, plural
-from exar.tools import Retry, effect
-from exar.tools.batch import tool_return
+from exar.tools import effect
 from exar.tools.common import MAX_DOCUMENT_CHARS, read_text_or_retry
+from exar.typing import Tool, ToolResult
 from pydantic import Field, JsonValue
-from pydantic_ai import ToolReturn
 from pydantic_monty import (
     AsyncMonty,
     CollectString,
@@ -27,7 +28,7 @@ from pydantic_monty import (
     ResourceLimits,
 )
 
-from .base import CallBudget, SearchPath, ToolFunc, resolve_file_or_retry, sidecar_hint
+from .base import CallBudget, SearchPath, resolve_file_or_retry, sidecar_hint
 from .changeset import (
     ChangesetOutcome,
     CommitChanges,
@@ -346,6 +347,9 @@ class PythonResult:
 _EMPTY_SURFACE = MontySurface()
 """The default surface, safe to share since nothing mutates one."""
 
+_NOTHING = ChangesetLimits(max_operations=0, max_deletes=0, max_chars=0)
+"""The limits of a program that may change nothing."""
+
 
 def _no_script_environ(_path: str) -> Mapping[str, str]:
     """Add no variables for a stored script."""
@@ -359,7 +363,7 @@ def _output(
     script_path: str | None,
     changeset: ChangesetOutcome | None,
     calls: tuple[HostCall, ...],
-) -> ToolReturn[PythonResult]:
+) -> ToolResult[PythonResult]:
     """Render what the program produced for the model, whole.
 
     The text is bounded where every tool return is, so the data keeps all
@@ -372,15 +376,15 @@ def _output(
     body = "\n".join(filter(None, (stdout, result and f"Result: {result}")))
     body += hint_suffix([_ELIDED_HINT] if elided else [])
 
-    return tool_return(
-        PythonResult(
+    return ToolResult(
+        data=PythonResult(
             result=result,
             stdout=stdout,
             script_path=script_path,
             changeset=changeset,
             calls=calls,
         ),
-        "\n\n".join(
+        text="\n\n".join(
             filter(
                 None,
                 (
@@ -439,6 +443,7 @@ def _mount(
     environ: Mapping[str, str],
     *,
     limits: ChangesetLimits,
+    folder_max_chars: int,
     writable: tuple[SearchPath, ...],
     max_document_chars: int,
 ) -> WorkspaceOS:
@@ -456,6 +461,7 @@ def _mount(
             **environ,
         },
         limits=limits,
+        folder_max_chars=folder_max_chars,
         writable=writable,
         max_document_chars=max_document_chars,
     )
@@ -466,6 +472,7 @@ def run_python(
     *,
     pool: Callable[[], AsyncMonty],
     changeset_limits: ChangesetLimits,
+    folder_max_chars: int,
     writable: tuple[SearchPath, ...] = (),
     commit: CommitChanges | None = None,
     environ: Mapping[str, str] | None = None,
@@ -476,7 +483,7 @@ def run_python(
     max_wall_seconds: float | None = None,
     limits: ResourceLimits | None = None,
     max_document_chars: int = MAX_DOCUMENT_CHARS,
-) -> ToolFunc:
+) -> Tool[ToolResult[PythonResult]]:
     """The tool that runs a Python program in a sandbox that reaches nothing outside itself.
 
     Each call takes a fresh session out of the pool, so one program never sees
@@ -487,7 +494,9 @@ def run_python(
         paths: The roots a program reads.
         pool: The sandbox pool, fetched on each call since the factory may run
             outside the server lifespan.
-        changeset_limits: Bounds of what one program may change.
+        changeset_limits: Bounds of what one program may change in the gated roots.
+        folder_max_chars: The characters one program may hold at once in the
+            folder roots (``/tmp``), such as the folder's own quota.
         writable: The roots a program may change, narrower than the ones it reads.
             Only the direct ones (``/tmp``) in a mode that may not write the
             workspace, which is what makes every change to it from inside a
@@ -529,7 +538,7 @@ def run_python(
         code: CodeArg = None,
         script_path: PythonScriptPathArg = None,
         args: PythonArgsArg = None,
-    ) -> ToolReturn[PythonResult]:
+    ) -> ToolResult[PythonResult]:
         """Run a short program in the Monty interpreter.
 
         Provide exactly one of `code` or `script_path` on every call.
@@ -564,7 +573,7 @@ def run_python(
         changeset: at once when only `/tmp` changed, and otherwise staged,
         `/tmp` included, for `apply_changes` to apply after the user approves it.
         """
-        source, canonical_script = await asyncio.to_thread(
+        source, canonical_script = await anyio.to_thread.run_sync(
             _prepare, paths, max_document_chars, code, script_path, args
         )
         call = None
@@ -589,6 +598,7 @@ def run_python(
                 ),
             },
             limits=changeset_limits,
+            folder_max_chars=folder_max_chars,
             writable=writable,
             max_document_chars=max_document_chars,
         )
@@ -634,7 +644,7 @@ def run_python(
         calls.raise_ending()
 
         # Only once the program succeeded, so one that fails changes nothing.
-        changes = await asyncio.to_thread(stage_changes, filesystem)
+        changes = await anyio.to_thread.run_sync(stage_changes, filesystem)
 
         if changes is not None and commit is None:
             raise Retry("This run keeps none of the changes a program makes.")
@@ -676,7 +686,8 @@ async def check_script(
     filesystem = WorkspaceOS(
         paths=(),
         environ=dict(environ),
-        limits=ChangesetLimits(max_operations=0, max_deletes=0, max_chars=0),
+        limits=_NOTHING,
+        folder_max_chars=0,
     )
 
     async with pool.checkout(

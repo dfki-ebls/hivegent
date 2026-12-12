@@ -9,12 +9,11 @@ with it as the call's result (``server/vercel/``).
 from typing import Annotated, Self
 
 from exar.tools import effect
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
-from pydantic_ai import RunContext
+from pydantic import ConfigDict, Field, TypeAdapter, model_validator
 from pydantic_ai.exceptions import CallDeferred
 
-from ...tools.base import ToolFunc
-from ..common import AgentTools, UserDeps
+from ...shared.models import ApiModel
+from ..common import AgentTools
 
 __all__ = [
     "ANSWERS",
@@ -34,7 +33,7 @@ DISMISSED_QUESTIONS = (
 """What the model reads for questions the user closed or walked away from."""
 
 
-class AskOption(BaseModel):
+class AskOption(ApiModel, frozen=True):
     """One answer the user can pick."""
 
     model_config = ConfigDict(extra="forbid")
@@ -52,7 +51,7 @@ class AskOption(BaseModel):
     )
 
 
-class AskQuestion(BaseModel):
+class AskQuestion(ApiModel, frozen=True):
     """One question with the options the user picks from."""
 
     model_config = ConfigDict(extra="forbid")
@@ -93,7 +92,7 @@ class AskQuestion(BaseModel):
         return self
 
 
-class AskAnswer(BaseModel):
+class AskAnswer(ApiModel, frozen=True):
     """The user's answer to one question, in the order the questions were asked.
 
     >>> AskAnswer(selected=[], other=" Both ").other
@@ -140,10 +139,5 @@ async def ask_user(questions: QuestionsArg) -> list[AskAnswer]:
     raise CallDeferred(kind="question")
 
 
-def ask_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
-    """The tool that asks the user, the same for every run."""
-    return [ask_user]
-
-
-ask_toolset = AgentTools(factory=ask_tools)
+ask_toolset = AgentTools(factory=lambda _ctx: [ask_user])
 """The tools that ask the user."""

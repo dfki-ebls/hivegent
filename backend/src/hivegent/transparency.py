@@ -2,6 +2,7 @@
 
 import json
 import time
+from collections.abc import Collection, Sequence
 from functools import cache
 from typing import Literal
 
@@ -11,15 +12,16 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from joserfc import jws
 from joserfc.jwk import OKPKey
-from pydantic import BaseModel, Field
+from pydantic import Field
+from pydantic_ai.ui.vercel_ai.request_types import UIMessage
 
 from .config import API_PREFIX, reveal, settings
 from .config.llm import LlmProviderSettings
 from .config.observability import TransparencySettings
 from .http_client import get_trusted_http_client
+from .shared.models import ApiModel
 from .shared.text import sha256
 from .types import (
-    ServerConversation,
     TransparencyConfig,
     TransparencyDetectionResponse,
     TransparencyJwk,
@@ -52,11 +54,11 @@ class TransparencyUnavailable(RuntimeError):
     """Raised when the configured watermark detector cannot answer safely."""
 
 
-class _DetectorRequest(BaseModel):
+class _DetectorRequest(ApiModel, frozen=True):
     text: str
 
 
-class _DetectorResponse(BaseModel):
+class _DetectorResponse(ApiModel, frozen=True):
     """vLLM's reference detector response.
 
     The field names are upstream's, so no adapter sits between the detector
@@ -69,18 +71,27 @@ class _DetectorResponse(BaseModel):
     is_watermarked: bool
 
 
-class _Claims(BaseModel):
+class _ReportClaims(ApiModel, frozen=True):
     content_sha256: str
-
-
-class _ReportClaims(_Claims):
     detector: str
     method: Literal["watermark"] = "watermark"
     status: _DetectionStatus
 
 
-class _ProvenanceClaims(_Claims):
+class _Message(ApiModel, frozen=True):
+    id: str
+    sha256: str
+
+
+class _Generated(_Message, frozen=True):
+    position: int
+    parent: _Message | None
+
+
+class _ProvenanceClaims(ApiModel, frozen=True):
     ai_generated: Literal[True] = True
+    conversation: str
+    generated: list[_Generated]
 
 
 def get_transparency_config() -> TransparencyConfig:
@@ -148,7 +159,7 @@ def public_jwks(config: TransparencySettings) -> TransparencyJwks:
     )
 
 
-def _sign(config: TransparencySettings, claims: _Claims, typ: str) -> str:
+def _sign(config: TransparencySettings, claims: ApiModel, typ: str) -> str:
     key = _key(config)
     payload = {"iss": _issuer(config), "iat": int(time.time()), **claims.model_dump()}
 
@@ -184,24 +195,53 @@ def _message(status: _DetectionStatus) -> str:
 
 
 def sign_provenance(
-    config: TransparencySettings, conversation: ServerConversation
-) -> str:
-    """Return a signed statement that *conversation* contains AI-generated text.
+    config: TransparencySettings,
+    conversation_id: str,
+    messages: Sequence[UIMessage],
+    generated: Collection[str],
+) -> str | None:
+    """Return a signed statement naming the *messages* of a conversation this deployment generated, ``None`` when it generated none.
 
-    The digest covers the conversation without its ``provenance`` field,
-    serialized as JSON with sorted keys, no whitespace and unescaped unicode,
-    so a verifier recomputes it from the exported file.
+    It binds *conversation_id* and lists each message whose id is in
+    *generated* with its digest, its position, and the id and digest of the
+    message before it, so a listed message verifies neither in another
+    conversation nor after another message.
+    A digest is of the message serialized as JSON with sorted keys, no
+    whitespace and unescaped unicode, so a verifier recomputes each from the
+    exported file.  A message it does not list, such as an imported one, is not
+    vouched for, while a parent is bound only as the context of a reply.
     """
-    canonical = json.dumps(
-        conversation.model_dump(mode="json", exclude={"provenance"}),
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    )
+    if not any(message.id in generated for message in messages):
+        return None
+
+    digests = [
+        _Message(
+            id=message.id,
+            sha256=sha256(
+                json.dumps(
+                    message.model_dump(mode="json"),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                )
+            ),
+        )
+        for message in messages
+    ]
+    listed = [
+        _Generated(
+            id=message.id,
+            sha256=message.sha256,
+            position=position,
+            parent=digests[position - 1] if position else None,
+        )
+        for position, message in enumerate(digests)
+        if message.id in generated
+    ]
 
     return _sign(
         config,
-        _ProvenanceClaims(content_sha256=sha256(canonical)),
+        _ProvenanceClaims(conversation=conversation_id, generated=listed),
         PROVENANCE_TYPE,
     )
 

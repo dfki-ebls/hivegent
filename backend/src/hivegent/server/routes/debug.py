@@ -10,17 +10,17 @@ conversations, and condense the answers into a report free of its data.  It is
 stateless: the client sends the whole debugging session with every request.
 """
 
-import asyncio
 import time
 import traceback
 from collections.abc import Sequence
 from functools import partial
 from typing import Annotated, Any
 
+import anyio
+import anyio.to_thread
 from exar.agents import RunConfig
 from exar.policy import allow_all
 from exar.pydantic_ai import traced_events
-from exar.tools.batch import unpack
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
 from pydantic_ai.exceptions import ModelRetry
@@ -100,7 +100,7 @@ async def run_tool(
     start = time.perf_counter()
 
     try:
-        output = unpack(await invoke_agent_tool(tool_name, args, deps))
+        output = await invoke_agent_tool(tool_name, args, deps)
         text, data, ok = output.text, output.data, True
     except ValidationError as exc:
         error = str(exc)
@@ -135,7 +135,9 @@ async def _debug_deps(conversation: OwnedConversation) -> DebugDeps:
     The steps are built off the event loop, as they render every tool result.
     """
     data = found(await load_conversation(conversation))
-    steps = await asyncio.to_thread(list[Step], conversation_steps(data.messages))
+    steps = await anyio.to_thread.run_sync(
+        list[Step], conversation_steps(data.messages)
+    )
 
     return DebugDeps(steps, collect_tool_schemas())
 
@@ -212,7 +214,7 @@ async def report_conversation(
     return await write_report(
         session,
         # Off the event loop, as it reads every word of the conversation.
-        await asyncio.to_thread(deps.leak_check),
+        await anyio.to_thread.run_sync(deps.leak_check),
         model,
         model_settings,
     )

@@ -4,11 +4,8 @@ Apart from `hivegent.retrieval`, which reads the full settings, so `hivegent
 fetch` loads them without the rest of the configuration.
 """
 
-import asyncio
-from collections.abc import Awaitable
-from typing import Any
-
 from cbrkit.typing import EmbeddingFunc, NumpyArray, RerankFunc
+from exar.helpers import task_group
 from exar.ingest import limit_threads
 
 from .config import model_settings
@@ -51,15 +48,12 @@ async def warm_up(
     embed: EmbeddingFunc[str, NumpyArray] | None, rerank: RerankFunc | None
 ) -> None:
     """Call *embed* and *rerank* once, which loads their weights."""
-    warm_ups: list[Awaitable[Any]] = []
+    async with task_group() as group:
+        if embed is not None:
+            _ = group.create_task(embed(["warm-up"]))
 
-    if embed is not None:
-        warm_ups.append(embed(["warm-up"]))
-
-    if rerank is not None:
-        warm_ups.append(rerank("warm-up", ["warm-up"]))
-
-    _ = await asyncio.gather(*warm_ups)
+        if rerank is not None:
+            _ = group.create_task(rerank("warm-up", ["warm-up"]))
 
 
 async def prepare_local_models() -> None:

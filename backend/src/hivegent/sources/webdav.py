@@ -28,7 +28,7 @@ from xml.etree.ElementTree import Element, TreeBuilder, XMLParser
 from xml.sax.saxutils import escape
 
 import httpx2
-from exar.helpers import bounded_gather
+from exar.helpers import gather
 
 from ..plugins.api import SourceHost
 from ..shared.connectors import Connector, ConnectorOptions, Delta, RemoteItem
@@ -99,7 +99,7 @@ class _Entry:
     refused: bool = False
 
 
-class WebDAVOptions(ConnectorOptions):
+class WebDAVOptions(ConnectorOptions, frozen=True):
     """The options of a WebDAV source."""
 
 
@@ -230,7 +230,7 @@ class WebDAV:
         refused: list[str] = []
 
         while level:
-            listings = await bounded_gather(level, self._list, limit=_WALK_CONCURRENCY)
+            listings = await gather(self._list, level, limit=_WALK_CONCURRENCY)
             children: list[str] = []
 
             for folder, listing in zip(level, listings, strict=True):

@@ -1,12 +1,15 @@
 """Routes handing a reply to RAGold as a gold benchmark entry, hidden while it is not configured."""
 
-import asyncio
 from collections.abc import Callable
+from functools import partial
 from typing import Annotated
 from urllib.parse import quote, urljoin
 
+import anyio
+import anyio.to_thread
+from exar.helpers import gather
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import AwareDatetime, BaseModel, HttpUrl, ValidationError
+from pydantic import AwareDatetime, HttpUrl, ValidationError
 from starlette.responses import StreamingResponse
 
 from ... import workspace
@@ -25,6 +28,7 @@ from ...ragold import (
     cited_passages,
 )
 from ...shared.l10n import Localized, format_bytes
+from ...shared.models import ApiModel
 from ...store import User
 from ..common import resolve_workspace_path
 from ..operations import zip_response
@@ -96,7 +100,7 @@ async def get_ragold_source(
     store, safe = resolve_workspace_path(user, filepath)
     shipped, description = await workspace.find_described_source(store, safe)
 
-    return await asyncio.to_thread(RagoldSource.read, shipped, description)
+    return await anyio.to_thread.run_sync(RagoldSource.read, shipped, description)
 
 
 @router.post(
@@ -117,14 +121,16 @@ async def cite_ragold_source(
     store, safe = resolve_workspace_path(user, filepath)
     shipped, description = await workspace.find_described_source(store, safe)
 
-    return await asyncio.to_thread(cited_passages, shipped, description, excerpts)
+    return await anyio.to_thread.run_sync(
+        cited_passages, shipped, description, excerpts
+    )
 
 
-class _MessageTime(BaseModel):
+class _MessageTime(ApiModel, frozen=True):
     timestamp: AwareDatetime
 
 
-class _ReplyMetadata(BaseModel):
+class _ReplyMetadata(ApiModel, frozen=True):
     """The metadata pydantic-ai dumps on a reply, the time of its latest message under ``pydantic_ai``."""
 
     pydantic_ai: _MessageTime
@@ -194,27 +200,29 @@ async def export_ragold_route(
 
     replied_at = _ReplyMetadata.model_validate(reply.metadata).pydantic_ai.timestamp
 
-    sources = await asyncio.gather(
-        *(workspace.find_source(store, safe) for store, safe in located)
-    )
+    sources = await gather(lambda found: workspace.find_source(*found), located)
     # A document is identified by its scope's key and local path, unlike its path relative to the caller.
     files = {
         path: ShippedFile(f"{store.store_key}/{safe}", source)
         for path, (store, safe), source in zip(paths, located, sources, strict=True)
     }
-    sizes = await asyncio.to_thread(lambda: [file.stat().st_size for file in sources])
+    sizes = await anyio.to_thread.run_sync(
+        lambda: [file.stat().st_size for file in sources]
+    )
     _within(max(sizes, default=0), ragold.max_file_bytes, _file_too_large)
     _within(sum(sizes), ragold.max_bytes, _too_large)
 
-    spool = await asyncio.to_thread(
-        build_archive,
-        entry,
-        files,
-        author=_author(user),
-        project=ragold.project,
-        conversation=conversation.key,
-        reply_url=_reply_url(request, conversation, entry.message_id),
-        replied_at=replied_at,
+    spool = await anyio.to_thread.run_sync(
+        partial(
+            build_archive,
+            entry,
+            files,
+            author=_author(user),
+            project=ragold.project,
+            conversation=conversation.key,
+            reply_url=_reply_url(request, conversation, entry.message_id),
+            replied_at=replied_at,
+        )
     )
 
     return zip_response(spool, "ragold.zip")

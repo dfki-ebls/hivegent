@@ -25,11 +25,13 @@ call after a session: it ingests every entry on disk and drops every SQL row
 whose description is gone.
 """
 
-import asyncio
 import logging
 from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path, PurePosixPath
 
+import anyio
+import anyio.to_thread
+from exar.helpers import gather
 from exar.tools.common import DEFAULT_EXCLUDE_DIRS
 
 from .db import documents as db_documents
@@ -73,7 +75,7 @@ async def _refuse_while_kept() -> None:
     Raises:
         ChangeRefused: With a 409 while any change is kept.
     """
-    if kept := await asyncio.to_thread(kept_changes):
+    if kept := await anyio.to_thread.run_sync(kept_changes):
         logger.error("Refusing reconciliation, interrupted changes kept: %s", kept)
         raise ChangeRefused(status_code=409, detail=_KEPT.current)
 
@@ -184,7 +186,7 @@ async def reconcile_store(store: Workspace) -> int:
             if isinstance(store.scope, SourceScope)
             else None
         )
-        references = await asyncio.to_thread(_references, workspace, mirrored)
+        references = await anyio.to_thread.run_sync(_references, workspace, mirrored)
 
     states = await db_documents.get_entry_states(store)
     synced = await sync_entries_from_disk(
@@ -242,7 +244,7 @@ async def _reconcile_stores(stores: Collection[Workspace]) -> Mapping[str, int]:
             logger.exception("Reconciliation failed for %s", store.store_key)
             return None
 
-    reports = await asyncio.gather(*(_reconcile_safe(store) for store in stores))
+    reports = await gather(_reconcile_safe, stores)
     return {
         store.store_key: report
         for store, report in zip(stores, reports, strict=True)

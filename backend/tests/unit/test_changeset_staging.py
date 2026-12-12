@@ -8,7 +8,7 @@ What approving them shows is the planner's, tested with the gateway.
 from pathlib import Path, PurePosixPath
 
 import pytest
-from exar.tools import Retry
+from exar.errors import Retry
 from pydantic import TypeAdapter
 
 from hivegent import staging
@@ -36,7 +36,13 @@ def mount(tmp_path: Path) -> WorkspaceOS:
     root = SearchPath.of(path=workspace, target="~", implied=True)
     roots = (root, SearchPath.of(path=tmp, target=TMP_PREFIX, policy=Direct()))
 
-    return WorkspaceOS(paths=roots, environ={}, limits=LIMITS, writable=roots)
+    return WorkspaceOS(
+        paths=roots,
+        environ={},
+        limits=LIMITS,
+        folder_max_chars=LIMITS.max_chars,
+        writable=roots,
+    )
 
 
 def _virtual(local: str) -> PurePosixPath:

@@ -9,7 +9,8 @@ __all__ = ["prepare_data"]
 async def prepare_data() -> None:
     """Settle the workspace changes a crashed server left, then bring the schema to the latest revision and verify it.
 
-    Called only while no server runs on the database (:func:`hivegent.db.engine.serving`).
+    Called only while nothing else uses the database and the data directory
+    (:func:`hivegent.db.engine.exclusive_storage`).
 
     Raises:
         RuntimeError: When the schema differs from the models.

@@ -9,9 +9,9 @@ from typing import Literal, Self
 
 from cbrkit.io import COMPANION_SUFFIXES, SUFFIXES, Companion, companion, subject
 from exar.memory.mounts import Listdir, folds_case, list_names, respell
+from exar.text import nfc
 
 from ..shared.formats import DOCUMENT_EXTENSION, is_markdown_suffix
-from ..shared.text import normalize_unicode
 from ..shared.tree import tree
 
 __all__ = [
@@ -122,7 +122,7 @@ def path_key(path: str, *, folded: bool) -> str:
     >>> path_key("A.md", folded=False) == path_key("a.md", folded=False)
     False
     """
-    path = normalize_unicode(path)
+    path = nfc(path)
 
     return path.casefold() if folded else path
 

@@ -1,11 +1,11 @@
 """Unit tests for token verification and claim parsing."""
 
-import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any
 
+import anyio
 import httpx2
 import pytest
 from fastapi import HTTPException
@@ -50,7 +50,7 @@ class FakeClock(auth.Clock):
 
     def __init__(self) -> None:
         self.time = float(NOW)
-        self._moved = asyncio.Event()
+        self._moved = anyio.Event()
 
     def now(self) -> float:
         return self.time
@@ -62,7 +62,7 @@ class FakeClock(auth.Clock):
     def advance_to(self, time: float) -> None:
         self.time = time
         self._moved.set()
-        self._moved = asyncio.Event()
+        self._moved = anyio.Event()
 
 
 @pytest.fixture(autouse=True)
@@ -95,17 +95,12 @@ def _token(claims: dict[str, Any], alg: str = "RS256") -> str:
     return jwt.encode({"alg": alg, "kid": key.kid}, claims, key, algorithms=algorithms)
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class Idp:
     """The issuer's discovery document and keys, served by a mock transport."""
 
     discovery: Discovery
-    client: httpx2.AsyncClient
     fetcher: JWKSFetcher
-
-    def fetcher_for(self, issuer: str) -> JWKSFetcher:
-        """A fetcher configured with the *issuer*."""
-        return JWKSFetcher(lambda: OperatorUrl(issuer), lambda _: self.client)
 
     async def verify(
         self, token: str, fetcher: JWKSFetcher | None = None
@@ -114,7 +109,9 @@ class Idp:
 
 
 @pytest.fixture()
-async def idp() -> AsyncIterator[Idp]:
+async def idp(
+    monkeypatch: pytest.MonkeyPatch, configure: Configure
+) -> AsyncIterator[Idp]:
     discovery: Discovery = {
         "issuer": ISSUER,
         "jwks_uri": JWKS_URI,
@@ -132,17 +129,19 @@ async def idp() -> AsyncIterator[Idp]:
                 raise AssertionError(f"unexpected URL {url!r}")
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-        idp = Idp(discovery, client, JWKSFetcher(lambda: ISSUER, lambda _: client))
+        configure(auth={"issuer": ISSUER})
+        monkeypatch.setattr(auth, "get_trusted_http_client", lambda _: client)
 
-        yield idp
+        yield Idp(discovery, JWKSFetcher())
 
 
 @pytest.mark.parametrize("configured", [ISSUER, f"{ISSUER}/"])
 async def test_a_token_of_the_discovered_issuer_names_its_principal(
-    idp: Idp, configured: str
+    idp: Idp, configure: Configure, configured: str
 ) -> None:
     """Both spellings of the configured issuer address one discovery document, whose issuer the tokens carry byte for byte."""
-    fetcher = idp.fetcher_for(configured)
+    configure(auth={"issuer": OperatorUrl(configured)})
+    fetcher = JWKSFetcher()
 
     assert (await idp.verify(_token(_claims()), fetcher)).user.id == "user-1"
 
@@ -251,7 +250,7 @@ async def test_mcp_advertises_the_resource_its_tokens_must_name(
 
 
 async def test_get_jwks_serves_stale_keys_until_their_maximum_age(
-    clock: FakeClock,
+    clock: FakeClock, monkeypatch: pytest.MonkeyPatch, configure: Configure
 ) -> None:
     """A failed refresh falls back to the cached keys, retried after a pause, until they are too old to trust."""
     calls: list[str] = []
@@ -262,7 +261,9 @@ async def test_get_jwks_serves_stale_keys_until_their_maximum_age(
         return httpx2.Response(503)
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(unavailable))
-    fetcher = JWKSFetcher(lambda: ISSUER, lambda _: client)
+    configure(auth={"issuer": ISSUER})
+    monkeypatch.setattr(auth, "get_trusted_http_client", lambda _: client)
+    fetcher = JWKSFetcher()
     stale = auth._Keys(KeySet([KEY]), ["RS256"], ISSUER)
     fetcher._keys._value = stale
     fetcher._keys._fetched = clock.time - settings.auth.jwks_cache_ttl
@@ -294,7 +295,7 @@ async def test_a_stream_ends_when_its_token_expires(clock: FakeClock) -> None:
 
     async def events() -> AsyncIterator[int]:
         yield 1
-        _ = await asyncio.Event().wait()
+        await anyio.sleep_forever()
         yield 2
 
     stream = until_expiry(events(), NOW + 10)
@@ -307,14 +308,24 @@ async def test_a_stream_ends_when_its_token_expires(clock: FakeClock) -> None:
         _ = await anext(stream)
 
 
+async def test_an_expired_stream_forwards_no_buffered_event(clock: FakeClock) -> None:
+    async def events() -> AsyncIterator[int]:
+        yield 1
+        yield 2
+
+    clock.advance_to(NOW + 10)
+
+    assert [event async for event in until_expiry(events(), NOW + 10)] == []
+
+
 async def test_a_cancelled_stream_lets_its_source_close(clock: FakeClock) -> None:
     """Cancelling the reader settles the pending read, so closing the source succeeds."""
 
-    reading = asyncio.Event()
+    reading = anyio.Event()
 
     async def events() -> AsyncGenerator[int]:
         reading.set()
-        _ = await asyncio.Event().wait()
+        await anyio.sleep_forever()
         yield 1
 
     async def read() -> None:
@@ -322,12 +333,12 @@ async def test_a_cancelled_stream_lets_its_source_close(clock: FakeClock) -> Non
             async for _ in until_expiry(source, NOW + 10):
                 pass
 
-    reader = asyncio.create_task(read())
-    _ = await reading.wait()
-    _ = reader.cancel()
+    async with anyio.create_task_group() as group:
+        _ = group.start_soon(read)
+        await reading.wait()
+        group.cancel_scope.cancel()
 
-    with pytest.raises(asyncio.CancelledError):
-        await reader
+    assert group.cancel_scope.cancelled_caught
 
 
 async def test_a_lease_is_renewed_only_by_a_token_holding_its_grants() -> None:
@@ -350,7 +361,7 @@ async def test_a_turn_stops_once_no_request_renews_its_authorization(
 
     async def turn() -> AsyncIterator[BaseChunk]:
         yield chunk
-        _ = await asyncio.Event().wait()
+        await anyio.sleep_forever()
 
     chunk = TextDeltaChunk(id="t", delta="a")
     run = Runs().start(conversation, alice, None, _prepared(turn()))

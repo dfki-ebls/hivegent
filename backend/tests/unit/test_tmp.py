@@ -1,6 +1,5 @@
 """Tests for a conversation's `/tmp`, one folder per conversation outside every workspace."""
 
-import asyncio
 import os
 import threading
 from collections.abc import AsyncGenerator
@@ -8,9 +7,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import ANY
 
+import anyio
 import pytest
-from exar.tools import Retry
-from exar.tools.batch import unpack
+from exar.errors import Retry
 from exar.tools.files import DocumentRead
 from fastapi import HTTPException
 from pydantic_monty import AsyncMonty
@@ -101,15 +100,15 @@ async def test_the_read_tools_reach_tmp(data_dir: Path) -> None:
     deps = UserDeps(User("u"), "interactive", owned("c1"))
     mounts = mounts_of(deps.search_paths())
 
-    found = unpack(await invoke_agent_tool("grep", {"pattern": "needle"}, deps))
-    read = await read_document(mounts)([DocumentRead("/tmp/notes.md")])
+    found = await invoke_agent_tool("grep", {"pattern": "needle"}, deps)
+    read = await read_document(mounts)([DocumentRead(file_path="/tmp/notes.md")])
     listing = await list_documents(mounts)("/tmp")
     table = await query_table(mounts)(["/tmp/rows.csv"], ["SELECT x + y AS s FROM t"])
 
     assert found.text == "/tmp/notes.md\n1:needle"
-    assert "needle" in read.return_value
-    assert "/tmp/rows.csv" in listing.return_value
-    assert "3" in table.return_value
+    assert "needle" in read.text
+    assert "/tmp/rows.csv" in listing.text
+    assert "3" in table.text
 
 
 async def test_a_write_past_the_quota_is_refused_unless_it_frees_room(
@@ -137,10 +136,10 @@ async def test_concurrent_spills_check_and_write_under_one_lock(
     """The first write is held until both spills reached the lock, so only the lock keeps the second from passing the quota check beside it."""
     monkeypatch.setattr(settings.tmp, "max_bytes", 6_000)
     folder = tmp_dir(data_dir, owned("c1"))
-    write = changeset_apply._write_workspace_file
+    write = changeset_apply.write_workspace_file
     locked = changeset_apply.locked
     arrived: list[Root] = []
-    both = asyncio.Event()
+    both = anyio.Event()
     released = threading.Event()
 
     @asynccontextmanager
@@ -161,13 +160,15 @@ async def test_concurrent_spills_check_and_write_under_one_lock(
         return write(staging, name, data, sync_folder=sync_folder)
 
     monkeypatch.setattr(changeset_apply, "locked", watched)
-    monkeypatch.setattr(changeset_apply, "_write_workspace_file", held_write)
-    spills = asyncio.gather(
-        *(save_result(folder, f"result-{index}.txt", "x" * 4_000) for index in range(2))
-    )
-    _ = await both.wait()
-    released.set()
-    _ = await spills
+    monkeypatch.setattr(changeset_apply, "write_workspace_file", held_write)
+    async with anyio.create_task_group() as group:
+        for index in range(2):
+            _ = group.start_soon(
+                save_result, folder, f"result-{index}.txt", "x" * 4_000
+            )
+
+        await both.wait()
+        released.set()
 
     files = [path for path in folder.rglob("*") if path.is_file()]
     assert len(files) == 1
@@ -229,8 +230,13 @@ async def test_a_program_can_read_but_cannot_write_the_spill_cache(
 
     async with AsyncMonty(min_processes=1) as pool:
         result = await run_python(
-            (root,), pool=lambda: pool, writable=(root,), changeset_limits=LIMITS
-        )("""
+            (root,),
+            pool=lambda: pool,
+            writable=(root,),
+            changeset_limits=LIMITS,
+            folder_max_chars=LIMITS.max_chars,
+        )(
+            """
 from pathlib import Path
 cached = Path('/tmp/.tool-results/saved.txt')
 try:
@@ -238,9 +244,10 @@ try:
 except Exception:
     pass
 cached.read_text()
-""")
+""",
+        )
 
-    assert result.metadata.result == "'saved'"
+    assert result.data.result == "'saved'"
     assert (root.path / ".tool-results" / "saved.txt").read_text() == "saved"
 
 
@@ -259,11 +266,12 @@ async def test_a_program_renames_within_tmp_without_rewriting(data_dir: Path) ->
             writable=program_writes(deps).paths,
             commit=program_writes(deps).commit,
             changeset_limits=LIMITS,
+            folder_max_chars=LIMITS.max_chars,
         )
         await tool(
             "from pathlib import Path\n"
             "Path('/tmp/plots').rename('/tmp/figures')\n"
-            "Path('/tmp/old.bin').rename('/tmp/figures/new.dat')\n"
+            "Path('/tmp/old.bin').rename('/tmp/figures/new.dat')\n",
         )
 
     assert (folder / "figures" / "a.png").read_bytes() == b"\x89PNG\x00"
@@ -294,6 +302,7 @@ async def test_a_program_stages_its_tmp_changes_with_the_workspace_s(
             writable=program_writes(deps).paths,
             commit=program_writes(deps).commit,
             changeset_limits=limits,
+            folder_max_chars=LIMITS.max_chars,
         )
         result = await tool(program)
 
@@ -302,7 +311,7 @@ async def test_a_program_stages_its_tmp_changes_with_the_workspace_s(
 
     # The `/tmp` half is staged with the workspace's, against the stat it read.
     assert (folder / "state.json").read_text() == "1"
-    changeset = result.metadata.changeset
+    changeset = result.data.changeset
     assert isinstance(changeset, PendingChanges)
     assert await staging.load_staged(owned("c1"), changeset.changeset_id) == Changeset(
         (
@@ -394,15 +403,13 @@ async def test_the_sweep_keeps_a_folder_written_while_it_waits_on_the_lock(
     folder.mkdir(parents=True)
     _idle(folder.parent)
 
-    class WriteFirst(asyncio.Lock):
-        async def __aenter__(self) -> None:
-            (folder / "active.txt").write_text("working")
-            _touch(folder / "active.txt", at=NOW)
-            await super().__aenter__()
+    @asynccontextmanager
+    async def write_first(_root: Root) -> AsyncGenerator[None]:
+        (folder / "active.txt").write_text("working")
+        _touch(folder / "active.txt", at=NOW)
+        yield
 
-    monkeypatch.setattr(
-        "hivegent.conversation_files.locked", lambda _root: WriteFirst()
-    )
+    monkeypatch.setattr("hivegent.conversation_files.locked", write_first)
 
     assert await sweep_conversations(NOW) == 0
     assert (folder / "active.txt").read_text() == "working"

@@ -15,7 +15,6 @@ from .debug import router as debug_router
 from .documents import router as documents_router
 from .jobs import router as jobs_router
 from .meta import router as meta_router
-from .principal import router as principal_router
 from .ragold import router as ragold_router
 from .skills import router as skills_router
 from .transcription import router as transcription_router
@@ -48,4 +47,3 @@ if settings.debug.enable:
 
 api_router.include_router(people_router)
 api_router.include_router(chat_router)
-api_router.include_router(principal_router)

@@ -4,11 +4,11 @@ import re
 from pathlib import PurePosixPath
 from uuid import UUID
 
-from cbrkit.io import is_partial
+from exar.helpers import is_partial
+from exar.text import nfc
 
 from ..shared.formats import DOCUMENT_EXTENSION
 from ..shared.l10n import Localized
-from ..shared.text import normalize_unicode
 
 __all__ = [
     "parse_uuid",
@@ -167,7 +167,7 @@ def sanitize_document_path(path: str) -> str:
         raise ValueError(_NULL_BYTES.current)
 
     # Normalize to POSIX forward slashes and one canonical Unicode spelling
-    normalized = str(PurePosixPath(normalize_unicode(path).replace("\\", "/")))
+    normalized = str(PurePosixPath(nfc(path).replace("\\", "/")))
 
     if normalized.startswith("/"):
         raise ValueError(_ABSOLUTE_PATH.current)

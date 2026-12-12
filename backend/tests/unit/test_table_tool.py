@@ -4,18 +4,20 @@ from pathlib import Path
 
 import openpyxl
 import pytest
-from exar.tools import ItemFailure, Retry
+from exar.errors import Retry
+from exar.tools import BatchData, ItemFailure
 from exar.tools.table import TableResult
+from exar.typing import Tool, ToolResult
 
 from hivegent.agents.tools.explore import query_table
-from hivegent.tools.base import SearchPath, ToolFunc, mounts_of
+from hivegent.tools.base import SearchPath, mounts_of
 from tests.helpers import single
 
 MIXED = "name,val\nr0,0\nr1,1\nr2,N/A\nr3,3"
 MIXED_WARNING = 'val (3 of 4 parse as BIGINT; unparsed: "N/A")'
 
 
-def _tool(root: Path, **limits: int) -> ToolFunc:
+def _tool(root: Path, **limits: int) -> Tool[ToolResult[BatchData[TableResult]]]:
     """The tool over the one workspace at *root*."""
     return query_table(mounts_of((SearchPath.of(root),)), **limits)
 
@@ -51,14 +53,14 @@ class TestQueryTable:
         )
         capped = await tool(["sales.csv"], ["SELECT * FROM t"], limit=2)
 
-        assert single(schema.metadata).columns == ("region", "amount")
-        assert single(schema.metadata).total_rows == 50
-        assert len(single(schema.metadata).rows) == 5
-        assert "amount: BIGINT" in schema.return_value
-        assert "unparsed" not in schema.return_value
-        assert single(totals.metadata).rows == (("EU", "625"), ("US", "600"))
-        assert single(capped.metadata).truncated
-        assert "2 rows returned, increase limit" in capped.return_value
+        assert single(schema.data).columns == ("region", "amount")
+        assert single(schema.data).total_rows == 50
+        assert len(single(schema.data).rows) == 5
+        assert "amount: BIGINT" in schema.text
+        assert "unparsed" not in schema.text
+        assert single(totals.data).rows == (("EU", "625"), ("US", "600"))
+        assert single(capped.data).truncated
+        assert "2 rows returned, increase limit" in capped.text
 
     async def test_a_worksheet_is_selectable_and_the_others_are_named(
         self, tmp_path: Path
@@ -73,8 +75,8 @@ class TestQueryTable:
 
         out = await tool(["book.xlsx"], sheet="Q2")
 
-        assert single(out.metadata).tables[0].sheets == ("Q1", "Q2")
-        assert single(out.metadata).rows == (("nut", "3"),)
+        assert single(out.data).tables[0].sheets == ("Q1", "Q2")
+        assert single(out.data).rows == (("nut", "3"),)
 
         with pytest.raises(Retry, match="Q1, Q2"):
             await tool(["book.xlsx"], sheet="Q9")
@@ -96,13 +98,14 @@ class TestQueryTable:
         tool = _tool(tmp_path)
 
         out = await tool(
-            ["typed.xlsx"], ["SELECT SUM(amount) AS s FROM t WHERE day > '2024-01-15'"]
+            ["typed.xlsx"],
+            ["SELECT SUM(amount) AS s FROM t WHERE day > '2024-01-15'"],
         )
         schema = await tool(["typed.xlsx"])
 
-        assert single(out.metadata).rows == (("20.0",),)
+        assert single(out.data).rows == (("20.0",),)
         # A zero-padded value is an identifier, so the column stays text.
-        assert single(schema.metadata).dtypes == ("VARCHAR", "DOUBLE", "DATE")
+        assert single(schema.data).dtypes == ("VARCHAR", "DOUBLE", "DATE")
 
     @pytest.mark.parametrize(
         ("query", "warned"),
@@ -122,8 +125,8 @@ class TestQueryTable:
 
         out = await _tool(tmp_path)(["mixed.csv"], query and [query])
 
-        assert (MIXED_WARNING in out.return_value) is warned
-        assert ("TRY_CAST" in out.return_value) is warned
+        assert (MIXED_WARNING in out.text) is warned
+        assert ("TRY_CAST" in out.text) is warned
 
     async def test_a_query_over_a_mixed_column_is_refused_with_the_cast(
         self, tmp_path: Path
@@ -142,8 +145,8 @@ class TestQueryTable:
 
         out = await _tool(tmp_path)(["lab.csv"], ["SELECT date, csb FROM t"])
 
-        assert single(out.metadata).text_columns[0].unparsed == ("<100",)
-        assert "ask the user" in out.return_value
+        assert single(out.data).text_columns[0].unparsed == ("<100",)
+        assert "ask the user" in out.text
 
     async def test_the_worst_shortfall_leads_and_the_cap_is_named(
         self, tmp_path: Path
@@ -157,7 +160,7 @@ class TestQueryTable:
 
         out = await _tool(tmp_path, max_named_columns=2)(["wide.csv"])
 
-        mixed = out.return_value.split("mixed text, wrap in TRY_CAST to compare: ")[1]
+        mixed = out.text.split("mixed text, wrap in TRY_CAST to compare: ")[1]
         assert mixed.startswith("c3 (1 of 5")
         assert "and 2 more columns" in mixed
 
@@ -170,11 +173,11 @@ class TestQueryTable:
         out = await tool(["wide.csv"], ["SELECT * FROM t"])
         whole = await tool(["wide.csv"], ["SELECT * FROM t"], full_lines=True)
 
-        assert single(out.metadata).rows == (("x" * 30 + "end",),)
-        assert "cells clipped at 10 chars" in out.return_value
-        assert "end" not in out.return_value
-        assert "x" * 30 + "end" in whole.return_value
-        assert "clipped" not in whole.return_value
+        assert single(out.data).rows == (("x" * 30 + "end",),)
+        assert "cells clipped at 10 chars" in out.text
+        assert "end" not in out.text
+        assert "x" * 30 + "end" in whole.text
+        assert "clipped" not in whole.text
 
     @pytest.mark.parametrize(
         ("name", "query", "message"),
@@ -216,11 +219,11 @@ class TestMultipleTables:
             files, ["SELECT COUNT(*) AS n FROM t2", "SELECT nope FROM t"]
         )
 
-        assert single(joined.metadata).rows == (("EU", "10"), ("US", "20"))
+        assert single(joined.data).rows == (("EU", "10"), ("US", "20"))
         # A join cannot be written without knowing which file took which name.
-        assert "t: sales.csv" in joined.return_value
-        assert "t2: regions.csv" in joined.return_value
-        counted, failed = mixed.metadata
+        assert "t: sales.csv" in joined.text
+        assert "t2: regions.csv" in joined.text
+        counted, failed = mixed.data
         assert isinstance(counted, TableResult)
         assert counted.rows == (("2",),)
         assert isinstance(failed, ItemFailure)
@@ -234,7 +237,7 @@ class TestMultipleTables:
 
         out = await _tool(tmp_path)(["a.csv", "b.csv"], ["SELECT t2.val FROM t2"])
 
-        assert 't2.val (1 of 2 parse as BIGINT; unparsed: "N/A")' in out.return_value
+        assert 't2.val (1 of 2 parse as BIGINT; unparsed: "N/A")' in out.text
 
 
 class TestColumnSpelling:
@@ -249,8 +252,8 @@ class TestColumnSpelling:
         schema = await tool(["t.csv"])
         quoted = await tool(["t.csv"], ['SELECT "Zulaufmenge (D)" FROM t'])
 
-        assert '"Zulaufmenge (D)": BIGINT' in schema.return_value
-        assert single(quoted.metadata).rows == (("1",),)
+        assert '"Zulaufmenge (D)": BIGINT' in schema.text
+        assert single(quoted.data).rows == (("1",),)
 
         with pytest.raises(Retry, match="double-quoted") as exc:
             await tool(["t.csv"], ["SELECT Zulaufmenge (D) FROM t"])
@@ -275,8 +278,8 @@ class TestColumnSpelling:
 
         out = await _tool(tmp_path)(["export.xlsx"])
 
-        assert 'unparsed: "Einstellung"' in out.return_value
-        assert 'unparsed: "Zaehlwert"' in out.return_value
+        assert 'unparsed: "Einstellung"' in out.text
+        assert 'unparsed: "Zaehlwert"' in out.text
 
     async def test_header_rows_are_guessed_and_skipped_on_request(
         self, tmp_path: Path
@@ -287,7 +290,7 @@ class TestColumnSpelling:
         )
         tool = _tool(tmp_path)
 
-        guess = single((await tool(["grouped.csv"])).metadata).tables[0].header_guess
+        guess = single((await tool(["grouped.csv"])).data).tables[0].header_guess
         assert guess is not None
         assert (guess.skip_above_header, guess.skip_below_header) == (1, 1)
         assert guess.names == ("Name", "Menge (kg)", "Preis")
@@ -299,4 +302,4 @@ class TestColumnSpelling:
             skip_below_header=1,
         )
 
-        assert single(out.metadata).rows == (("4.5",),)
+        assert single(out.data).rows == (("4.5",),)

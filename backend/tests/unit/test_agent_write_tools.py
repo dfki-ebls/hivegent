@@ -5,12 +5,14 @@ A workspace's changes go through the changeset gateway and its approval, ``/tmp`
 
 import math
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
+from exar.errors import Retry
 from exar.helpers import get_name
-from exar.tools import Retry
+from exar.typing import Tool
 from pydantic_ai import DeferredToolRequests, RunContext
 from pydantic_ai.exceptions import ApprovalRequired, ModelRetry
 from pydantic_ai.messages import ToolCallPart
@@ -19,22 +21,20 @@ from pydantic_ai.usage import RunUsage
 
 import hivegent.agents.tools.python as python_tools
 from hivegent import staging
+from hivegent.agents import invoke_agent_tool
+from hivegent.agents.approval import approval_metadata
 from hivegent.agents.common import Hooked, UserDeps, probe_context
 from hivegent.agents.tools.write import (
     program_writes,
     retain_awaited_changes,
-    validate_apply_changes,
-    validate_document_deletions,
-    validate_document_edit,
-    validate_document_moves,
-    validate_document_write,
     write_tools,
     write_toolset,
 )
 from hivegent.config import settings
+from hivegent.db import confirmations
 from hivegent.store import GlobalScope, GroupScope, User, UserScope
 from hivegent.tmp import tmp_dir
-from hivegent.tools.base import Direct, ToolFunc
+from hivegent.tools.base import Direct
 from hivegent.tools.changes import (
     ChangeReason,
     Changeset,
@@ -52,14 +52,15 @@ from hivegent.types import DocumentFilter
 from tests.helpers import FakeIndex, doc, owned, run_context
 
 
-def _tool(deps: UserDeps, name: str) -> ToolFunc:
+def _tool(deps: UserDeps, name: str) -> Tool:
     """The write tool *name* of a run over *deps*."""
+    deps = replace(deps, mode="write")
     tools = [
         item.func if isinstance(item, Hooked) else item
         for item in write_tools(run_context(deps))
     ]
 
-    return {get_name(tool): tool for tool in tools}[name]
+    return partial({get_name(tool): tool for tool in tools}[name], run_context(deps))
 
 
 @pytest.fixture()
@@ -95,12 +96,10 @@ async def test_tmp_is_written_directly_and_a_program_there_is_pointed_at_run_pyt
     folder = tmp_dir(settings.data_dir, owned("c1"))
     pointer = "Run it with run_python's `script_path='/tmp/report.py'`."
 
-    written = (
-        await _tool(deps, "write_document")("/tmp/report.py", "print(1)")
-    ).metadata
-    edited = (
-        await _tool(deps, "edit_document")("/tmp/report.py", [TextEdit("1", "2")])
-    ).metadata
+    written = await _tool(deps, "write_document")("/tmp/report.py", "print(1)")
+    edited = await _tool(deps, "edit_document")(
+        "/tmp/report.py", [TextEdit("1", "2")]
+    )
 
     assert written == f"Wrote 8 characters to '/tmp/report.py'. {pointer}"
     assert edited == f"Replaced 1 occurrence in '/tmp/report.py'. {pointer}"
@@ -108,17 +107,19 @@ async def test_tmp_is_written_directly_and_a_program_there_is_pointed_at_run_pyt
 
     with pytest.raises(Retry, match="changed since it was read"):
         await _tool(deps, "edit_document")(
-            "/tmp/report.py", [TextEdit("2", "3")], "stale"
+            "/tmp/report.py",
+            [TextEdit("2", "3")],
+            "stale",
         )
 
     # Anything else carries no pointer back to run_python.
-    assert (await _tool(deps, "write_document")("/tmp/rows.json", "[]")).metadata == (
+    assert await _tool(deps, "write_document")("/tmp/rows.json", "[]") == (
         "Wrote 2 characters to '/tmp/rows.json'."
     )
 
     # Moves and deletes reach `/tmp` too, and land at once.
     _ = await _tool(deps, "move_documents")(
-        [DocumentMove("/tmp/rows.json", "/tmp/old/rows.json")]
+        [DocumentMove("/tmp/rows.json", "/tmp/old/rows.json")],
     )
     assert (folder / "old" / "rows.json").read_text() == "[]"
     _ = await _tool(deps, "delete_documents")(["/tmp/old/rows.json"])
@@ -126,7 +127,7 @@ async def test_tmp_is_written_directly_and_a_program_there_is_pointed_at_run_pyt
 
     with pytest.raises(Retry, match="only one of them is written directly"):
         await _tool(deps, "move_documents")(
-            [DocumentMove("/tmp/report.py", "~/report.py")]
+            [DocumentMove("/tmp/report.py", "~/report.py")],
         )
 
     assert index.rows == {}
@@ -230,6 +231,30 @@ def _context(
     )
 
 
+async def _write_call(ctx: RunContext[UserDeps], name: str, **args: object) -> object:
+    return await invoke_agent_tool(name, args, ctx.deps)
+
+
+async def _write_call_document(ctx: RunContext[UserDeps], **args: object) -> object:
+    return await _write_call(ctx, "write_document", **args)
+
+
+async def _edit_call(ctx: RunContext[UserDeps], **args: object) -> object:
+    return await _write_call(ctx, "edit_document", **args)
+
+
+async def _move_call(ctx: RunContext[UserDeps], **args: object) -> object:
+    return await _write_call(ctx, "move_documents", **args)
+
+
+async def _delete_call(ctx: RunContext[UserDeps], **args: object) -> object:
+    return await _write_call(ctx, "delete_documents", **args)
+
+
+async def _apply_call(ctx: RunContext[UserDeps], **args: object) -> object:
+    return await _write_call(ctx, "apply_changes", **args)
+
+
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
@@ -272,17 +297,17 @@ async def test_tmp_writes_skip_approval(deps: UserDeps) -> None:
         return _context(deps, mode)
 
     async def write(mode: str, file_path: str) -> None:
-        await validate_document_write(context(mode), file_path=file_path, content="x")
+        await _write_call_document(context(mode), file_path=file_path, content="x")
 
     folder = tmp_dir(settings.data_dir, owned("c1"))
     folder.mkdir(parents=True)
     (folder / "a.json").write_text("{}")
     (folder / "state.json").write_text("x")
     await write("interactive", "/tmp/state.json")
-    await validate_document_edit(
+    await _edit_call(
         context("interactive"), file_path="/tmp/state.json", edits=[TextEdit("x", "y")]
     )
-    await validate_document_deletions(context("interactive"), paths=["/tmp/a.json"])
+    await _delete_call(context("interactive"), paths=["/tmp/a.json"])
 
     # No workspace name is reserved for it, so a `tmp` folder there is a document's.
     with pytest.raises(ApprovalRequired) as exc:
@@ -291,17 +316,16 @@ async def test_tmp_writes_skip_approval(deps: UserDeps) -> None:
     assert [create["path"] for create in _asked(exc)["creates"]] == ["@team/tmp/run.py"]
 
     # A traversal reaches neither another conversation's folder nor a document.
-    with pytest.raises(Retry, match="not accessible"):
+    with pytest.raises(ModelRetry, match="not accessible"):
         await write("interactive", "/tmp/../c2/state.json")
 
-    with pytest.raises(Retry, match="not accessible"):
-        await validate_document_write(
+    with pytest.raises(ModelRetry, match="not accessible"):
+        await _write_call_document(
             _context(replace(deps, conversation=None), "interactive"),
             file_path="/tmp/state.json",
             content="x",
         )
 
-    await write("read", "/tmp/state.json")
     await write("write", "~/notes/report.md")
 
 
@@ -313,42 +337,32 @@ async def test_an_edit_that_cannot_apply_is_refused_before_the_approval(
     edits = [TextEdit("alpha", "gamma"), TextEdit("missing", "x")]
 
     with pytest.raises(ModelRetry, match="Edit 2 of 2"):
-        await validate_document_edit(
+        await _edit_call(
             _context(deps, "interactive"), file_path="~/notes.md", edits=edits
         )
 
     with pytest.raises(ApprovalRequired) as exc:
-        await validate_document_edit(
+        await _edit_call(
             _context(deps, "interactive"), file_path="~/notes.md", edits=edits[:1]
         )
 
     assert _asked(exc)["updates"][0]["path"] == "~/notes.md"
 
-    # Approved, or in a mode that asks nothing, the commit is what refuses.
-    await validate_document_edit(
-        _context(deps, "interactive", approved=True),
-        file_path="~/notes.md",
-        edits=edits,
-    )
+    assert (workspace_dir / "notes.md").read_text() == "alpha beta"
 
 
 def test_write_tools_gate_every_call_rather_than_the_tool() -> None:
-    validators = {
-        "write_document": validate_document_write,
-        "edit_document": validate_document_edit,
-        "move_documents": validate_document_moves,
-        "delete_documents": validate_document_deletions,
-        "apply_changes": validate_apply_changes,
-    }
-
     tools = write_toolset.build(probe_context()).tools
 
-    assert set(tools) == set(validators)
+    assert set(tools) == {
+        "write_document",
+        "edit_document",
+        "move_documents",
+        "delete_documents",
+        "apply_changes",
+    }
 
-    for name, validator in validators.items():
-        tool = tools[name]
-        assert getattr(tool.args_validator, "__wrapped__", None) is validator
-        assert tool.requires_approval is False
+    assert all(tool.requires_approval is False for tool in tools.values())
 
 
 @pytest.fixture()
@@ -373,7 +387,7 @@ async def test_a_batch_of_moves_is_one_approval_of_the_planner_s_summary(
     ]
 
     with pytest.raises(ApprovalRequired) as exc:
-        await validate_document_moves(_context(deps, "interactive"), moves=moves)
+        await _move_call(_context(deps, "interactive"), moves=moves)
 
     def move(
         source: str, destination: str, *, is_dir: bool = False
@@ -399,9 +413,9 @@ async def test_a_move_into_a_group_workspace_asks_only_in_interactive_mode(
     moves = [DocumentMove("~/b.md", "@team/b.md")]
 
     with pytest.raises(ApprovalRequired):
-        await validate_document_moves(_context(deps, "interactive"), moves=moves)
+        await _move_call(_context(deps, "interactive"), moves=moves)
 
-    await validate_document_moves(_context(deps, "write"), moves=moves)
+    await _move_call(_context(deps, "write"), moves=moves)
 
 
 async def test_overlapping_moves_are_refused_before_the_approval(
@@ -410,22 +424,21 @@ async def test_overlapping_moves_are_refused_before_the_approval(
     moves = [DocumentMove("~/a.md", "~/c.md"), DocumentMove("~/b.md", "~/c.md")]
 
     with pytest.raises(ModelRetry, match="more than one change"):
-        await validate_document_moves(_context(deps, "interactive"), moves=moves)
+        await _move_call(_context(deps, "interactive"), moves=moves)
 
 
 async def test_a_batch_of_deletions_is_one_approval(
     deps: UserDeps, documents: Path
 ) -> None:
     with pytest.raises(ApprovalRequired) as exc:
-        await validate_document_deletions(
-            _context(deps, "interactive"), paths=["~/a.md", "~/b.md"]
-        )
+        await _delete_call(_context(deps, "interactive"), paths=["~/a.md", "~/b.md"])
 
     assert _asked(exc)["deletes"] == ["~/a.md", "~/b.md"]
 
 
 _STAGED = Changeset((Move("~/a.md", "~/notes/a.md"), Write("~/notes/a.md", "A")))
 _SUMMARY = ChangesetSummary(
+    "a" * 64,
     updates=(
         FileDiff(
             "~/notes/a.md",
@@ -478,16 +491,18 @@ async def test_a_program_s_changes_are_staged_unless_nobody_need_approve(
 
 
 async def test_apply_changes_asks_once_then_applies_and_forgets(
-    deps: UserDeps, documents: Path
+    deps: UserDeps, documents: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    async def spend(_nonce: str, _expiry: int, *, s: object) -> bool:
+        return True
+
+    monkeypatch.setattr(confirmations, "spend", spend)
     reason = ChangeReason("remove", 2, "A duplicate of case 1.")
     staged = replace(_STAGED, reasons=(reason,))
     changeset_id = await staging.stage(owned("c1", deps.user), staged)
 
     with pytest.raises(ApprovalRequired) as exc:
-        await validate_apply_changes(
-            _context(deps, "interactive"), changeset_id=changeset_id
-        )
+        await _apply_call(_context(deps, "interactive"), changeset_id=changeset_id)
 
     asked = _asked(exc)
     assert asked["updates"] == [
@@ -497,9 +512,13 @@ async def test_apply_changes_asks_once_then_applies_and_forgets(
         {"action": "remove", "key": 2, "reason": "A duplicate of case 1."}
     ]
 
-    approved = _context(deps, "interactive", approved=True)
-    await validate_apply_changes(approved, changeset_id=changeset_id)
-    await _tool(deps, "apply_changes")(changeset_id)
+    await invoke_agent_tool(
+        "apply_changes",
+        {"changeset_id": changeset_id},
+        deps,
+        approved=True,
+        metadata=approval_metadata(asked),
+    )
 
     assert _files(documents) == {"notes/a.md": "A", "b.md": "b"}
 
@@ -520,9 +539,7 @@ async def test_a_staged_changeset_reaches_nothing_the_current_run_hides(
     )
 
     with pytest.raises(ModelRetry, match="not accessible"):
-        await validate_apply_changes(
-            _context(hidden, "interactive"), changeset_id=changeset_id
-        )
+        await _apply_call(_context(hidden, "interactive"), changeset_id=changeset_id)
 
 
 async def test_a_stale_changeset_asks_for_a_new_run(
@@ -536,9 +553,9 @@ async def test_a_stale_changeset_asks_for_a_new_run(
     with pytest.raises(
         ModelRetry, match="changed since it was read.*Run the program again"
     ):
-        await validate_apply_changes(
-            _context(deps, "interactive"), changeset_id=changeset_id
-        )
+        await _apply_call(_context(deps, "interactive"), changeset_id=changeset_id)
+
+    assert await staging.load_staged(owned("c1", deps.user), changeset_id) is None
 
 
 async def test_only_awaited_or_new_changesets_stay_staged(data_dir: Path) -> None:

@@ -225,7 +225,7 @@ def format_document_scope(
 
 # ─── Run state ─────────────────────────────────────────────────────────
 # The mode notes `agents.context` renders as instructions that append their
-# changes, and the limit notes `agents.guards.limit_notes` adds to tool results.
+# changes, and the limit notes `agents.guards.LIMIT_NOTES` adds to tool results.
 
 INTERACTIVE_MODE_NOTE: Localized[str] = Localized(
     en=(

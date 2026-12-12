@@ -1,21 +1,24 @@
 """FastAPI application assembly for Hivegent."""
 
-import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 
+import anyio
+import anyio.to_thread
+from exar.helpers import task_group
 from fastapi import FastAPI
 from starlette.middleware import Middleware
 
 from ..agents import check_tool_settings
 from ..agents.integrations import integrations_lifespan
+from ..aio import background
 from ..auth import dev_user, get_current_principal
-from ..config import API_PREFIX, API_VERSION, settings
+from ..config import API_PREFIX, API_VERSION, model_settings, settings
 from ..conversation_files import sweep_conversations
 from ..db import engine_lifespan
-from ..db.engine import serving
+from ..db.engine import exclusive_storage
 from ..delegations import delegations
 from ..files import reset_transient
 from ..http_client import shared_http_client_lifespan
@@ -28,7 +31,6 @@ from ..reconcile import reconcile_all
 from ..retrieval import reconcile_index_state, warm_index
 from ..runs import runs
 from ..sandbox import monty_pool_lifespan
-from ..shared.tasks import background
 from ..sources.sync import prune_sources, sources_lifespan
 from ..store import HostGrant
 from ..tools.changes import ChangeRefused
@@ -36,6 +38,7 @@ from ..tools.entries import folds_case
 from ..workspace import sweep_partials
 from .access_log import install_probe_access_filter
 from .language import LanguageMiddleware
+from .loopback import LoopbackOnly
 from .maintenance import load_persisted_state
 from .no_store import NoStoreMiddleware
 from .problems import install_problem_handlers
@@ -57,11 +60,13 @@ async def _housekeep(interval: float) -> None:
             logger.warning("Sweeping the conversation folders failed", exc_info=True)
 
         try:
-            _ = await asyncio.to_thread(sweep_partials, settings.data_dir)
+            _ = await anyio.to_thread.run_sync(
+                sweep_partials, settings.data_dir, abandon_on_cancel=True
+            )
         except Exception:
             logger.warning("Sweeping the partial files failed", exc_info=True)
 
-        await asyncio.sleep(interval)
+        await anyio.sleep(interval)
 
 
 async def _reconcile_workspaces() -> None:
@@ -94,27 +99,28 @@ async def lifespan(app: FastAPI, mcp: McpApp | None) -> AsyncGenerator[None]:
     async with engine_lifespan(), AsyncExitStack() as stack:
         # Held from the first query on, so a second server or `hivegent reset`
         # refuses while it serves.
-        await stack.enter_async_context(serving())
+        await stack.enter_async_context(exclusive_storage())
+        await prepare_data()
         # Only once it serves alone, and before anything starts a temporary file.
-        await asyncio.to_thread(reset_transient)
+        await anyio.to_thread.run_sync(reset_transient)
         await stack.enter_async_context(monty_pool_lifespan())
         await stack.enter_async_context(shared_http_client_lifespan())
+        # The tasks of the boot, cancelled once it shuts down.
+        group = await stack.enter_async_context(task_group())
+        stack.callback(group.cancel)
         # Load the embedding model now so the first upload after boot does not
         # pay the sentence-transformers cold-start latency inline.
-        warm = asyncio.create_task(warm_index())
-        await stack.enter_async_context(background(warm))
-        # Before any commit, sweep, or reconciliation sees a half-made change.
-        await prepare_data()
+        warm = group.start_soon(warm_index)
         # Never awaited by the boot: the first pass walks every conversation's
         # folder and the whole data directory, which the requests the app
         # starts serving meanwhile do not wait on.
-        sweeper = asyncio.create_task(
-            _housekeep(settings.conversations.sweep_interval_hours * 3600)
+        _ = group.start_soon(
+            _housekeep, settings.conversations.sweep_interval_hours * 3600
         )
-        await stack.enter_async_context(background(sweeper))
         await stack.enter_async_context(integrations_lifespan())
         # Unwound ahead of the engine, so a turn the shutdown stops is stored,
         # and the tasks first, so none wakes its conversation meanwhile.
+        await stack.enter_async_context(background.open())
         stack.push_async_callback(runs.aclose)
         stack.push_async_callback(delegations.aclose)
         await load_persisted_state()
@@ -124,9 +130,7 @@ async def lifespan(app: FastAPI, mcp: McpApp | None) -> AsyncGenerator[None]:
         await warm
         # Never awaited by the boot: a change meanwhile cannot race it, since
         # chunks land only on the content they were made from.
-        await stack.enter_async_context(
-            background(asyncio.create_task(_reconcile_workspaces()))
-        )
+        _ = group.start_soon(_reconcile_workspaces)
         # Only once the index matches the embedding model, so no sync indexes
         # into a column the index reconcile is still rebuilding.
         await stack.enter_async_context(sources_lifespan())
@@ -174,12 +178,6 @@ def _validate_auth_settings(*, dev: bool) -> None:
             "Set it to the client IDs allowed to call the API (token audiences)."
         )
 
-    if any("*" in audience for audience in settings.auth.audience):
-        raise ValueError(
-            "HIVEGENT_AUTH__AUDIENCE takes exact client IDs, wildcards are "
-            "no longer supported."
-        )
-
     if folds_case(settings.data_dir):
         raise ValueError(
             "HIVEGENT_DATA_DIR is on a case-insensitive filesystem, where user "
@@ -222,7 +220,7 @@ def _create_app(*, dev: bool) -> FastAPI:
     )
 
     # Under the API prefix, the only path the reverse proxy hands the backend.
-    docs = settings.security.expose_api_docs
+    docs = model_settings.security.expose_api_docs
     app = FastAPI(
         title="Hivegent",
         version=API_VERSION,
@@ -243,6 +241,10 @@ def _create_app(*, dev: bool) -> FastAPI:
 
     if dev:
         app.dependency_overrides[get_current_principal] = dev_user
+        # Outermost, since every request acts as the development user.  The
+        # served app needs none, as it answers to bearer tokens alone, which
+        # neither a rebound name nor another site's form can send.
+        app.add_middleware(LoopbackOnly)
 
     if mcp is not None:
         app.router.routes.extend(mcp.routes)

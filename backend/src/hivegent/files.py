@@ -8,7 +8,8 @@ from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 from stat import S_ISDIR
-from uuid import uuid4
+
+from exar.helpers import new_id
 
 from .config import settings
 from .shared.tree import tree
@@ -36,7 +37,7 @@ def trash(path: Path) -> Path:
     A rename on the data directory's filesystem, so a caller removes it
     (:func:`remove_path`) after releasing its lock.
     """
-    trashed = transient("trash", uuid4().hex)
+    trashed = transient("trash", new_id())
     trashed.parent.mkdir(parents=True, exist_ok=True)
 
     if path.exists():

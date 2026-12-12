@@ -10,7 +10,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
-from exar.helpers import bounded_as_completed
+from exar.helpers import gather
 from fastapi import HTTPException, UploadFile
 
 from ...config import settings
@@ -105,31 +105,22 @@ async def run_bulk_document_job(
     instead of settling as a misleading success.
     """
     total = len(files)
-    done = 0
+    done: list[str] = []
     failed: list[str] = []
     ctx.set_progress(0, total)
 
-    async def run(filepath: str) -> tuple[str, Exception | None]:
+    async def run(filepath: str) -> None:
         try:
             async with manager.document():
                 await process_one(filepath, ctx)
         except Exception as exc:  # noqa: BLE001
-            return filepath, exc
+            logger.warning("Bulk %s failed for %s: %s", verb.en.lower(), filepath, exc)
+            failed.append(filepath)
 
-        return filepath, None
+        done.append(filepath)
+        ctx.set_progress(len(done), total)
 
-    async with bounded_as_completed(
-        files, run, limit=settings.jobs.max_concurrency
-    ) as results:
-        async for filepath, error in results:
-            if error is not None:
-                logger.warning(
-                    "Bulk %s failed for %s: %s", verb.en.lower(), filepath, error
-                )
-                failed.append(filepath)
-
-            done += 1
-            ctx.set_progress(done, total)
+    _ = await gather(run, files, limit=settings.jobs.max_concurrency)
 
     if failed:
         raise RuntimeError(

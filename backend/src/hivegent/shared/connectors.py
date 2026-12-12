@@ -27,7 +27,7 @@ __all__ = [
 ]
 
 
-class ConnectorOptions(BaseModel, extra="forbid"):
+class ConnectorOptions(BaseModel, extra="forbid", frozen=True):
     """The caps every built-in connector keeps, which each extends with its own options."""
 
     max_depth: PositiveInt = 32

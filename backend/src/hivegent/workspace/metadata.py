@@ -6,12 +6,15 @@ plus the helper that re-stamps a digest-unchanged entry without touching its
 chunks.
 """
 
-import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import MappingProxyType
 
+import anyio
+import anyio.to_thread
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..aio import both
 from ..db import documents as db_documents
 from ..db import engine as db_engine
 from ..metadata import EntryGeneratedBy, EntryKind, EntryMetadata, EntryOrigin
@@ -38,7 +41,7 @@ __all__ = [
 ]
 
 
-def _merge_entry_paths(
+def merge_entry_paths(
     resolved: EntryPaths, metadata: EntryMetadata | None
 ) -> EntryPaths:
     """Overlay an entry's recorded SQL paths onto the ones discovered on disk.
@@ -69,7 +72,7 @@ def _merge_entry_paths(
     )
 
 
-def _entry_paths(
+def entry_paths(
     store: Workspace, safe: str, metadata: EntryMetadata | None
 ) -> EntryPaths:
     """Resolve the files of an entry a removal or a move takes with it, given its row.
@@ -86,7 +89,7 @@ def _entry_paths(
             status_code=404, detail=document_not_found(store.scope.render(safe)).current
         )
 
-    return _merge_entry_paths(resolve_entry_paths(workspace, safe), metadata)
+    return merge_entry_paths(resolve_entry_paths(workspace, safe), metadata)
 
 
 async def resolve_entry(store: Workspace, reference: str) -> EntryPaths:
@@ -96,14 +99,14 @@ async def resolve_entry(store: Workspace, reference: str) -> EntryPaths:
         async with db_engine.session() as s:
             return await db_documents.get_entry_metadata(store, reference, s=s)
 
-    resolved, metadata = await asyncio.gather(
-        asyncio.to_thread(
+    resolved, metadata = await both(
+        anyio.to_thread.run_sync(
             lambda: resolve_entry_paths(store.workspace_dir(), reference)
         ),
         row(),
     )
 
-    return _merge_entry_paths(resolved, metadata)
+    return merge_entry_paths(resolved, metadata)
 
 
 async def _find_file(
@@ -117,7 +120,7 @@ async def _find_file(
 
         return full_path if full_path is not None and full_path.is_file() else None
 
-    full_path = await asyncio.to_thread(locate)
+    full_path = await anyio.to_thread.run_sync(locate)
 
     if full_path is None:
         raise ChangeRefused(
@@ -146,7 +149,7 @@ async def find_described_source(store: Workspace, reference: str) -> tuple[Path,
     """
     entry = await resolve_entry(store, reference)
 
-    return await asyncio.gather(
+    return await both(
         _find_file(store, reference, entry.source_path, document_not_found),
         _find_file(store, reference, entry.description_path, document_not_found),
     )
@@ -180,12 +183,14 @@ async def current_entry_metadata(
 
 async def _infer_entry_metadata(store: Workspace, reference: str) -> EntryMetadata:
     """Infer an uploaded entry's metadata from disk when it has no row."""
-    resolved = await asyncio.to_thread(resolve_entry_paths, store.path, reference)
+    resolved = await anyio.to_thread.run_sync(
+        resolve_entry_paths, store.path, reference
+    )
 
-    return _entry_metadata_from_disk(resolved, None, origin="upload")
+    return entry_metadata_from_disk(resolved, None, origin="upload")
 
 
-def _build_entry_metadata(
+def build_entry_metadata(
     *,
     stem_path: str,
     description_path: str,
@@ -209,12 +214,16 @@ def _build_entry_metadata(
     )
 
 
-_REDISCOVERED_KINDS: dict[EntryProjection, tuple[EntryKind, EntryGeneratedBy]] = {
-    EntryProjection.MARKDOWN: ("user_markdown", "user"),
-    EntryProjection.IMAGE: ("image", "vision"),
-    EntryProjection.VIDEO: ("video", "vision"),
-    EntryProjection.CONVERTIBLE: ("convertible", "converter"),
-}
+_REDISCOVERED_KINDS: Mapping[EntryProjection, tuple[EntryKind, EntryGeneratedBy]] = (
+    MappingProxyType(
+        {
+            EntryProjection.MARKDOWN: ("user_markdown", "user"),
+            EntryProjection.IMAGE: ("image", "vision"),
+            EntryProjection.VIDEO: ("video", "vision"),
+            EntryProjection.CONVERTIBLE: ("convertible", "converter"),
+        }
+    )
+)
 """What a rediscovered entry's original says its description was produced by.
 
 The same routing :func:`~hivegent.workspace.prepare.prepare_upload` dispatches
@@ -224,7 +233,7 @@ original only when it reads back as ``image``.
 """
 
 
-def _entry_metadata_from_disk(
+def entry_metadata_from_disk(
     resolved: EntryPaths,
     existing: EntryMetadata | None,
     *,
@@ -243,7 +252,7 @@ def _entry_metadata_from_disk(
         if resolved.original_path is not None
         else _REDISCOVERED_KINDS[EntryProjection.MARKDOWN]
     )
-    return _build_entry_metadata(
+    return build_entry_metadata(
         stem_path=resolved.stem_path,
         description_path=resolved.description_path,
         original_path=resolved.original_path,
@@ -255,7 +264,7 @@ def _entry_metadata_from_disk(
     )
 
 
-async def _refresh_unchanged_entry(
+async def refresh_unchanged_entry(
     store: Workspace,
     state: db_documents.EntryState,
     current: EntryMetadata,

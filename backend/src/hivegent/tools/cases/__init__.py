@@ -9,10 +9,10 @@ memory.  A sidecar ``<name>.cbrkit.json`` is neither read nor written while the
 format of cbrkit's specifications still evolves, so reading a case base writes
 nothing.
 
-The submodules open and cache the case bases (:mod:`~hivegent.tools.cases.casebase`),
-rank them by example (:mod:`~hivegent.tools.cases.query`), render the hits
-(:mod:`~hivegent.tools.cases.render`), and offer the tools that search
-(:mod:`~hivegent.tools.cases.search`) and change (:mod:`~hivegent.tools.cases.plan`) them.
+The submodules open and cache the case bases (:mod:`~hivegent.tools.cases.casebase`)
+and offer the tools that search (:mod:`~hivegent.tools.cases.search`) and change
+(:mod:`~hivegent.tools.cases.plan`) them, both exar's ``case_base_tools`` over cbrkit
+systems, whose results exar renders as text.
 """
 
 from .casebase import (
@@ -22,14 +22,12 @@ from .casebase import (
     Bind,
     Bindings,
     CaseBase,
-    CaseBaseCache,
-    Limits,
+    CaseHost,
+    host_limits,
     open_case_base,
 )
-from .plan import CasePlanResult, maintain_case_base, retain_cases
-from .query import Query, parse_query, rank
-from .render import CaseMatch, SimilarCasesResult, match
-from .search import similar_cases
+from .plan import case_changes
+from .search import example, similar_cases
 
 __all__ = [
     "DECISION_MODEL",
@@ -38,17 +36,10 @@ __all__ = [
     "Bind",
     "Bindings",
     "CaseBase",
-    "CaseBaseCache",
-    "CaseMatch",
-    "CasePlanResult",
-    "Limits",
-    "Query",
-    "SimilarCasesResult",
-    "maintain_case_base",
-    "match",
+    "CaseHost",
+    "case_changes",
+    "example",
+    "host_limits",
     "open_case_base",
-    "parse_query",
-    "rank",
-    "retain_cases",
     "similar_cases",
 ]

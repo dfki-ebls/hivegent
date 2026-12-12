@@ -4,8 +4,8 @@ Shared clients are opened by the FastAPI lifespan and re-used by outbound
 callers so connection pooling pays for itself.
 The web client uses the SSRF-safe egress proxy, and exists only with one
 configured, while a trusted client
-connects directly to the origins of operator URLs from the settings and no
-other, reaching the hosts in ``network.unix_sockets`` over their unix socket.
+connects directly, or through the operator's proxy if one is set, to the
+origins of operator URLs from the settings and no other, reaching the hosts in ``network.unix_sockets`` over their unix socket.
 Pooling the web client is what keeps a research turn from paying a fresh
 CONNECT and TLS handshake per tool call.
 """
@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import httpx2
 from pydantic_ai.models import DEFAULT_HTTP_TIMEOUT, get_user_agent
 
-from .config import model_settings, settings
+from .config import model_settings
 from .lifespan import LifespanResource
 from .security import (
     OperatorUrl,
@@ -36,7 +36,7 @@ __all__ = [
 ]
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class _Clients:
     """The web client, none without a proxy, and the direct clients opened on demand per set of operator URLs."""
 
@@ -51,7 +51,7 @@ class _Clients:
 async def _open_clients() -> AsyncGenerator[_Clients]:
     """Open the web client now and close every client at the end."""
     network = model_settings.network
-    proxy_url = settings.security.egress_proxy_url
+    proxy_url = model_settings.security.egress_proxy_url
     timeout = httpx2.Timeout(
         timeout=DEFAULT_HTTP_TIMEOUT,
         connect=network.connect_timeout_seconds,
@@ -65,7 +65,7 @@ async def _open_clients() -> AsyncGenerator[_Clients]:
         web=None
         if proxy_url is None
         else create_safe_async_client(
-            policy=settings.security.web_policy(),
+            policy=model_settings.security.web_policy(),
             proxy_url=proxy_url,
             timeout=timeout,
             follow_redirects=True,
@@ -84,21 +84,11 @@ async def _open_clients() -> AsyncGenerator[_Clients]:
             await client.aclose()
 
 
-_shared = LifespanResource(
-    "Shared HTTP client", "shared_http_client_lifespan", _open_clients
-)
+_shared = LifespanResource("Shared HTTP client", _open_clients)
 
-
-@asynccontextmanager
-async def shared_http_client_lifespan() -> AsyncGenerator[None]:
-    """Open the process-wide safe HTTP clients for the duration of the context.
-
-    Owned by the FastAPI lifespan: opens before the app accepts requests
-    and closes after the last request has drained. Nested entries raise so
-    overlapping ownership shows up as a hard error instead of a leaked pool.
-    """
-    async with _shared.lifespan():
-        yield
+# Owned by the FastAPI lifespan, so the safe HTTP clients are open before the app
+# accepts requests and closed after the last request has drained.
+shared_http_client_lifespan = _shared.lifespan
 
 
 def create_trusted_http_client(
@@ -124,6 +114,7 @@ def create_trusted_http_client(
             host: str(path)
             for host, path in model_settings.network.unix_sockets.items()
         },
+        proxy_url=model_settings.security.operator_proxy_url,
         discovered=discovered,
     )
 

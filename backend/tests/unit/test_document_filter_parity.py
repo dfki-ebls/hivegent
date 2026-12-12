@@ -7,7 +7,7 @@ import pytest
 import sqlalchemy as sa
 
 from hivegent.db.documents import accessible_documents
-from hivegent.db.models import Document, EntryKind, GeneratedBy, Origin
+from hivegent.db.models import Document
 from hivegent.reach import Reach
 from hivegent.shared.formats import DOCUMENT_EXTENSION
 from hivegent.store import User, WorkspaceScope
@@ -54,9 +54,9 @@ def engine() -> Iterator[sa.Engine]:
                     {
                         "workspace_key": store.store_key,
                         "stem_path": stem,
-                        "entry_kind": EntryKind.USER_MARKDOWN,
-                        "origin": Origin.UPLOAD,
-                        "generated_by": GeneratedBy.USER,
+                        "entry_kind": "user_markdown",
+                        "origin": "upload",
+                        "generated_by": "user",
                         "pipeline": "test",
                         "line_count": 1,
                     }

@@ -8,7 +8,6 @@ It is built in full before the first byte is sent, so a failure is an
 error, never a truncated archive.
 """
 
-import asyncio
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -19,9 +18,12 @@ from tempfile import SpooledTemporaryFile
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from cbrkit.io import is_partial
-from pydantic_ai.messages import ModelMessage, ModelRequest
+import anyio
+import anyio.to_thread
+from exar.helpers import is_partial
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse
 
+from ..aio import both
 from ..config import settings
 from ..db.conversations import (
     OwnedConversation,
@@ -54,6 +56,7 @@ __all__ = [
     "build_export",
     "conversation_archive",
     "export_filename",
+    "generated_ids",
     "instruction_snapshots",
 ]
 
@@ -105,6 +108,30 @@ def instruction_snapshots(
     return snapshots
 
 
+def generated_ids(messages: Sequence[ModelMessage]) -> set[str]:
+    """Return the UI ids whose responses all come from a model run, which sets ``model_name``.
+
+    No import sets it, since a UI message has no field for it, so an imported
+    reply is never among them.
+    """
+    generated: set[str] = set()
+    unknown: set[str] = set()
+
+    for message in messages:
+        if (
+            not isinstance(message, ModelResponse)
+            or (message_id := ui_id(message)) is None
+        ):
+            continue
+
+        if message.model_name:
+            generated.add(message_id)
+        else:
+            unknown.add(message_id)
+
+    return generated - unknown
+
+
 async def conversation_archive(
     conversation: OwnedConversation,
 ) -> ConversationArchive | None:
@@ -112,26 +139,38 @@ async def conversation_archive(
 
     Its ``backend`` half carries the persisted messages and the system prompts
     they ran under, while ``frontend`` is left unset, since no browser state
-    speaks for it here.
+    speaks for it here.  Its provenance signs the messages the deployment
+    generated (:func:`generated_ids`), so none for a history that holds only imports.
     """
-    summary, loaded = await asyncio.gather(
+    summary, loaded = await both(
         load_conversation_summary(conversation), load_conversation(conversation)
     )
 
     if summary is None or loaded is None:
         return None
 
+    conversation_id = str(summary.id)
     server = ServerConversation(
-        id=str(summary.id),
+        id=conversation_id,
         title=summary.title,
         messages=dump_transcript(loaded.messages, loaded.deferred_tool_requests),
         instructions=instruction_snapshots(loaded.messages),
     )
 
     # Signed metadata is the machine-readable marking a container format
-    # carries (Code of Practice, Sub-measure 1.1.1).
+    # carries (Code of Practice, Sub-measure 1.1.1).  It vouches only for what
+    # this deployment generated, never for an imported message.
     if settings.transparency is not None:
-        server.provenance = sign_provenance(settings.transparency, server)
+        server = server.model_copy(
+            update={
+                "provenance": sign_provenance(
+                    settings.transparency,
+                    conversation_id,
+                    server.messages,
+                    generated_ids(loaded.messages),
+                )
+            }
+        )
 
     return ConversationArchive(backend=server)
 
@@ -178,8 +217,8 @@ async def _conversations(user: User, sources: ExportSources) -> dict[str, Path |
         folder = conversation.folder(settings.data_dir)
 
         for name in (TMP_FOLDER, TASKS_FOLDER):
-            members |= await asyncio.to_thread(
-                _files, folder / name, f"{prefix}/{name}"
+            members |= await anyio.to_thread.run_sync(
+                _files, folder / name, f"{prefix}/{name}", abandon_on_cancel=True
             )
 
     return members
@@ -190,7 +229,9 @@ async def _members(user: User, part: ExportPart, sources: ExportSources) -> _Mem
 
     match part:
         case ExportPart.DOCUMENTS:
-            return await asyncio.to_thread(_files, user.home.path, part)
+            return await anyio.to_thread.run_sync(
+                _files, user.home.path, part, abandon_on_cancel=True
+            )
         case ExportPart.CONVERSATIONS:
             return await _conversations(user, sources)
         case ExportPart.MEMORY:
@@ -198,7 +239,9 @@ async def _members(user: User, part: ExportPart, sources: ExportSources) -> _Mem
 
             return {} if memory is None else {"memory.md": memory}
         case ExportPart.SKILLS:
-            return await asyncio.to_thread(_files, library(scope).path, part)
+            return await anyio.to_thread.run_sync(
+                _files, library(scope).path, part, abandon_on_cancel=True
+            )
         case ExportPart.PREFERENCES:
             preferences = Preferences.stored(await sources.preferences(user.id))
 
@@ -231,7 +274,9 @@ async def build_export(
         if part in parts:
             members |= await _members(user, part, sources)
 
-    return await asyncio.to_thread(build_zip, partial(_write, members), ZIP_DEFLATED)
+    return await anyio.to_thread.run_sync(
+        build_zip, partial(_write, members), ZIP_DEFLATED
+    )
 
 
 def export_filename(parts: Collection[ExportPart]) -> str:

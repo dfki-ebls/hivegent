@@ -28,15 +28,18 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from uuid import UUID
 
+import anyio
+from anyio import TaskHandle
+from exar.helpers import task_group
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.ui.vercel_ai.request_types import UIMessage
 from pydantic_ai.ui.vercel_ai.response_types import BaseChunk, DoneChunk, ErrorChunk
 
+from .aio import background
 from .auth import Lease, leases, until_expiry
 from .db.conversations import OwnedConversation
 from .jobs import ConversationActivity, manager
 from .shared.l10n import Localized
-from .shared.tasks import cancel_and_drain
 from .store import User
 
 __all__ = ["Prepared", "Run", "Runs", "Settle", "runs"]
@@ -94,12 +97,14 @@ class Run:
     started: bool = False
     done: bool = False
     after: Callable[[], Awaitable[None]] | None = None
-    task: asyncio.Task[None] = field(init=False)
-    _changed: asyncio.Event = field(default_factory=asyncio.Event)
+    stopped: bool = False
+    task: TaskHandle[None] = field(init=False)
+    _driver: asyncio.Task[object] | None = None
+    _changed: anyio.Event = field(default_factory=anyio.Event)
 
     def _notify(self) -> None:
         self._changed.set()
-        self._changed = asyncio.Event()
+        self._changed = anyio.Event()
 
     def _push(self, chunk: BaseChunk) -> None:
         self.chunks.append(chunk)
@@ -117,18 +122,41 @@ class Run:
         which every request of the principal renews, and stops like a
         cancelled one once it lapsed.
         """
-        with leases.hold(self.principal) as lease:
-            watch = asyncio.create_task(self._stop_on_lapse(lease))
+        self._driver = driver = asyncio.current_task()
 
-            try:
-                await self._pump(prepare)
-            finally:
-                await cancel_and_drain(watch)
+        try:
+            with leases.hold(self.principal) as lease:
+                async with task_group() as group:
+                    _ = group.start_soon(self._stop_on_lapse, lease)
+                    await self._pump(prepare)
+                    group.cancel()
+        except asyncio.CancelledError:
+            # Absorbs its own stop, as `asyncio.timeout` absorbs its own
+            # cancellation, so only another one reaches the task group.
+            if not self.stopped or driver is None or driver.uncancel() > 0:
+                raise
+
+    def stop(self) -> None:
+        """Stop the turn, preparing or running, which then stores what it got to.
+
+        A running turn is stopped by a native cancellation of the task driving
+        it, as pydantic-ai's own `AgentRun.cancel` stops a run, since only that
+        has pydantic-ai record the response a stop cut off mid-stream.
+        """
+        if self.stopped or self.done:
+            return
+
+        self.stopped = True
+
+        if self._driver is None:
+            self.task.cancel()
+        else:
+            _ = self._driver.cancel()
 
     async def _stop_on_lapse(self, lease: Lease) -> None:
         await lease.lapse()
         logger.info("Chat turn stopped, since no request renewed its authorization")
-        _ = self.task.cancel()
+        self.stop()
 
     async def _pump(self, prepare: Awaitable[Prepared]) -> None:
         try:
@@ -222,7 +250,6 @@ class Runs:
     _runs: dict[OwnedConversation, Run] = field(
         default_factory=dict[OwnedConversation, Run]
     )
-    _after: set[asyncio.Task[None]] = field(default_factory=set[asyncio.Task[None]])
 
     def get(self, conversation: OwnedConversation) -> Run | None:
         """The turn of the conversation, preparing or running, if its user holds one."""
@@ -252,19 +279,22 @@ class Runs:
         """
         run = self._runs[conversation] = Run(message, principal, preemptible)
 
-        def finish(task: asyncio.Task[None]) -> None:
-            if self._runs.get(conversation) is run:
-                del self._runs[conversation]
+        async def pump() -> None:
+            ended = False
 
-            run.end()
+            try:
+                await run.pump(prepare)
+                ended = not run.stopped
+            finally:
+                if self._runs.get(conversation) is run:
+                    del self._runs[conversation]
 
-            if run.after is not None and not task.cancelled():
-                after = asyncio.create_task(_logged(run.after()))
-                self._after.add(after)
-                after.add_done_callback(self._after.discard)
+                run.end()
 
-        run.task = asyncio.create_task(run.pump(prepare))
-        run.task.add_done_callback(finish)
+                if run.after is not None and ended:
+                    _ = background.start(_follow(run.after))
+
+        run.task = background.start(pump())
         manager.publish(
             conversation.owner,
             ConversationActivity(conversation_id=conversation.id, kind="turn"),
@@ -286,7 +316,7 @@ class Runs:
     async def cancel(self, conversation: OwnedConversation) -> None:
         """Stop the turn of the conversation, if any, once it stored what it got to."""
         if (run := self.get(conversation)) is not None:
-            await _stop([run.task])
+            await _stop([run])
 
     def running(self, user: User) -> set[UUID]:
         """The ids of *user*'s conversations with a turn, preparing or running."""
@@ -294,27 +324,27 @@ class Runs:
 
     async def cancel_all(self, user: User) -> None:
         """Stop every turn of *user*, once each stored what it got to."""
-        await _stop([run.task for c, run in self._runs.items() if c.owner == user.id])
+        await _stop([run for c, run in self._runs.items() if c.owner == user.id])
 
     async def aclose(self) -> None:
-        """Stop every turn once each stored what it got to, and the work after the ended ones."""
-        await _stop([run.task for run in self._runs.values()])
-        await _stop(list(self._after))
+        """Stop every turn once each stored what it got to."""
+        await _stop(list(self._runs.values()))
 
 
-async def _logged(work: Awaitable[None]) -> None:
-    """Await *work*, whose failure is only logged, since the turn it follows already ended."""
+async def _follow(after: Callable[[], Awaitable[None]]) -> None:
+    """Run the work after a turn, whose failure is only logged, since the turn it follows already ended."""
     try:
-        await work
+        await after()
     except Exception:
         logger.warning("Work after a chat turn failed", exc_info=True)
 
 
-async def _stop(stopped: list[asyncio.Task[None]]) -> None:
-    for task in stopped:
-        _ = task.cancel()
+async def _stop(stopped: list[Run]) -> None:
+    for run in stopped:
+        run.stop()
 
-    _ = await asyncio.gather(*stopped, return_exceptions=True)
+    for run in stopped:
+        await run.task.wait()
 
 
 runs = Runs()

@@ -1,9 +1,9 @@
 """The models created for OpenAI-compatible endpoints: their streaming and their profiles."""
 
-from typing import Any, cast
-
 import httpx2
 import pytest
+from openai import AsyncOpenAI, AsyncStream
+from openai.types.chat import ChatCompletionChunk
 from openai.types.chat.chat_completion_chunk import (
     Choice,
     ChoiceDelta,
@@ -11,6 +11,7 @@ from openai.types.chat.chat_completion_chunk import (
     ChoiceDeltaToolCallFunction,
 )
 from pydantic import SecretStr
+from pydantic_ai._utils import PeekableAsyncStream
 from pydantic_ai.messages import PartStartEvent, TextPart, ToolCallPart
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -18,15 +19,24 @@ from pydantic_ai.profiles import InlineDefsJsonSchemaTransformer
 from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 from pydantic_ai.tools import ToolDefinition
 
+from hivegent import llm
 from hivegent.config.llm import (
     InferenceProvider,
     LlmProviderSettings,
     ModelFamily,
 )
-from hivegent.llm import create_openai_chat_model
+from hivegent.llm_config import LlmConfig
 from hivegent.security import OperatorUrl
 
 BASE_URL = OperatorUrl("http://llm.test/v1")
+
+
+@pytest.fixture(autouse=True)
+def _client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build every model on a client of its own, outside the shared ones of a server."""
+    monkeypatch.setattr(
+        llm, "get_trusted_http_client", lambda _url: httpx2.AsyncClient()
+    )
 
 
 def _model(
@@ -35,16 +45,17 @@ def _model(
     family: ModelFamily | None = None,
     context_window: int | None = None,
 ) -> OpenAIChatModel:
-    return create_openai_chat_model(
-        model,
-        LlmProviderSettings(
-            base_url=BASE_URL,
-            api_key=SecretStr("test"),
-            inference_provider=provider,
-        ),
-        family=family,
-        context_window=context_window,
-        http_client=httpx2.AsyncClient(),
+    return llm.model_from_config(
+        LlmConfig(
+            model=model,
+            provider=LlmProviderSettings(
+                base_url=BASE_URL,
+                api_key=SecretStr("test"),
+                inference_provider=provider,
+            ),
+            family=family,
+            context_window=context_window,
+        )
     )
 
 
@@ -55,11 +66,16 @@ def _choice(delta: ChoiceDelta) -> Choice:
 def test_content_after_tool_call_starts_a_new_text_part() -> None:
     """vLLM's parser returns to content mode after ``</tool_call>``, which must stay an ordered part stream."""
     model = _model("test-model", InferenceProvider.VLLM)
+    stream = AsyncStream(
+        cast_to=ChatCompletionChunk,
+        response=httpx2.Response(200),
+        client=AsyncOpenAI(api_key="test"),
+    )
     response = model._streamed_response_cls(
         model_request_parameters=ModelRequestParameters(),
         _model_name=model.model_name,
         _model_profile=model.profile,
-        _response=cast(Any, None),
+        _response=PeekableAsyncStream(stream),
         _provider_name="test",
         _model_id_namespace="test",
         _provider_url=BASE_URL,

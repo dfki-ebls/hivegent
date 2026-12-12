@@ -6,16 +6,18 @@ items of one changeset apply at once, and a failure anywhere restores every
 file and commits no row.  The SQL layer is the shared in-memory fake.
 """
 
-import asyncio
 import os
 import threading
 import time
 from collections.abc import Mapping
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
+import anyio
+import anyio.to_thread
 import pytest
 from cbrkit.io import COMPANION_SUFFIXES
 from exar.memory import digest
@@ -39,6 +41,7 @@ from hivegent.tools.changes import (
     PathMove,
     WorkspaceChanged,
     Write,
+    WriteApproval,
 )
 from hivegent.tools.changeset import stage_changes
 from hivegent.tools.entries import (
@@ -56,7 +59,7 @@ _PARK = ".changeset-park/"
 _GROUP = "@team/"
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class Ws:
     """A personal and a group workspace on disk, one gateway over both, and the fake rows."""
 
@@ -385,35 +388,65 @@ async def test_a_cancelled_wipe_runs_to_completion(
     from hivegent.workspace import directories, paths
 
     ws.put({"doc.md": "body"})
-    parking, parked = threading.Event(), threading.Event()
+    parking = threading.Event()
     deleted: list[Workspace] = []
-    remove = paths._Journal.remove
+    remove = paths.Journal.remove
 
-    def slow_remove(self: paths._Journal, live: Path) -> None:
+    def slow_remove(self: paths.Journal, live: Path) -> None:
         parking.set()
         # Outlives the cancel, as a thread cannot be interrupted.
         time.sleep(0.2)
         remove(self, live)
-        parked.set()
 
     async def delete(store: Workspace, *, s: object) -> None:
         _ = s
         deleted.append(store)
 
-    monkeypatch.setattr(paths._Journal, "remove", slow_remove)
+    monkeypatch.setattr(paths.Journal, "remove", slow_remove)
     monkeypatch.setattr(directories, "delete_workspace", delete)
-    task = asyncio.create_task(directories.delete_all(ws.store))
-    _ = await asyncio.to_thread(parking.wait)
-    _ = task.cancel()
 
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    _ = await asyncio.to_thread(parked.wait)
+    async with anyio.create_task_group() as group:
+        _ = group.start_soon(directories.delete_all, ws.store)
+        _ = await anyio.to_thread.run_sync(parking.wait)
+        group.cancel_scope.cancel()
 
     assert deleted == [ws.store]
     assert ws.tree() == {}
     assert not any(ws.root.parent.glob(".stage-*"))
+
+
+async def test_a_write_racing_a_wipe_lands_after_it(
+    ws: Ws, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wipe holds the locks of its roots until its rows are changed, so a write waits for all of it."""
+    from hivegent.workspace import directories, paths
+
+    ws.put({"doc.md": "body"})
+    parking, release = threading.Event(), threading.Event()
+    remove = paths.Journal.remove
+
+    def held_remove(self: paths.Journal, live: Path) -> None:
+        parking.set()
+        _ = release.wait()
+        remove(self, live)
+
+    async def delete(store: Workspace, *, s: object) -> None:
+        _ = store, s
+
+    monkeypatch.setattr(paths.Journal, "remove", held_remove)
+    monkeypatch.setattr(directories, "delete_workspace", delete)
+
+    async with anyio.create_task_group() as group:
+        _ = group.start_soon(directories.delete_all, ws.store)
+        _ = await anyio.to_thread.run_sync(parking.wait)
+        _ = group.start_soon(ws.apply, Write("~/new.md", "written"))
+        await anyio.sleep(0.2)
+
+        assert not (ws.root / "new.md").exists()
+
+        release.set()
+
+    assert ws.tree() == {"new.md": "written"}
 
 
 async def test_a_failed_row_change_restores_every_file(layout: Ws) -> None:
@@ -456,7 +489,13 @@ async def test_staged_directories_reject_changed_contents_or_kind(
     change: Literal["add", "edit", "replace"],
 ) -> None:
     root = SearchPath.of(path=layout.root, target=user_store.scope.prefix, implied=True)
-    mount = WorkspaceOS(paths=(root,), writable=(root,), environ={}, limits=LIMITS)
+    mount = WorkspaceOS(
+        paths=(root,),
+        writable=(root,),
+        environ={},
+        limits=LIMITS,
+        folder_max_chars=LIMITS.max_chars,
+    )
     directory = WORKSPACE_MOUNT / "~/dir"
 
     if operation == "delete":
@@ -487,6 +526,22 @@ async def test_staged_directories_reject_changed_contents_or_kind(
     assert layout.index.outcomes == []
 
 
+async def test_approval_binds_to_the_files_it_deletes(layout: Ws) -> None:
+    changeset = Changeset((_delete("a.md"),))
+    approved = (await layout.gateway.plan(changeset)).summary.fingerprint
+    approval = WriteApproval(uuid4(), int(time.time()) + 60, approved)
+    (layout.root / "a.md").unlink()
+    (layout.root / "a.md").write_text("replaced after approval")
+
+    assert (await layout.gateway.plan(changeset)).summary.fingerprint != approved
+
+    with pytest.raises(ChangeRefused) as exc:
+        await layout.gateway.apply(changeset, approval)
+
+    assert exc.value.status_code == 409
+    assert (layout.root / "a.md").exists()
+
+
 async def test_plan_summarizes_what_a_person_approves(layout: Ws) -> None:
     layout.put({"b.pdf": b"%PDF"})
 
@@ -499,7 +554,8 @@ async def test_plan_summarizes_what_a_person_approves(layout: Ws) -> None:
         CreateDir("~/empty"),
     )
 
-    assert planned.summary == ChangesetSummary(
+    assert replace(planned.summary, fingerprint="") == ChangesetSummary(
+        "",
         creates=(
             FileDiff("~/new.md", "--- /dev/null\n+++ ~/new.md\n@@ -0,0 +1 @@\n+x\n"),
         ),

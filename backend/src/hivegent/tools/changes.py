@@ -15,9 +15,11 @@ the workspace, and :mod:`hivegent.workspace.changeset` plans and applies them.
 import difflib
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
-from uuid import uuid4
+from uuid import UUID
 
+from exar.helpers import new_id
 from pydantic import Field
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 
 from .entries import ContentStat, TreeStat
 
@@ -40,6 +42,7 @@ __all__ = [
     "TextEdit",
     "WorkspaceChanged",
     "Write",
+    "WriteApproval",
     "WriteMode",
     "capped_diff",
 ]
@@ -57,6 +60,15 @@ class ChangeRefused(Exception):
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+
+
+@pydantic_dataclass(slots=True, frozen=True)
+class WriteApproval:
+    """A single-use approval for a particular resolved workspace mutation, validated at construction."""
+
+    nonce: UUID
+    expires_at: int
+    fingerprint: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
 type WriteMode = Literal["replace", "create", "append", "prepend"]
@@ -290,7 +302,7 @@ class WorkspaceChanged:
     scopes: tuple[str, ...]
     moves: tuple[PathMove, ...] = ()
     deletes: tuple[str, ...] = ()
-    id: str = field(default_factory=lambda: uuid4().hex, compare=False)
+    id: str = field(default_factory=new_id, compare=False)
     type: Literal["workspace-changed"] = "workspace-changed"
 
 
@@ -299,6 +311,10 @@ class ChangesetSummary:
     """What a changeset does, as a person approving it reads it.
 
     Attributes:
+        fingerprint: The digest of the new content and of the stamps of the
+            files the changes replace, move, or delete, which the capped
+            diffs and the paths below do not pin, so an approval bound to
+            the summary holds only for those very files.
         creates: The new files with their capped diffs.
         updates: The changed files with their capped diffs.
         moves: The moved files and directories, as a commit reports them.
@@ -308,6 +324,7 @@ class ChangesetSummary:
             :attr:`Changeset.reasons`.
     """
 
+    fingerprint: str
     creates: tuple[FileDiff, ...] = ()
     updates: tuple[FileDiff, ...] = ()
     moves: tuple[PathMove, ...] = ()
@@ -319,7 +336,7 @@ class ChangesetSummary:
         """One line per change, in the order a model reads them back.
 
         >>> move = PathMove("~/a.md", "~/b.md", replaces=True)
-        >>> ChangesetSummary(moves=(move,)).lines()
+        >>> ChangesetSummary("", moves=(move,)).lines()
         ['- move ~/a.md -> ~/b.md (replaces it)']
         """
         return [

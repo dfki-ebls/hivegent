@@ -42,15 +42,15 @@ is a write of the text and a removal, while one within a root is a rename.
 
 import errno
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from stat import S_ISDIR, S_ISREG
 from typing import Any, NamedTuple, NoReturn, TypeGuard, override
 
+from exar.errors import Retry
 from exar.memory.mounts import entry_stat, targets
-from exar.text import NOT_TEXT_REASON, decode
-from exar.tools import Retry
+from exar.text import NOT_TEXT_REASON, decode, nfc
 from exar.tools.common import (
     DEFAULT_EXCLUDE_DIRS,
     MAX_DOCUMENT_CHARS,
@@ -65,7 +65,6 @@ from pydantic_monty import (
 from pydantic_monty.os_access import path_from_arg
 
 from ..shared.formats import BINARY_WRITE_REASON, writes_as_text
-from ..shared.text import normalize_unicode
 from .base import (
     CommitPolicy,
     Direct,
@@ -92,6 +91,7 @@ from .entries import (
 
 __all__ = [
     "MOUNT_STUB",
+    "NODE_CHARS",
     "WORKSPACE_MOUNT",
     "ChangesetLimits",
     "Deleted",
@@ -210,6 +210,108 @@ class Dir:
 type Node = Text | Ref | Deleted | Dir
 """What the overlay records for one canonical path."""
 
+NODE_CHARS = 256
+"""What a staged file or directory costs a folder root beside its text, in characters.
+
+An empty node holds no text and still takes memory, so a program staging
+thousands of them reaches the quota as it would with their keys and records.
+"""
+
+
+def _cost(node: Node | None) -> int:
+    """The characters a folder root holds for *node*, none for what the disk holds unchanged."""
+    match node:
+        case Text(length=length):
+            return length + NODE_CHARS
+        case Dir() | Ref() | Deleted():
+            return NODE_CHARS
+        case _:
+            return 0
+
+
+class _Nodes(MutableMapping[str, Node]):
+    """The nodes by canonical path, also by the directory each is in, so a directory lists its nodes without a scan of the others.
+
+    It also counts the :attr:`held` characters of the nodes *counted* admits,
+    which are the folder roots', and refuses staging more than *max_held*.
+    A node changing its own length goes through :meth:`resize`.
+    """
+
+    def __init__(self, max_held: int, counted: Callable[[str], bool]) -> None:
+        self._nodes: dict[str, Node] = {}
+        self._in: dict[str, dict[str, None]] = {}
+        self._max_held = max_held
+        self._counted = counted
+        self.held = 0
+
+    def _change(self, key: str, chars: int) -> int:
+        """The characters of a change at *key* the quota counts."""
+        return chars if chars and self._counted(key) else 0
+
+    def _reserve(self, key: str, chars: int) -> None:
+        """Count *chars* more held, fewer when negative, refusing more than the quota."""
+        if chars > 0 and self.held + chars > self._max_held:
+            raise MemoryError(
+                f"Writing '{key}' takes this program past the "
+                f"{self._max_held} characters its folders may hold at once. "
+                "Remove what it no longer needs first."
+            )
+
+        self.held += chars
+
+    def stage(self, key: str, nodes: Mapping[str, Node]) -> None:
+        """Set *nodes* together, or none of them when *key*, which names them, passes the quota."""
+        self._reserve(
+            key,
+            sum(
+                self._change(path, _cost(node) - _cost(self._nodes.get(path)))
+                for path, node in nodes.items()
+            ),
+        )
+
+        for path, node in nodes.items():
+            self._nodes[path] = node
+            self._in.setdefault(str(PurePosixPath(path).parent), {})[path] = None
+
+    def resize(self, key: str, text: Text, length: int) -> None:
+        """Set the *length* of *text*, staged at *key*, refusing growth past the quota."""
+        self._reserve(key, self._change(key, length - text.length))
+        text.length = length
+
+    @override
+    def __getitem__(self, key: str) -> Node:
+        return self._nodes[key]
+
+    @override
+    def __setitem__(self, key: str, value: Node) -> None:
+        self.stage(key, {key: value})
+
+    @override
+    def __delitem__(self, key: str) -> None:
+        self._reserve(key, -self._change(key, _cost(self._nodes[key])))
+        del self._nodes[key]
+        parent = str(PurePosixPath(key).parent)
+        del self._in[parent][key]
+
+        if not self._in[parent]:
+            del self._in[parent]
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._nodes)
+
+    @override
+    def __len__(self) -> int:
+        return len(self._nodes)
+
+    def children(self, directory: str) -> list[tuple[str, Node]]:
+        """The nodes directly in *directory* by their names."""
+        return [
+            (PurePosixPath(key).name, self._nodes[key])
+            for key in self._in.get(directory, ())
+        ]
+
+
 type _View = Text | Dir | Entry | None
 """What a path is in the program's view: staged text, a new directory, the disk, or nothing."""
 
@@ -232,6 +334,41 @@ class ChangesetLimits:
     max_operations: int
     max_deletes: int
     max_chars: int
+
+
+@dataclass(slots=True)
+class _Tally:
+    """What a program changed so far in the roots its :attr:`limits` bound."""
+
+    limits: ChangesetLimits
+    touched: set[str] = field(default_factory=set)
+    deletes: int = 0
+    written: int = 0
+
+    def charge(self, key: str, *, deleting: bool, chars: int) -> None:
+        """Count a change to *key*, and the *chars* it writes, refusing one past the limits."""
+        if key not in self.touched and len(self.touched) >= self.limits.max_operations:
+            raise PermissionError(
+                f"Changing '{key}' takes this program past the "
+                f"{self.limits.max_operations} paths one run may change. Change "
+                "fewer at once and run again for the rest."
+            )
+
+        if deleting and self.deletes >= self.limits.max_deletes:
+            raise PermissionError(
+                f"Removing '{key}' takes this program past the "
+                f"{self.limits.max_deletes} deletions one run may make."
+            )
+
+        if self.written + chars > self.limits.max_chars:
+            raise MemoryError(
+                f"Writing '{key}' takes this program past the "
+                f"{self.limits.max_chars} characters one run may write."
+            )
+
+        self.touched.add(key)
+        self.deletes += int(deleting)
+        self.written += chars
 
 
 def _resolve(
@@ -272,7 +409,7 @@ def _text(path: VirtualPath) -> str:
     since macOS hands out decomposed filenames while a program can only spell
     precomposed ones.
     """
-    return normalize_unicode(str(path_from_arg(path)))
+    return nfc(str(path_from_arg(path)))
 
 
 def _ancestors(key: str) -> list[str]:
@@ -315,6 +452,16 @@ class WorkspaceOS(AbstractOS):
     limits: ChangesetLimits
     """What the gated roots may be changed by one program."""
 
+    folder_max_chars: int
+    """The characters the folder roots (``/tmp``) may hold at once, such as the folder's own quota.
+
+    The overlay holds every change in memory until the run ends, so this bounds
+    what it holds of a folder as it is written, each file and directory counting
+    :data:`NODE_CHARS` beside its text, while a rewrite or removal gives
+    back what it held.  A folder commits no changeset, so the :attr:`limits` of
+    one leave it alone.
+    """
+
     writable: tuple[SearchPath, ...] = ()
     """Roots this run may change, narrower than the roots above.
 
@@ -333,7 +480,7 @@ class WorkspaceOS(AbstractOS):
     every one of them moved the server's peak RSS by a megabyte.
     """
 
-    nodes: dict[str, Node] = field(default_factory=dict)
+    nodes: _Nodes = field(init=False)
     """The program's changes, by canonical path, consulted before the disk."""
 
     bases: dict[str, ContentStat | TreeStat] = field(default_factory=dict)
@@ -347,9 +494,7 @@ class WorkspaceOS(AbstractOS):
     A directory change records the entire tree to detect edits to its contents.
     """
 
-    written: int = 0
-    touched: set[str] = field(default_factory=set)
-    deletes: int = 0
+    gated: _Tally = field(init=False)
     listings: dict[Path, Sequence[str]] = field(default_factory=dict)
     """The disk's directory listings, read once per run."""
     entries: dict[str, Entry | None] = field(default_factory=dict)
@@ -357,6 +502,10 @@ class WorkspaceOS(AbstractOS):
 
     The disk is a snapshot for the program, which changes it only once it ran.
     """
+
+    def __post_init__(self) -> None:
+        self.gated = _Tally(self.limits)
+        self.nodes = _Nodes(self.folder_max_chars, self._is_direct)
 
     # -- addressing -----------------------------------------------------
 
@@ -502,20 +651,19 @@ class WorkspaceOS(AbstractOS):
         ``a.md`` opens the ``A.md`` the program created, and one file keeps one
         key in the overlay.
         """
-        parent = None
+        live: list[str] = []
 
         for sp in self.paths:
             if directory.is_relative_to(sp.path):
                 local = directory.relative_to(sp.path).as_posix()
-                parent = sp.mount.render("" if local == "." else local)
+                live = [
+                    name
+                    for name, node in self.nodes.children(
+                        sp.mount.render("" if local == "." else local)
+                    )
+                    if not isinstance(node, Deleted)
+                ]
                 break
-
-        live = [
-            PurePosixPath(key).name
-            for key, node in self.nodes.items()
-            if not isinstance(node, Deleted)
-            and str(PurePosixPath(key).parent) == parent
-        ]
 
         return [*live, *self.listdir(directory)]
 
@@ -634,16 +782,11 @@ class WorkspaceOS(AbstractOS):
                     )
                 )
 
-        for candidate, node in self.nodes.items():
-            pure = PurePosixPath(candidate)
-
-            if str(pure.parent) != key:
-                continue
-
+        for name, node in self.nodes.children(key):
             if isinstance(node, Deleted):
-                names.discard(pure.name)
+                names.discard(name)
             else:
-                names.add(pure.name)
+                names.add(name)
 
         return names
 
@@ -862,39 +1005,21 @@ class WorkspaceOS(AbstractOS):
 
         return sp.mount.render(local)
 
+    def _is_direct(self, key: str) -> bool:
+        return isinstance(self.policy(key), Direct)
+
     def _charge(self, key: str, *, deleting: bool = False, chars: int = 0) -> None:
-        """Count a change to *key*, and the *chars* it writes, against the run's limits.
+        """Count a change to *key*, and the *chars* it writes, against the limits of a gated root."""
+        if not self._is_direct(key):
+            self.gated.charge(key, deleting=deleting, chars=chars)
 
-        Only a gated root has them, while ``/tmp`` answers to its own quota.
+    def _missing_dirs(self, key: str) -> list[str]:
+        """The directories above *key* the gateway will create, nearest first, nothing staged.
+
+        Raises:
+            NotADirectoryError: For a file above *key*.
+            FileExistsError: For a document this program removed above it.
         """
-        if isinstance(self.policy(key), Direct):
-            return
-
-        if key not in self.touched and len(self.touched) >= self.limits.max_operations:
-            raise PermissionError(
-                f"Changing '{key}' takes this program past the "
-                f"{self.limits.max_operations} paths one run may change. Change "
-                "fewer at once and run again for the rest."
-            )
-
-        if deleting and self.deletes >= self.limits.max_deletes:
-            raise PermissionError(
-                f"Removing '{key}' takes this program past the "
-                f"{self.limits.max_deletes} deletions one run may make."
-            )
-
-        if self.written + chars > self.limits.max_chars:
-            raise MemoryError(
-                f"Writing '{key}' takes this program past the "
-                f"{self.limits.max_chars} characters one run may write."
-            )
-
-        self.touched.add(key)
-        self.deletes += int(deleting)
-        self.written += chars
-
-    def _make_parents(self, key: str) -> None:
-        """Create every missing directory above *key*, the way the gateway will."""
         missing: list[str] = []
 
         for parent in _ancestors(key):
@@ -906,12 +1031,12 @@ class WorkspaceOS(AbstractOS):
             if view is not None:
                 raise _os_error(NotADirectoryError, errno.ENOTDIR, parent)
 
+            self._check_new_dir(parent)
             missing.append(parent)
 
-        for parent in missing:
-            self._new_dir(parent)
+        return missing
 
-    def _new_dir(self, key: str) -> None:
+    def _check_new_dir(self, key: str) -> None:
         if isinstance(self.nodes.get(key), Deleted):
             underlying = self.lookup(key, below=True)
 
@@ -921,7 +1046,16 @@ class WorkspaceOS(AbstractOS):
                     "cannot replace it in the same run."
                 )
 
-        self.nodes[key] = Dir()
+    def _stage_parents(
+        self, key: str, missing: Sequence[str], leaf: Node | None = None
+    ) -> None:
+        """Stage the directories *missing* above *key*, with its *leaf* if any, all or none within the quota."""
+        staged: dict[str, Node] = dict.fromkeys(missing, Dir())
+
+        if leaf is not None:
+            staged[key] = leaf
+
+        self.nodes.stage(key, staged)
 
     def _vacate(self, key: str) -> None:
         """Remove *key* from the view, recording a deletion only where the disk has it."""
@@ -964,21 +1098,19 @@ class WorkspaceOS(AbstractOS):
                 f"hold at most {self.max_document_chars}."
             )
 
+        missing = [] if isinstance(node, Text) else self._missing_dirs(key)
         self._charge(key, chars=len(data))
 
-        if not isinstance(node, Text):
-            self._make_parents(key)
+        if isinstance(node, Text):
+            self.nodes.resize(key, node, length)
+        else:
+            origin = node.origin if isinstance(node, Ref) else None
+            self._stage_parents(key, missing, Text(view.chunks, origin, length))
 
         if append:
             view.chunks.append(data)
         else:
             view.chunks[:] = [data]
-
-        view.length = length
-
-        if view is not node:
-            origin = node.origin if isinstance(node, Ref) else None
-            self.nodes[key] = Text(view.chunks, origin, view.length)
 
         return len(data)
 
@@ -1018,10 +1150,11 @@ class WorkspaceOS(AbstractOS):
         if not parents and above and self.lookup(above[0]) is None:
             raise _os_error(FileNotFoundError, errno.ENOENT, above[0])
 
+        self._check_new_dir(key)
+        missing = self._missing_dirs(key)
         # Only the leaf is charged, since staging spells its parents with it.
         self._charge(key)
-        self._make_parents(key)
-        self._new_dir(key)
+        self._stage_parents(key, missing, Dir())
 
     @override
     def path_unlink(self, path: PurePosixPath) -> None:
@@ -1084,7 +1217,7 @@ class WorkspaceOS(AbstractOS):
             )
 
         source, destination = self._target(path), self._target(target)
-        direct = {isinstance(self.policy(end), Direct) for end in (source, destination)}
+        direct = {self._is_direct(end) for end in (source, destination)}
 
         if len(direct) > 1:
             self._copy(path, target, source, destination)
@@ -1121,7 +1254,7 @@ class WorkspaceOS(AbstractOS):
         if replaced is not None:
             self._charge(destination, deleting=isinstance(replaced, Entry))
 
-        self._make_parents(destination)
+        self._stage_parents(destination, self._missing_dirs(destination))
 
         if is_dir:
             for key in [key for key in self.nodes if is_below(key, source)]:

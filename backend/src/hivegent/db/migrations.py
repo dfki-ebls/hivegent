@@ -11,12 +11,13 @@ handles both CLI revisions and runtime upgrades, and
 database.
 """
 
-import asyncio
 import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final, TypedDict
 
+import anyio
+import anyio.to_thread
 import sqlalchemy as sa
 from alembic import command
 from alembic.autogenerate import compare_metadata
@@ -58,7 +59,7 @@ async def apply_migrations() -> None:
     Runs in a worker thread because Alembic's command API is synchronous.
     """
     logger.info("Applying database migrations")
-    await asyncio.to_thread(command.upgrade, build_alembic_config(), "head")
+    await anyio.to_thread.run_sync(command.upgrade, build_alembic_config(), "head")
 
 
 _RECONCILED = frozenset({Chunk.embedding.key, Chunk.tsv.key})

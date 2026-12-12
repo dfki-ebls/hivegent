@@ -48,6 +48,11 @@ class ComputeSettings(Section):
     before its worker is killed and replaced, so a hanging converter never pins a worker,
     and ``worker_max_tasks`` the tasks a worker runs before it is replaced against leaks,
     each ``None`` for unlimited.
+    ``worker_max_memory_bytes`` caps the address space of a worker on Linux (``RLIMIT_AS``),
+    past which an allocation fails, unlimited by default since torch and CUDA reserve far more
+    address space than they use.
+    It counts virtual address space, not resident memory, so set it to 8 GiB or more
+    with CPU torch or docling, and leave it unset with CUDA, whose reservations exceed any useful cap.
     ``light_processes`` sizes the pool of the cheap pipelines, one thread each
     (see `hivegent.pipelines.LIGHT_POOL`).
     """
@@ -57,6 +62,7 @@ class ComputeSettings(Section):
     worker_processes: int = Field(default=1, ge=1)
     task_timeout_seconds: PositiveFloat | None = 1800.0
     worker_max_tasks: PositiveInt | None = 200
+    worker_max_memory_bytes: PositiveInt | None = None
     light_processes: PositiveInt = 2
     device: Device = "cpu"
 
@@ -154,14 +160,15 @@ class JobSettings(Section):
     worker pool stays busy while documents wait on remote models.
     ``retain_seconds`` is how long a finished job
     stays visible before it is pruned; ``queue_maxsize`` bounds each subscriber's
-    snapshot queue so a stalled SSE consumer cannot leak memory.
+    snapshot queue so a stalled SSE consumer cannot leak memory, at least one
+    event, since a feed without a buffer could not seed its snapshot.
     ``max_owner_jobs`` and ``max_owner_spool_bytes`` bound the unfinished upload
     jobs of one user and the bytes they hold spooled on disk, refusing more with 429.
     """
 
     max_concurrency: PositiveInt = 4
     retain_seconds: float = 3600.0
-    queue_maxsize: int = 1024
+    queue_maxsize: PositiveInt = 1024
     max_owner_jobs: PositiveInt = 20
     max_owner_spool_bytes: PositiveInt = 2 * 1024 * 1024 * 1024  # 2 GiB
 
@@ -178,7 +185,15 @@ class IsolationSettings(Section):
     per crash-prone native call (pdfium paging, video sampling) and torn down when it
     returns.  ``timeout_seconds`` is the per-call wall-clock limit before the
     worker is killed and the call fails as unreadable input.
+    ``max_memory_bytes`` caps the address space of a worker on Linux (``RLIMIT_AS``),
+    so a decompression bomb fails as unreadable input instead of exhausting the host,
+    sized for the default ``limits.max_image_pixels``: an RGBA copy of 400 million
+    pixels takes 1.6 GB, and decoding holds a few at once.
+    Pillow still decodes an image up to twice that limit, 3.2 GB as RGBA, so raise
+    the cap together with the limit.
+    ``None`` is unlimited.
     """
 
     max_workers: int = Field(default=2, ge=1)
     timeout_seconds: float = 60.0
+    max_memory_bytes: PositiveInt | None = 8 * 1024 * 1024 * 1024  # 8 GiB

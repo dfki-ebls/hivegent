@@ -23,6 +23,7 @@ from uuid import UUID, uuid5
 from zipfile import ZipFile
 
 import exar.eval
+from exar.pydantic_ai import decide
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from pydantic import (
@@ -40,6 +41,7 @@ from pydantic import (
     model_validator,
 )
 from pydantic.alias_generators import to_camel
+from pydantic_ai.models import Model
 from pydantic_evals import Case, Dataset
 from pydantic_evals.evaluators import Evaluator
 
@@ -824,7 +826,7 @@ def build_archive(
 
 
 def evaluators(
-    annotation: Annotation, /, model: exar.eval.JudgeModel | None = None
+    annotation: Annotation, /, model: Model | None = None
 ) -> tuple[Evaluator[str, str, Annotation], ...]:
     """The evaluators of an annotation, its key facts and with a model also its answerability."""
     facts = exar.eval.KeyFacts(
@@ -832,7 +834,7 @@ def evaluators(
             exar.eval.KeyFact(text=fact.text, importance=fact.importance)
             for fact in annotation.key_facts
         ],
-        model=model,
+        decide=None if model is None else decide(model, list[int]),
     )
 
     if model is None:
@@ -840,12 +842,15 @@ def evaluators(
 
     return (
         facts,
-        exar.eval.AnswerabilityJudge(expected=annotation.answerability, model=model),
+        exar.eval.AnswerabilityJudge(
+            expected=annotation.answerability,
+            decide=decide(model, exar.eval.Answerability),
+        ),
     )
 
 
 def load(
-    source: Path | IO[bytes], /, *, model: exar.eval.JudgeModel | None = None
+    source: Path | IO[bytes], /, *, model: Model | None = None
 ) -> Dataset[str, str, Annotation]:
     """Loads the annotations of a RAGold archive as a dataset named after its project.
 
@@ -855,7 +860,7 @@ def load(
 
     Args:
         source: The zip archive.
-        model: The pydantic-ai model of the judges, without one key facts are matched as substrings.
+        model: The pydantic-ai model of the decisions, without one key facts are matched as substrings.
     """
     with ZipFile(source) as archive:
         data = Archive.model_validate_json(archive.read("annotations.json"))

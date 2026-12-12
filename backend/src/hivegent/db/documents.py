@@ -18,7 +18,14 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..metadata import ChunkData, DocumentMetadata, EntryMetadata
+from ..metadata import (
+    ChunkData,
+    DocumentMetadata,
+    EntryGeneratedBy,
+    EntryKind,
+    EntryMetadata,
+    EntryOrigin,
+)
 from ..reach import Reach
 from ..shared.formats import DOCUMENT_EXTENSION, media_type
 from ..store import Workspace
@@ -30,13 +37,7 @@ from ..tools.entries import (
 from ..types import FilterEntry
 from ._common import affected_rows, stem_subtree_filter
 from .engine import session
-from .models import (
-    Chunk,
-    Document,
-    EntryKind,
-    GeneratedBy,
-    Origin,
-)
+from .models import Chunk, Document
 from .workspaces import ensure_workspace
 
 __all__ = [
@@ -160,15 +161,15 @@ def _writable_key(store: Workspace) -> str:
 def _entry_from_row(doc: Document) -> EntryMetadata:
     """Build an :class:`EntryMetadata` from a row, deriving the path columns."""
     return EntryMetadata(
-        entry_kind=doc.entry_kind.value,  # type: ignore[arg-type]
+        entry_kind=doc.entry_kind,
         stem_path=doc.stem_path,
         description_path=Part(doc.stem_path, "description").path,
         original_path=None
         if doc.original_suffix is None
         else Part(doc.stem_path, "original", doc.original_suffix).path,
         assets_dir=Part(doc.stem_path, "assets").path if doc.has_assets else None,
-        origin=doc.origin.value,  # type: ignore[arg-type]
-        generated_by=doc.generated_by.value,  # type: ignore[arg-type]
+        origin=doc.origin,
+        generated_by=doc.generated_by,
         converter=doc.converter,
     )
 
@@ -466,8 +467,8 @@ class _EntryColumns:
     original_suffix: str | None
     has_assets: bool
     entry_kind: EntryKind
-    origin: Origin
-    generated_by: GeneratedBy
+    origin: EntryOrigin
+    generated_by: EntryGeneratedBy
     converter: str | None
 
     @classmethod
@@ -476,9 +477,9 @@ class _EntryColumns:
         return cls(
             original_suffix=_original_suffix(entry.original_path),
             has_assets=entry.assets_dir is not None,
-            entry_kind=EntryKind(entry.entry_kind),
-            origin=Origin(entry.origin),
-            generated_by=GeneratedBy(entry.generated_by),
+            entry_kind=entry.entry_kind,
+            origin=entry.origin,
+            generated_by=entry.generated_by,
             converter=entry.converter,
         )
 

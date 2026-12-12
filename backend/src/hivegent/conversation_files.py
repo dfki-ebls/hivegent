@@ -16,12 +16,13 @@ see, such as a run still writing after its conversation was deleted.
 Folders lie below their user's, so what such a run writes stays its user's.
 """
 
-import asyncio
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import UUID
 
+import anyio
+import anyio.to_thread
 from pydantic_ai.messages import ModelMessage
 
 from .config import parse_uuid, settings
@@ -60,7 +61,9 @@ async def delete_conversation(conversation: OwnedConversation) -> bool:
     with delegations.suspend_wakeups(conversation):
         await runs.cancel(conversation)
         await delegations.close(conversation)
-        await asyncio.to_thread(remove_path, conversation.folder(settings.data_dir))
+        await anyio.to_thread.run_sync(
+            remove_path, conversation.folder(settings.data_dir)
+        )
 
         return await remove_conversation(conversation)
 
@@ -70,7 +73,7 @@ async def delete_conversations(user: User) -> None:
     with delegations.suspend_wakeups(user.id):
         await runs.cancel_all(user)
         await delegations.close_all(user)
-        await asyncio.to_thread(
+        await anyio.to_thread.run_sync(
             remove_path, OwnedConversation.user_root(settings.data_dir, user.id)
         )
         await remove_owned_conversations(user)
@@ -93,7 +96,9 @@ async def replace_conversation(
         summary = await import_conversation(conversation, messages, title=title)
 
         if summary is not None:
-            await asyncio.to_thread(remove_path, conversation.folder(settings.data_dir))
+            await anyio.to_thread.run_sync(
+                remove_path, conversation.folder(settings.data_dir)
+            )
 
     return summary
 
@@ -103,7 +108,9 @@ async def reset_conversation_files() -> None:
     with delegations.suspend_wakeups():
         await runs.aclose()
         await delegations.aclose()
-        await asyncio.to_thread(remove_path, OwnedConversation.root(settings.data_dir))
+        await anyio.to_thread.run_sync(
+            remove_path, OwnedConversation.root(settings.data_dir)
+        )
 
 
 def _expire(path: Path, cutoff: float) -> bool:
@@ -167,7 +174,7 @@ async def sweep_conversations(now: float | None = None) -> int:
 
     removed = 0
 
-    folders = await asyncio.to_thread(due)
+    folders = await anyio.to_thread.run_sync(due, abandon_on_cancel=True)
     owners = await conversation_owners(
         {key for folder in folders if (key := parse_uuid(folder.name)) is not None}
     )
@@ -175,13 +182,13 @@ async def sweep_conversations(now: float | None = None) -> int:
     for folder in folders:
         target = _sweepable(folder, owners)
 
-        if not await asyncio.to_thread(target.exists):
+        if not await anyio.to_thread.run_sync(target.exists):
             continue
 
         async with locked(tmp_root(folder / TMP_FOLDER)):
-            removed += await asyncio.to_thread(_expire, target, cutoff)
+            removed += await anyio.to_thread.run_sync(_expire, target, cutoff)
 
     # A user without conversation folders leaves no empty one behind.
-    await asyncio.to_thread(prune)
+    await anyio.to_thread.run_sync(prune)
 
     return removed

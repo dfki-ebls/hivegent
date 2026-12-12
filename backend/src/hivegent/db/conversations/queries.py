@@ -5,7 +5,6 @@ the title, the list, the full-text search, and imports.  The owner is the
 store's ``scope``, so a conversation saved for another user loads as absent.
 """
 
-import asyncio
 import contextlib
 from collections.abc import Callable, Collection, Iterable, Sequence
 from datetime import datetime
@@ -29,6 +28,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 
+from ...aio import both
 from ...config import model_settings
 from ...shared.l10n import Localized
 from ...store import User
@@ -40,9 +40,9 @@ from .models import (
     ConversationData,
     ConversationSummary,
     OwnedConversation,
-    _conversation,
+    owned_handle,
 )
-from .postgres import _announce, store
+from .postgres import announce, store
 
 __all__ = [
     "claim_conversation",
@@ -104,7 +104,7 @@ async def owned_conversation(
     user.require_person()
 
     return (
-        _conversation(user.id, conversation_id)
+        owned_handle(user.id, conversation_id)
         if await _owner_of(conversation_id) == user.id
         else None
     )
@@ -119,7 +119,7 @@ async def open_conversation(
     if owner is not None and owner != user.id:
         return None
 
-    return _conversation(user.id, conversation_id), owner is not None
+    return owned_handle(user.id, conversation_id), owner is not None
 
 
 async def claim_conversation(
@@ -187,7 +187,7 @@ async def load_conversation_data(
     conversation: OwnedConversation,
 ) -> ConversationData | None:
     """The active history with the summary, ``None`` before the conversation is claimed."""
-    summary, loaded = await asyncio.gather(
+    summary, loaded = await both(
         load_conversation_summary(conversation), load_conversation(conversation)
     )
 
@@ -231,7 +231,7 @@ async def owned_conversations(user: User) -> list[OwnedConversation]:
     async with session() as s:
         ids = (await s.scalars(select(Conversation.id).where(_owned(user.id)))).all()
 
-    return [_conversation(user.id, cid) for cid in ids]
+    return [owned_handle(user.id, cid) for cid in ids]
 
 
 def _fts[T](
@@ -331,7 +331,7 @@ async def remove_conversation(conversation: OwnedConversation) -> bool:
     """Delete *conversation* (cascades to its messages), returning whether it had a record."""
     async with session() as s:
         result = await s.execute(delete(Conversation).where(_row(conversation)))
-        _announce(s, conversation.owner)
+        announce(s, conversation.owner)
 
     return affected_rows(result) > 0
 
@@ -340,7 +340,7 @@ async def remove_owned_conversations(user: User) -> None:
     """Delete every conversation *user* owns (cascades to their messages)."""
     async with session() as s:
         _ = await s.execute(delete(Conversation).where(_owned(user.id)))
-        _announce(s, user.id)
+        announce(s, user.id)
 
 
 async def import_conversation(

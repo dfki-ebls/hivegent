@@ -3,7 +3,7 @@
 A reusable layer for running asynchronous work off the request path with
 live status, bounded document concurrency, cooperative cancellation, and a
 per-owner event feed.  A feature submits a coroutine plus metadata; the
-manager runs it as an :class:`asyncio.Task`, tracks its lifecycle, and
+manager runs it as a task of :data:`~hivegent.aio.background`, tracks its lifecycle, and
 broadcasts every state change to subscribers (the SSE feed consumes
 these).
 
@@ -11,8 +11,7 @@ The feed also carries :class:`~hivegent.tools.changes.WorkspaceChanged`,
 :class:`ConversationsChanged`, :class:`SkillsChanged`, and :class:`SourceChanged`, so a client
 learns that its state changed through the one channel it already watches
 instead of a second push mechanism invented per feature.  :meth:`JobManager.publish` reaches every subscription
-of one owner, :meth:`JobManager.broadcast` every subscription, and a
-subscription also follows opaque topics, such as the workspaces its owner may
+of one owner, and a subscription also follows opaque topics, such as the workspaces its owner may
 read, for which :meth:`JobManager.notify` offers each one the event its topics
 let it see, whoever caused the change.
 
@@ -24,23 +23,26 @@ carries only generic, JSON-serialisable status fields so any subsystem
 can reuse it.
 """
 
-import asyncio
 import contextlib
 import logging
-import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import partial
+from time import monotonic
 from types import MappingProxyType
-from typing import Literal
-from uuid import UUID, uuid4
+from typing import Literal, TypedDict, Unpack
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+import anyio
+from anyio import TaskHandle
+from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
+from exar.helpers import new_id
 
+from .aio import background
 from .auth import Lease, leases
 from .config import settings
 from .shared.l10n import Localized
+from .shared.models import ApiModel
 from .store import User
 from .tools.changes import WorkspaceChanged
 
@@ -78,7 +80,7 @@ _AUTHORIZATION_EXPIRED = Localized(
 )
 
 
-class JobProgress(BaseModel):
+class JobProgress(ApiModel, frozen=True):
     """Discrete progress of a job, e.g. files processed in a collection."""
 
     current: int
@@ -104,7 +106,7 @@ def _error_message(exc: BaseException) -> str:
     return str(detail) if detail else (str(exc) or _JOB_FAILED.current)
 
 
-class JobView(BaseModel):
+class JobView(ApiModel, frozen=True):
     """Immutable, JSON-serialisable snapshot of a job, used as the wire model.
 
     The single shape the SSE feed and REST listing emit and the client
@@ -127,7 +129,7 @@ class JobView(BaseModel):
     error: str | None = None
 
 
-class FeedReady(BaseModel):
+class FeedReady(ApiModel, frozen=True):
     """Sentinel marking the end of a subscription's initial replay.
 
     Emitted once, after every retained job has been replayed on connect and
@@ -140,13 +142,13 @@ class FeedReady(BaseModel):
     type: Literal["ready"] = "ready"
 
 
-class ConversationsChanged(BaseModel):
+class ConversationsChanged(ApiModel, frozen=True):
     """Marks a change to the owner's conversations, which a client lists again."""
 
     type: Literal["conversations-changed"] = "conversations-changed"
 
 
-class ConversationActivity(BaseModel):
+class ConversationActivity(ApiModel, frozen=True):
     """Marks a turn starting or the delegated tasks changing in one of the owner's conversations.
 
     A client showing the conversation follows a turn it did not start, such as
@@ -158,13 +160,13 @@ class ConversationActivity(BaseModel):
     kind: Literal["turn", "tasks"]
 
 
-class SkillsChanged(BaseModel):
+class SkillsChanged(ApiModel, frozen=True):
     """Marks a change to a skill library the subscriber sees, whose list a client reads again."""
 
     type: Literal["skills-changed"] = "skills-changed"
 
 
-class SourceChanged(BaseModel):
+class SourceChanged(ApiModel, frozen=True):
     """Marks a change to the sync state of a source, which an admin's client lists again."""
 
     type: Literal["source-changed"] = "source-changed"
@@ -181,59 +183,64 @@ type FeedEvent = (
 )
 
 
-class _Job(JobView):
-    """Mutable runtime record: a wire snapshot plus its control fields.
+class _Changes(TypedDict, total=False):
+    """The fields of a job's snapshot that a transition changes."""
 
-    Inherits every serialisable field from :class:`JobView` and adds the
-    owner used for access control and the task used for cancellation,
+    status: JobStatus
+    stage: str | None
+    progress: JobProgress | None
+    error: str | None
+
+
+@dataclass(slots=True, eq=False)
+class _Job:
+    """Mutable runtime record: the current wire snapshot plus its control fields.
+
+    The owner is used for access control and the task for cancellation,
     neither of which crosses the wire.
     """
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
+    view: JobView
     owner: str
     spooled: int = 0
-    task: asyncio.Task[None] | None = None
+    task: TaskHandle[None] | None = None
 
-    def view(self) -> JobView:
-        """Snapshot the runtime record as an independent wire model.
-
-        A fresh :class:`JobView` is built every call so a queued snapshot
-        stays frozen at its moment instead of tracking later mutations.
-        """
-        return JobView(**{name: getattr(self, name) for name in JobView.model_fields})
+    def update(self, **changes: Unpack[_Changes]) -> None:
+        """Replace the snapshot with one carrying *changes*, so a published one stays frozen at its moment."""
+        self.view = self.view.model_copy(update={**changes, "updated_at": monotonic()})
 
 
-def _enqueue(queue: asyncio.Queue[FeedEvent], view: FeedEvent) -> None:
-    """Enqueue *view*, dropping the oldest snapshot when a slow consumer is full.
-
-    Every snapshot is full state, so a lagging feed still converges on the
-    latest after the drop; the bound is purely a memory guard.
-    """
-    try:
-        queue.put_nowait(view)
-    except asyncio.QueueFull:
-        with contextlib.suppress(asyncio.QueueEmpty):
-            queue.get_nowait()
-
-        queue.put_nowait(view)
-
-
-@dataclass(slots=True, frozen=True)
+@dataclass(slots=True, frozen=True, eq=False)
 class _Subscription:
-    """Whose jobs a feed subscription receives, and the topics it follows by the names it knows them."""
+    """Whose jobs a feed subscription receives, the topics it follows by the names it knows them, and its queue."""
 
     owners: frozenset[str]
     follows: Mapping[str, str]
+    send: MemoryObjectSendStream[FeedEvent]
+    receive: MemoryObjectReceiveStream[FeedEvent]
+
+    def enqueue(self, event: FeedEvent) -> None:
+        """Enqueue *event*, dropping the oldest snapshot when a slow consumer is full.
+
+        Every snapshot is full state, so a lagging feed still converges on the
+        latest after the drop; the bound is purely a memory guard.
+        """
+        try:
+            self.send.send_nowait(event)
+        except anyio.WouldBlock:
+            with contextlib.suppress(anyio.WouldBlock):
+                _ = self.receive.receive_nowait()
+
+            self.send.send_nowait(event)
 
 
 @dataclass(slots=True, frozen=True)
 class JobContext:
     """Handle a running job uses to report its progress.
 
-    Cancellation is delivered as :class:`asyncio.CancelledError` raised
-    into the work coroutine; the coroutine is responsible for rolling its
-    own side effects back before re-raising.
+    Cancellation is delivered as anyio's cancellation raised into the work
+    coroutine, which rolls its own side effects back before re-raising,
+    awaiting only in a shielded scope, since every other await is cancelled too.
     """
 
     _job: _Job
@@ -241,7 +248,7 @@ class JobContext:
 
     def set_stage(self, stage: str) -> None:
         """Set the human-readable stage label and broadcast the change."""
-        self._job.stage = stage
+        self._job.update(stage=stage)
         self._notify(self._job)
 
     def set_progress(self, current: int, total: int) -> None:
@@ -252,12 +259,13 @@ class JobContext:
         completes, so a 10k-file job emits ~100 updates instead of 10k while
         still converging on the final count.
         """
-        previous = self._job.progress
-        self._job.progress = JobProgress(current=current, total=total)
+        previous = self._job.view.progress
+        progress = JobProgress(current=current, total=total)
+        self._job.update(progress=progress)
         if (
             current >= total
             or previous is None
-            or _percent(previous) != _percent(self._job.progress)
+            or _percent(previous) != _percent(progress)
         ):
             self._notify(self._job)
 
@@ -299,18 +307,15 @@ class JobManager:
     max_owner_spool_bytes: int = field(
         default_factory=lambda: settings.jobs.max_owner_spool_bytes
     )
-    clock: Callable[[], float] = time.monotonic
     # Per owner, its jobs by id in the order they came, so a lookup by id
     # never reaches another owner's job.
     _jobs: dict[str, dict[str, _Job]] = field(default_factory=dict, init=False)
-    _subscribers: dict[asyncio.Queue[FeedEvent], _Subscription] = field(
-        default_factory=dict, init=False
-    )
+    _subscribers: list[_Subscription] = field(default_factory=list, init=False)
     _reservations: list[Reservation] = field(default_factory=list, init=False)
-    _semaphore: asyncio.Semaphore = field(init=False)
+    _slots: anyio.Semaphore = field(init=False)
 
     def __post_init__(self) -> None:
-        self._semaphore = asyncio.Semaphore(self.max_concurrency)
+        self._slots = anyio.Semaphore(self.max_concurrency)
 
     def submit(
         self,
@@ -336,36 +341,32 @@ class JobManager:
         no token vouches for.
         """
         self._prune()
-        now = self.clock()
+        now = monotonic()
         job = _Job(
-            id=str(uuid4()),
-            kind=kind,
-            title=title,
-            owner=owner.id,
-            spooled=spooled,
-            status="queued",
-            created_at=now,
-            updated_at=now,
+            JobView(
+                id=new_id(),
+                kind=kind,
+                title=title,
+                status="queued",
+                created_at=now,
+                updated_at=now,
+            ),
+            owner.id,
+            spooled,
         )
-        self._jobs.setdefault(owner.id, {})[job.id] = job
-        job.task = asyncio.create_task(self._run(job, work, owner))
-        job.task.add_done_callback(partial(self._settle, job, on_settled))
-        self.publish(owner.id, job.view())
-        return job.view()
+        self._jobs.setdefault(owner.id, {})[job.view.id] = job
+        job.task = background.start(self._run(job, work, owner, on_settled))
+        self._publish(job)
+        return job.view
 
     def publish(self, owner: str, event: FeedEvent) -> None:
         """Send *event* to every subscription following *owner*'s jobs.
 
         Transient like :meth:`notify`.
         """
-        for queue, subscription in self._subscribers.items():
+        for subscription in self._subscribers:
             if owner in subscription.owners:
-                _enqueue(queue, event)
-
-    def broadcast(self, event: FeedEvent) -> None:
-        """Send *event* to every subscription, transient like :meth:`notify`."""
-        for queue in self._subscribers:
-            _enqueue(queue, event)
+                subscription.enqueue(event)
 
     def notify(
         self, event_for: Callable[[Mapping[str, str]], FeedEvent | None]
@@ -375,9 +376,9 @@ class JobManager:
         Transient: a reconnecting client re-reads the scopes it holds, so
         nothing missed while disconnected is lost.
         """
-        for queue, subscription in self._subscribers.items():
+        for subscription in self._subscribers:
             if (event := event_for(subscription.follows)) is not None:
-                _enqueue(queue, event)
+                subscription.enqueue(event)
 
     @contextlib.asynccontextmanager
     async def document(self) -> AsyncGenerator[None]:
@@ -392,15 +393,15 @@ class JobManager:
             yield
             return
 
-        async with self._semaphore:
-            if (queued := _JOB.get()) is not None and queued[0].status == "queued":
+        async with self._slots:
+            if (queued := _JOB.get()) is not None and queued[0].view.status == "queued":
                 job, lease = queued
 
                 if lease.expired:
                     raise PermissionError(_AUTHORIZATION_EXPIRED.current)
 
-                job.status = "running"
-                self._touch(job)
+                job.update(status="running")
+                self._publish(job)
 
             token = _SLOT.set(True)
 
@@ -409,35 +410,42 @@ class JobManager:
             finally:
                 _SLOT.reset(token)
 
-    async def _run(self, job: _Job, work: JobWork, owner: User) -> None:
-        with leases.hold(owner) as lease:
-            # The task's own context, which the tasks of its documents copy.
-            _JOB.set((job, lease))
-            await work(JobContext(job, self._touch))
-
-    def _settle(
+    async def _run(
         self,
         job: _Job,
+        work: JobWork,
+        owner: User,
         on_settled: Callable[[], None] | None,
-        task: asyncio.Task[None],
     ) -> None:
-        """Record the terminal state of *job*, also when its task was cancelled before it started."""
-        if task.cancelled():
-            job.status = "cancelled"
-        elif (exc := task.exception()) is not None:
-            logger.error("Job %s (%s) failed", job.id, job.kind, exc_info=exc)
-            job.status = "failed"
-            job.error = _error_message(exc)
-        else:
-            job.status = "succeeded"
+        """Run *work* as *job*, recording its terminal state however it ends, a cancel before it started included."""
+        try:
+            with leases.hold(owner) as lease:
+                # The task's own context, which the tasks of its documents copy.
+                _JOB.set((job, lease))
+                await work(JobContext(job, self._publish))
+        except anyio.get_cancelled_exc_class():
+            job.update(status="cancelled")
 
+            raise
+        except Exception as exc:
+            logger.exception("Job %s (%s) failed", job.view.id, job.view.kind)
+            job.update(status="failed", error=_error_message(exc))
+        else:
+            job.update(status="succeeded")
+        finally:
+            self._settle(job, on_settled)
+
+    def _settle(self, job: _Job, on_settled: Callable[[], None] | None) -> None:
+        """Finalize *job* once it reached its terminal state."""
         if on_settled is not None:
             try:
                 on_settled()
             except Exception:
-                logger.exception("Job %s (%s) finalizer failed", job.id, job.kind)
+                logger.exception(
+                    "Job %s (%s) finalizer failed", job.view.id, job.view.kind
+                )
 
-        self._touch(job)
+        self._publish(job)
         self._prune()
 
     def cancel(self, owners: Collection[str], job_id: str) -> bool:
@@ -448,7 +456,7 @@ class JobManager:
         )
         if job is None or job.task is None:
             return False
-        if job.status in _TERMINAL:
+        if job.view.status in _TERMINAL:
             return False
         job.task.cancel()
         return True
@@ -495,12 +503,12 @@ class JobManager:
         for task in tasks:
             task.cancel()
 
-        if tasks:
-            _ = await asyncio.wait(tasks)
+        for task in tasks:
+            await task.wait()
 
     def list_jobs(self, owners: Collection[str]) -> list[JobView]:
         """Return every known job of *owners*, oldest first."""
-        return [job.view() for job in self._owners_jobs(owners)]
+        return [job.view for job in self._owners_jobs(owners)]
 
     async def subscribe(
         self, owners: Collection[str], follows: Mapping[str, str] = MappingProxyType({})
@@ -525,40 +533,41 @@ class JobManager:
         suspension; the ``finally`` unsubscribes when the consumer closes the
         generator (e.g. via :func:`contextlib.aclosing`).
         """
-        queue: asyncio.Queue[FeedEvent] = asyncio.Queue(maxsize=self.queue_maxsize)
-        self._subscribers[queue] = _Subscription(frozenset(owners), follows)
+        send, receive = anyio.create_memory_object_stream[FeedEvent](self.queue_maxsize)
+        subscription = _Subscription(frozenset(owners), follows, send, receive)
+        self._subscribers.append(subscription)
         for job in self._owners_jobs(owners):
-            _enqueue(queue, job.view())
-        _enqueue(queue, FeedReady())
+            subscription.enqueue(job.view)
+        subscription.enqueue(FeedReady())
         try:
-            while True:
-                yield await queue.get()
+            with send, receive:
+                async for event in receive:
+                    yield event
         finally:
-            del self._subscribers[queue]
+            self._subscribers.remove(subscription)
 
     def _unfinished(self, owner: str) -> list[_Job]:
         """The jobs of *owner* that are still queued or running."""
         return [
             job
             for job in self._jobs.get(owner, {}).values()
-            if job.status not in _TERMINAL
+            if job.view.status not in _TERMINAL
         ]
 
     def _owners_jobs(self, owners: Collection[str]) -> list[_Job]:
         jobs = (job for owner in owners for job in self._jobs.get(owner, {}).values())
 
-        return sorted(jobs, key=lambda job: job.created_at)
+        return sorted(jobs, key=lambda job: job.view.created_at)
 
-    def _touch(self, job: _Job) -> None:
-        job.updated_at = self.clock()
-        self.publish(job.owner, job.view())
+    def _publish(self, job: _Job) -> None:
+        self.publish(job.owner, job.view)
 
     def _prune(self) -> None:
-        cutoff = self.clock() - self.retain_seconds
+        cutoff = monotonic() - self.retain_seconds
 
         for owner, jobs in list(self._jobs.items()):
             for job_id, job in list(jobs.items()):
-                if job.status in _TERMINAL and job.updated_at < cutoff:
+                if job.view.status in _TERMINAL and job.view.updated_at < cutoff:
                     del jobs[job_id]
 
             if not jobs:

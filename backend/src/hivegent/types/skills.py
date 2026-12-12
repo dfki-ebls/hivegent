@@ -1,8 +1,9 @@
 """API models of skills."""
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from ..config import settings
+from ..shared.models import ApiModel
 
 __all__ = [
     "SkillDocumentRequest",
@@ -12,13 +13,13 @@ __all__ = [
 ]
 
 
-class SkillDocumentRequest(BaseModel):
+class SkillDocumentRequest(ApiModel, frozen=True):
     """The ``SKILL.md`` of a skill, its frontmatter and its instructions."""
 
     content: str = Field(min_length=1, max_length=settings.skills.max_bytes)
 
 
-class SkillInfo(BaseModel):
+class SkillInfo(ApiModel, frozen=True):
     """A skill a user sees, valid or with the reason it is not."""
 
     name: str = Field(description="The skill's name, its folder's")
@@ -45,7 +46,7 @@ class SkillInfo(BaseModel):
     )
 
 
-class SkillScriptInfo(BaseModel):
+class SkillScriptInfo(ApiModel, frozen=True):
     """Whether a script of a skill runs by the main convention."""
 
     path: str = Field(description="Its path in the skill folder")
@@ -53,7 +54,7 @@ class SkillScriptInfo(BaseModel):
     problem: str | None = Field(description="Why it does not run, none when it does")
 
 
-class SkillInstalledResponse(BaseModel):
+class SkillInstalledResponse(ApiModel, frozen=True):
     """A skill just installed, with the check of every script it holds."""
 
     skill: SkillInfo

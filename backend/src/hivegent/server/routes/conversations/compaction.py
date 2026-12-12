@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from exar.agents import session
-from exar.helpers import shield_to_completion
+from exar.helpers import shielded
 from exar.pydantic_ai.compaction import compaction_cut, place_compactions
 from fastapi import HTTPException
 from pydantic_ai.conversation import Conversation as RunConversation
@@ -116,7 +116,7 @@ def compact_history(
             stamp(compacted, reply_id)
             # Run to completion like a turn's write, so a cancel during it
             # neither loses a summary already paid for nor outlives the turn.
-            await shield_to_completion(
+            await shielded(
                 save_turn(
                     conversation,
                     loaded,

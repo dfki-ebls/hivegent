@@ -24,16 +24,18 @@ Public surface:
   model and re-embeds in place when the configured embedding model changes.
 """
 
-import asyncio
 import json
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
+import anyio
+import anyio.to_thread
 import httpx2
 import sqlalchemy as sa
 from cbrkit.indexable import (
+    Hybrid,
     Pgvector,
     PgvectorRetriever,
     Prepared,
@@ -42,12 +44,12 @@ from cbrkit.indexable import (
 )
 from cbrkit.retrieve.rerank import HTTP, Rerank
 from cbrkit.sim.embed import PydanticAI
-from cbrkit.typing import AsyncCbrFunc, EmbeddingFunc, NumpyArray, RerankFunc
-from exar import ingest
+from cbrkit.typing import CbrFunc, EmbeddingFunc, NumpyArray, RerankFunc
 from exar.cbrkit import IndexMemory
-from exar.memory import GatedMemory
-from exar.policy import EffectPolicy
-from exar.typing import Hit
+from exar.memory import Gated
+from exar.policy import Effect
+from exar.typing import Chunk as ParsedChunk
+from exar.typing import Hit, Tool, ToolResult
 from pydantic_ai.embeddings import Embedder
 from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,7 +71,6 @@ from .local_models import local_embedder, local_reranker, warm_up
 from .reach import Reach
 from .security import OperatorUrl
 from .shared.formats import is_image_suffix
-from .tools.base import ToolFunc
 from .tools.entries import Part
 from .tools.retrieval import SEARCHES, RetrievedChunk, SearchType, search
 
@@ -88,31 +89,6 @@ logger = logging.getLogger(__name__)
 
 
 # ─── Global embedding + storage state ─────────────────────────────────
-
-
-@dataclass(slots=True)
-class _AsyncLazy[T]:
-    """A value built once on first use, off the event loop.
-
-    The builder runs in a worker thread (:func:`asyncio.to_thread`) so importing
-    torch never blocks the loop, and concurrent first callers share its task,
-    shielded from the cancellation of any one of them.  A build that raised or
-    was cancelled is not cached, so the next call retries.
-    """
-
-    _build: Callable[[], T]
-    _task: asyncio.Task[T] | None = None
-
-    async def get(self) -> T:
-        """Return the cached value, building it once off the event loop."""
-        task = self._task
-
-        if task is None or (
-            task.done() and (task.cancelled() or task.exception() is not None)
-        ):
-            task = self._task = asyncio.create_task(asyncio.to_thread(self._build))
-
-        return await asyncio.shield(task)
 
 
 def _reranker(
@@ -203,9 +179,10 @@ def _build_index() -> _Index:
         embed=embed,
         indexer=Pgvector[UUID, Chunk](
             engine=get_engine(),
+            key_type=UUID,
             model=Chunk,
             embedder=embed,
-            index_type="hybrid",
+            index=Hybrid(),
             value_column=Chunk.text.key,
             vector_column=Chunk.embedding.key,
             tsvector_column=Chunk.tsv.key,
@@ -216,7 +193,29 @@ def _build_index() -> _Index:
     )
 
 
-_INDEX = _AsyncLazy(_build_index)
+@dataclass(slots=True, eq=False)
+class _Lazy[T]:
+    """A value built once on first use in a worker thread, so building it never blocks the event loop.
+
+    A build that raised is not kept, so the next call builds again.
+    """
+
+    build: Callable[[], T]
+    _lock: anyio.Lock = field(default_factory=anyio.Lock, init=False, repr=False)
+    _value: T | None = field(default=None, init=False, repr=False)
+
+    async def get(self) -> T:
+        if self._value is not None:
+            return self._value
+
+        async with self._lock:
+            if self._value is None:
+                self._value = await anyio.to_thread.run_sync(self.build)
+
+            return self._value
+
+
+_INDEX = _Lazy(_build_index)
 
 
 async def _indexer() -> Pgvector[UUID, Chunk]:
@@ -248,7 +247,7 @@ async def warm_index() -> None:
     )
 
 
-async def prepare_chunks(document_id: UUID, chunks: Sequence[ingest.Chunk]) -> Prepared:
+async def prepare_chunks(document_id: UUID, chunks: Sequence[ParsedChunk]) -> Prepared:
     """The rows of *document_id*'s *chunks*, embedded ahead of :func:`index_document`, outside any lock or transaction.
 
     Each chunk is a :class:`Chunk` row keyed by a generated id, while its
@@ -329,10 +328,10 @@ def chunk_memory(
     storage: Pgvector[UUID, Chunk],
     *,
     search: Search,
-    reranker: AsyncCbrFunc[UUID, str, float] | None = None,
+    reranker: CbrFunc[UUID, str, float] | None = None,
     candidate_multiplier: int = 1,
-    retriever: Callable[..., AsyncCbrFunc[UUID, str, float]] = PgvectorRetriever,
-) -> GatedMemory[UUID, Chunk]:
+    retriever: Callable[..., CbrFunc[UUID, str, float]] = PgvectorRetriever,
+) -> Gated[UUID, Chunk]:
     """The chunks of *storage*, its scope included, as an `exar.typing.Memory` of chunk rows by chunk id.
 
     Chunks are written by indexing their documents (:func:`index_document`),
@@ -350,27 +349,21 @@ def chunk_memory(
             reranker rescores.
         retriever: Builds the retrieval of a search over *storage*.
     """
-    return GatedMemory(
-        memory=IndexMemory[UUID, Chunk](
-            storage=storage,
-            retriever=lambda limit: [
-                retriever(
-                    storage=storage,
-                    search=search,
-                    limit=limit * candidate_multiplier if reranker else limit,
-                ),
-                *([reranker] if reranker else []),
-            ],
-            select=lambda keys: storage.get_where(Chunk.id.in_(list(keys))),
+    return Gated(
+        memory=IndexMemory.of(
+            storage,
+            lambda limit: retriever(storage=storage, search=search, limit=limit),
+            reranker=reranker,
+            candidates=candidate_multiplier,
         ),
-        policy=EffectPolicy(write="deny"),
+        policy=Effect(write="deny"),
         name="chunks",
     )
 
 
 async def document_memory(
     reach: Reach, *, search_type: SearchType = "hybrid"
-) -> GatedMemory[UUID, Chunk]:
+) -> Gated[UUID, Chunk]:
     """The :func:`chunk_memory` of the documents *reach* admits.
 
     Scoping is enforced entirely as a pre-filter at the SQL level: one
@@ -420,11 +413,11 @@ async def _load_sources(documents: Collection[UUID]) -> dict[UUID, _Source]:
     }
 
 
-def build_search_tool(reach: Reach) -> ToolFunc:
+def build_search_tool(reach: Reach) -> Tool[ToolResult[list[RetrievedChunk]]]:
     """Build a search tool over the :func:`document_memory` of *reach*."""
     store_index = {s.store_key: s for s in reach.stores}
 
-    async def memory(search_type: SearchType) -> GatedMemory[UUID, Chunk]:
+    async def memory(search_type: SearchType) -> Gated[UUID, Chunk]:
         return await document_memory(reach, search_type=search_type)
 
     async def enrich(hits: Sequence[Hit[UUID, Chunk]]) -> list[RetrievedChunk]:

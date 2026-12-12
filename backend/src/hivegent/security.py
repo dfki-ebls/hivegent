@@ -10,7 +10,10 @@ transport.
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from http.cookiejar import DefaultCookiePolicy
+from ipaddress import ip_address
+from types import MappingProxyType
 from typing import NewType
+from urllib.parse import urlsplit
 
 import httpx2
 
@@ -21,9 +24,11 @@ __all__ = [
     "Origin",
     "UnsafeUrlError",
     "UrlPolicy",
+    "create_blocking_client",
     "create_confined_client",
     "create_operator_client",
     "create_safe_async_client",
+    "is_loopback",
     "origin",
 ]
 
@@ -37,7 +42,7 @@ an AST test keeps from being minted anywhere else.
 type Origin = tuple[str, str, int]
 """The scheme, host, and port of a URL, which a direct client is confined to."""
 
-_DEFAULT_PORTS = {"http": 80, "https": 443}
+_DEFAULT_PORTS = MappingProxyType({"http": 80, "https": 443})
 
 
 def _host_blocked(host: str) -> Localized[str]:
@@ -156,6 +161,38 @@ def origin(url: str | httpx2.URL) -> Origin:
     return scheme, host, parsed.port or _DEFAULT_PORTS[scheme]
 
 
+def is_loopback(url: str, *, subdomains: bool = False) -> bool:
+    """Whether the host of *url*, an origin or a ``//host:port`` authority, is a loopback address.
+
+    ``*.localhost`` is loopback under RFC 6761, but only a resolver that honours
+    it sends such a name there, so it counts only under *subdomains*.
+
+    >>> is_loopback("//localhost.:8000"), is_loopback("http://[::1]:5173")
+    (True, True)
+    >>> is_loopback("//rebind.example:8000"), is_loopback("null")
+    (False, False)
+    >>> is_loopback("http://idp.localhost"), is_loopback("http://idp.localhost", subdomains=True)
+    (False, True)
+    """
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return False
+
+    if host is None:
+        return False
+
+    host = host.removesuffix(".")
+
+    if host == "localhost" or (subdomains and host.endswith(".localhost")):
+        return True
+
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _egress_transport(
     proxy_url: str, keepalive_expiry: float
 ) -> httpx2.AsyncBaseTransport:
@@ -201,12 +238,14 @@ def create_operator_client(
     timeout: httpx2.Timeout,
     headers: Mapping[str, str],
     unix_sockets: Mapping[str, str],
+    proxy_url: str | None = None,
     discovered: Callable[[], Collection[Origin]] = frozenset,
 ) -> httpx2.AsyncClient:
-    """Create a direct client confined to the origins of the operator's *urls*.
+    """Create a client confined to the origins of the operator's *urls*.
 
-    It ignores proxy variables and follows no redirect, and a host of
-    *unix_sockets* is reached over its socket instead.  *discovered* adds the
+    It connects directly or through the operator's *proxy_url*, ignores proxy
+    variables, and follows no redirect, and a host of *unix_sockets* is
+    reached over its socket instead.  *discovered* adds the
     origins a document fetched from those origins names, read on every request.
     The client is shared across callers, so it keeps no cookies and a session
     one caller opened can never be inherited by another.
@@ -222,6 +261,7 @@ def create_operator_client(
         httpx2.AsyncClient(
             timeout=timeout,
             headers=headers,
+            proxy=proxy_url,
             trust_env=False,
             follow_redirects=False,
             mounts=mounts,
@@ -237,19 +277,35 @@ def _cookieless(client: httpx2.AsyncClient) -> httpx2.AsyncClient:
     return client
 
 
+def create_blocking_client(
+    *, proxy_url: str | None, timeout: httpx2.Timeout | float | None
+) -> httpx2.Client:
+    """Create a blocking client for an operator endpoint read while the app is built.
+
+    It connects directly or through the operator's *proxy_url*, ignores proxy
+    variables, and follows no redirect.
+    """
+    return httpx2.Client(
+        proxy=proxy_url, trust_env=False, timeout=timeout, follow_redirects=False
+    )
+
+
 def create_confined_client(
     *,
     policy: UrlPolicy,
     timeout: httpx2.Timeout | float | None,
     auth: httpx2.Auth | None,
+    proxy_url: str | None = None,
 ) -> httpx2.AsyncClient:
-    """Create a direct client for an operator endpoint that reaches only the hosts *policy* allows.
+    """Create a client for an operator endpoint that reaches only the hosts *policy* allows.
 
     For code reaching an endpoint the operator named, such as a connector,
     which may lie on a private network the egress proxy refuses: every request
     is checked, no redirect is followed, and no proxy variable is honoured.
+    It connects directly or through the operator's *proxy_url*.
     """
     return httpx2.AsyncClient(
+        proxy=proxy_url,
         trust_env=False,
         event_hooks={"request": [_checking(policy)]},
         timeout=timeout,

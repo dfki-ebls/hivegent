@@ -7,9 +7,11 @@ already there.  Replacing an original and reconverting one are uploads over
 the entry, of new bytes or of its own.
 """
 
-import asyncio
 from datetime import datetime
 from pathlib import PurePosixPath
+
+import anyio
+import anyio.to_thread
 
 from ..metadata import EntryOrigin
 from ..store import Workspace
@@ -111,7 +113,7 @@ async def reconvert(
         # The stat comes first, so a change while reading refuses the commit.
         return ContentStat.from_path(located), located.read_bytes()
 
-    basis, content = await asyncio.to_thread(read)
+    basis, content = await anyio.to_thread.run_sync(read)
     original = located.relative_to(store.path.resolve()).as_posix()
     await upload(
         store,

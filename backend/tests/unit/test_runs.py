@@ -1,8 +1,8 @@
 """Tests for chat turns that run apart from the request that started them."""
 
-import asyncio
 from collections.abc import AsyncIterator
 
+import anyio
 import pytest
 from pydantic_ai.ui.vercel_ai.response_types import BaseChunk, TextDeltaChunk
 
@@ -23,12 +23,12 @@ async def _prepared(stream: AsyncIterator[BaseChunk]) -> Prepared:
 
 async def _never() -> AsyncIterator[BaseChunk]:
     yield _A
-    _ = await asyncio.Event().wait()
+    await anyio.sleep_forever()
 
 
 async def test_a_turn_outlives_its_follower_and_replays_to_the_next() -> None:
     """Leaving stops only the follower, and a reconnect reads the turn from its start."""
-    release = asyncio.Event()
+    release = anyio.Event()
 
     async def turn() -> AsyncIterator[BaseChunk]:
         yield _A
@@ -72,11 +72,11 @@ async def test_a_stopped_turn_stores_what_it_got_to_before_the_stop_returns() ->
 
 async def test_a_turn_stopped_while_preparing_never_streams() -> None:
     """A cancel during preparation keeps the turn from starting afterwards."""
-    preparing = asyncio.Event()
+    preparing = anyio.Event()
 
     async def prepare() -> Prepared:
         preparing.set()
-        _ = await asyncio.Event().wait()
+        await anyio.sleep_forever()
         raise AssertionError("prepared after the stop")
 
     runs = Runs()
@@ -107,7 +107,7 @@ async def test_a_turn_is_hidden_from_other_users_of_its_id() -> None:
     runs = Runs()
     run = runs.start(_CONVERSATION, _ALICE, None, _prepared(_never()))
     assert await anext(run.follow(_ALICE)) == _A
-    intruder = models._conversation("mallory", _CONVERSATION.id)
+    intruder = models.owned_handle("mallory", _CONVERSATION.id)
 
     assert runs.get(intruder) is None
     await runs.cancel(intruder)
@@ -135,8 +135,8 @@ async def test_the_work_after_a_turn_runs_once_it_ended_unstopped(
     stopped: bool,
 ) -> None:
     """The work after a turn holds neither its slot nor its followers, and a stop skips it."""
-    release = asyncio.Event()
-    after = asyncio.Event()
+    release = anyio.Event()
+    after = anyio.Event()
     slot_free: list[bool] = []
 
     async def turn() -> AsyncIterator[BaseChunk]:

@@ -1,21 +1,23 @@
 """Unit tests for the document, search, mutation, and sandbox tools."""
 
-import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import partial
 from pathlib import Path
 
+import anyio
 import pytest
+from exar.errors import Retry
 from exar.ingest import BINARY_MEDIA_TYPES
 from exar.memory.mounts import Mount
-from exar.tools import BatchData, ItemFailure, Retry
-from exar.tools.batch import BatchShare, serve_batch, tool_return, unpack
+from exar.tools import BatchData, ItemFailure
+from exar.tools.batch import BatchShare, serve_batch
 from exar.tools.files import DocumentRange, DocumentRead, GrepMatch
 from exar.tools.media import BinaryRead
+from exar.typing import Tool, ToolResult
 from PIL import Image
 from pydantic import TypeAdapter
-from pydantic_ai import BinaryContent, ToolReturn
+from pydantic_ai import RunContext
 from pydantic_monty import AsyncMonty
 
 from hivegent.agents.tools.explore import (
@@ -27,7 +29,7 @@ from hivegent.agents.tools.explore import (
 )
 from hivegent.shared.formats import BinaryContentMode
 from hivegent.store import HostGrant, UserScope
-from hivegent.tools.base import SearchPath, ToolFunc, mounts_of, resolve_accessible_file
+from hivegent.tools.base import SearchPath, mounts_of, resolve_accessible_file
 from hivegent.tools.changes import (
     ChangeRefused,
     Changeset,
@@ -50,7 +52,7 @@ from hivegent.tools.mutations import (
 from hivegent.tools.python import PythonResult, run_python
 from hivegent.types import DocumentFilter, FilterEntry
 from hivegent.workspace import Gateway, Root
-from tests.helpers import LIMITS, doc, folder, single
+from tests.helpers import LIMITS, doc, folder, run_context, single
 
 BINARY = b"PK\x03\x04\xec\xec binary"
 _BINARY_SUFFIXES = sorted(BINARY_MEDIA_TYPES)
@@ -144,7 +146,7 @@ class TestListDocuments:
         (tmp_path / "top.md").write_text("top")
         tool = list_documents(_home(tmp_path))
 
-        scoped = (await tool(path="~/sub/../docs")).metadata
+        scoped = (await tool(path="~/sub/../docs")).data
 
         assert [entry.file_path for entry in scoped] == ["~/docs/a.md"]
 
@@ -166,8 +168,8 @@ class TestListDocuments:
         hidden = await tool(max_depth=None)
         included = await tool(max_depth=None, include_ignored=True)
 
-        assert {r.file_path for r in hidden.metadata} == shown
-        assert revealed in {r.file_path for r in included.metadata}
+        assert {r.file_path for r in hidden.data} == shown
+        assert revealed in {r.file_path for r in included.data}
 
     async def test_an_empty_listing_names_its_scope_and_what_it_hid(
         self, tmp_path: Path
@@ -182,13 +184,13 @@ class TestListDocuments:
         assets = await tool(path="~/doc.assets", max_depth=None)
         cache = await tool(path="~/__pycache__", max_depth=None)
 
-        assert assets.metadata == []
-        assert assets.return_value == (
+        assert assets.data == []
+        assert assets.text == (
             "(no documents under '~/doc.assets')\n\n[1 hidden entry (`.assets` "
             "contents and common build/vendor directories), pass "
             "include_ignored=True to reveal them]"
         )
-        assert "2 hidden entries" in cache.return_value
+        assert "2 hidden entries" in cache.text
 
 
 class TestReadDocument:
@@ -197,9 +199,19 @@ class TestReadDocument:
     @pytest.mark.parametrize(
         ("read", "start", "end", "content"),
         [
-            (DocumentRead("doc.md"), 1, 5, "line1\nline2\nline3\nline4\nline5"),
-            (DocumentRead("doc.md", offset=2, limit=3), 2, 4, "line2\nline3\nline4"),
-            (DocumentRead("doc.md", offset=4), 4, 5, "line4\nline5"),
+            (
+                DocumentRead(file_path="doc.md"),
+                1,
+                5,
+                "line1\nline2\nline3\nline4\nline5",
+            ),
+            (
+                DocumentRead(file_path="doc.md", offset=2, limit=3),
+                2,
+                4,
+                "line2\nline3\nline4",
+            ),
+            (DocumentRead(file_path="doc.md", offset=4), 4, 5, "line4\nline5"),
         ],
         ids=["whole", "range", "offset"],
     )
@@ -209,7 +221,7 @@ class TestReadDocument:
         (tmp_path / "doc.md").write_text("\n".join(f"line{i}" for i in range(1, 6)))
 
         out = await read_document(_bare(tmp_path))([read])
-        result = single(out.metadata)
+        result = single(out.data)
 
         assert isinstance(result, DocumentRange)
         assert (result.start_line, result.end_line, result.total_lines) == (
@@ -219,7 +231,7 @@ class TestReadDocument:
         )
         assert result.content == content
         assert result.content_hash
-        assert f"{start}: line{start}" in out.return_value
+        assert f"{start}: line{start}" in out.text
 
     async def test_reads_a_file_named_with_a_decomposed_path(
         self, tmp_path: Path
@@ -229,9 +241,11 @@ class TestReadDocument:
         # spellings are not both normalised by this file's own encoding.
         (tmp_path / "S\u00dcVOA.md").write_text("content here")
 
-        out = await read_document(_bare(tmp_path))([DocumentRead("SU\u0308VOA.md")])
+        out = await read_document(_bare(tmp_path))(
+            [DocumentRead(file_path="SU\u0308VOA.md")]
+        )
 
-        assert single(out.metadata).content == "content here"
+        assert single(out.data).content == "content here"
 
     @pytest.fixture()
     def workspace(self, tmp_path: Path) -> Path:
@@ -265,7 +279,7 @@ class TestReadDocument:
         self, workspace: Path, path: str, message: str
     ) -> None:
         with pytest.raises(Retry, match=message):
-            await read_document(_bare(workspace))([DocumentRead(path)])
+            await read_document(_bare(workspace))([DocumentRead(file_path=path)])
 
     async def test_a_read_points_a_table_at_query_table(self, tmp_path: Path) -> None:
         # An uploaded spreadsheet is only ever addressed by its markdown
@@ -276,9 +290,9 @@ class TestReadDocument:
         (tmp_path / "notes.md").write_text("prose")
         tool = read_document(_home(tmp_path))
 
-        projection = (await tool([DocumentRead("~/lab.md")])).return_value
-        tabular = (await tool([DocumentRead("~/sales.csv")])).return_value
-        prose = (await tool([DocumentRead("~/notes.md")])).return_value
+        projection = (await tool([DocumentRead(file_path="~/lab.md")])).text
+        tabular = (await tool([DocumentRead(file_path="~/sales.csv")])).text
+        prose = (await tool([DocumentRead(file_path="~/notes.md")])).text
 
         assert "query_table" in projection
         assert "'~/lab.xlsx'" in projection
@@ -296,7 +310,7 @@ class TestReadBinaryDocument:
         )
 
         with pytest.raises(Retry, match=r"@team/report\.md"):
-            await tool([BinaryRead("@team/report.docx")])
+            await tool([BinaryRead(file_path="@team/report.docx")])
 
     async def test_native_pdfs_do_not_spend_the_image_cap(self, tmp_path: Path) -> None:
         for name in ("a.pdf", "b.pdf"):
@@ -314,11 +328,15 @@ class TestReadBinaryDocument:
         )
 
         result = await tool(
-            [BinaryRead("a.pdf"), BinaryRead("b.pdf"), BinaryRead("c.gif")]
+            [
+                BinaryRead(file_path="a.pdf"),
+                BinaryRead(file_path="b.pdf"),
+                BinaryRead(file_path="c.gif"),
+            ],
         )
 
-        files = unpack(result).files
-        assert [a.media_type for a in files if isinstance(a, BinaryContent)] == [
+        files = result.files
+        assert [a.media_type for a in files] == [
             "application/pdf",
             "application/pdf",
             "image/png",
@@ -329,17 +347,19 @@ class TestServeBatch:
     """The list-first contract every batched tool is built on."""
 
     @staticmethod
-    async def _serve(item: str, share: BatchShare) -> ToolReturn[str]:
+    async def _serve(item: str, share: BatchShare) -> ToolResult[str]:
         """Refuse a `bad` item."""
         if item.startswith("bad"):
             raise Retry(f"{item} refused")
 
-        return tool_return(f"{item}:{share.of(10)}")
+        text = f"{item}:{share.of(10)}"
+
+        return ToolResult(data=text, text=text)
 
     async def test_dedupes_and_keeps_request_order_with_split_budgets(self) -> None:
-        last_done = asyncio.Event()
+        last_done = anyio.Event()
 
-        async def serve(item: str, share: BatchShare) -> ToolReturn[str]:
+        async def serve(item: str, share: BatchShare) -> ToolResult[str]:
             """Finish the first item only after the last one did."""
             if share.index == 0:
                 await last_done.wait()
@@ -353,15 +373,15 @@ class TestServeBatch:
 
         out = await serve_batch(["c", "a", "c", "b"], serve, key=str, concurrency=3)
 
-        assert out.metadata == ("c:4", "a:3", "b:3")
-        assert out.return_value == "==> c <==\nc:4\n\n==> a <==\na:3\n\n==> b <==\nb:3"
+        assert out.data == ("c:4", "a:3", "b:3")
+        assert out.text == "==> c <==\nc:4\n\n==> a <==\na:3\n\n==> b <==\nb:3"
 
     async def test_a_failed_item_is_reported_in_place(self) -> None:
         out = await serve_batch(["bad", "a"], self._serve, key=str)
 
-        assert out.metadata == (ItemFailure(item="bad", reason="bad refused"), "a:5")
-        assert "==> bad <==\nfailed: bad refused" in unpack(out).text
-        assert TypeAdapter(BatchData[str]).dump_python(out.metadata, mode="json") == [
+        assert out.data == (ItemFailure(item="bad", reason="bad refused"), "a:5")
+        assert "==> bad <==\nfailed: bad refused" in out.text
+        assert TypeAdapter(BatchData[str]).dump_python(out.data, mode="json") == [
             {"item": "bad", "reason": "bad refused", "kind": "failure"},
             "a:5",
         ]
@@ -374,44 +394,53 @@ class TestServeBatch:
             await serve_batch(["bad1", "bad2"], self._serve, key=str)
 
 
-type Mutation = Callable[[tuple[SearchPath, ...], Commit], Awaitable[ToolReturn[str]]]
+type Mutation = Callable[[tuple[SearchPath, ...], Commit[None]], Awaitable[str]]
 """One call of a mutation tool against a workspace holding every file the cases name."""
 
 _EDITS = (TextEdit("hello", "goodbye", True), TextEdit("a", "b"))
 
 
-async def _unreachable(_changeset: Changeset[str]) -> str:
+async def _unreachable(_ctx: RunContext[None], _changeset: Changeset[str]) -> str:
     """Every commit a rejection test hands its tool: it must not run."""
     raise AssertionError("commit must not run when the call is rejected")
 
 
-async def _echo_write(changeset: Changeset[str]) -> str:
+async def _echo_write(_ctx: RunContext[None], changeset: Changeset[str]) -> str:
     """A commit that names the document it was given."""
     return f"wrote {changeset.locations[0]}"
 
 
-def _edit(paths: tuple[SearchPath, ...], commit: Commit) -> Awaitable[ToolReturn[str]]:
-    return edit_document(paths, commit=commit)(
-        "doc.md", list(_EDITS), expected_hash="h"
+async def _edit(paths: tuple[SearchPath, ...], commit: Commit[None]) -> str:
+    return await edit_document(paths, commit=commit)(
+        run_context(None),
+        "doc.md",
+        list(_EDITS),
+        expected_hash="h",
     )
 
 
-def _write(paths: tuple[SearchPath, ...], commit: Commit) -> Awaitable[ToolReturn[str]]:
-    return write_document(paths, commit=commit)(
-        "doc.md", "content", mode="append", expected_hash="h"
+async def _write(paths: tuple[SearchPath, ...], commit: Commit[None]) -> str:
+    return await write_document(paths, commit=commit)(
+        run_context(None),
+        "doc.md",
+        "content",
+        mode="append",
+        expected_hash="h",
     )
 
 
-def _move(paths: tuple[SearchPath, ...], commit: Commit) -> Awaitable[ToolReturn[str]]:
-    return move_documents(paths, commit=commit)(
-        [DocumentMove("old.md", "notes/new.md"), DocumentMove("images", "notes")]
+async def _move(paths: tuple[SearchPath, ...], commit: Commit[None]) -> str:
+    return await move_documents(paths, commit=commit)(
+        run_context(None),
+        [DocumentMove("old.md", "notes/new.md"), DocumentMove("images", "notes")],
     )
 
 
-def _delete(
-    paths: tuple[SearchPath, ...], commit: Commit
-) -> Awaitable[ToolReturn[str]]:
-    return delete_documents(paths, commit=commit)(["doc.md", "state.json"])
+async def _delete(paths: tuple[SearchPath, ...], commit: Commit[None]) -> str:
+    return await delete_documents(paths, commit=commit)(
+        run_context(None),
+        ["doc.md", "state.json"],
+    )
 
 
 _MUTATIONS = [
@@ -451,19 +480,19 @@ class TestMutationTools:
     ) -> None:
         staged: list[Changeset[str]] = []
 
-        async def commit(changeset: Changeset[str]) -> str:
+        async def commit(_ctx: RunContext[None], changeset: Changeset[str]) -> str:
             staged.append(changeset)
 
             return "done"
 
-        assert (await call(paths, commit)).metadata == "done"
+        assert await call(paths, commit) == "done"
         assert staged == [expected]
 
     @pytest.mark.parametrize(("call", "expected"), _MUTATIONS)
     async def test_translates_a_refused_commit(
         self, paths: tuple[SearchPath, ...], call: Mutation, expected: Changeset[str]
     ) -> None:
-        async def commit(_changeset: Changeset[str]) -> str:
+        async def commit(_ctx: RunContext[None], _changeset: Changeset[str]) -> str:
             raise ChangeRefused(status_code=409, detail="Destination already exists")
 
         with pytest.raises(Retry, match="Destination already exists"):
@@ -474,22 +503,27 @@ class TestMutationTools:
         [
             (
                 lambda paths: edit_document(paths, commit=_unreachable)(
-                    "../escape.md", [TextEdit("a", "b")]
+                    run_context(None), "../escape.md", [TextEdit("a", "b")]
                 ),
                 "not accessible",
             ),
             (
                 lambda paths: move_documents(paths, commit=_unreachable)(
-                    [DocumentMove("old.md", "new.md"), DocumentMove("gone.md", "b.md")]
+                    run_context(None),
+                    [DocumentMove("old.md", "new.md"), DocumentMove("gone.md", "b.md")],
                 ),
                 "'gone.md' not found",
             ),
             (
-                lambda paths: delete_documents(paths, commit=_unreachable)(["images"]),
+                lambda paths: delete_documents(paths, commit=_unreachable)(
+                    run_context(None), ["images"]
+                ),
                 "is a directory",
             ),
             (
-                lambda paths: delete_documents(paths, commit=_unreachable)(["gone.md"]),
+                lambda paths: delete_documents(paths, commit=_unreachable)(
+                    run_context(None), ["gone.md"]
+                ),
                 "not found",
             ),
         ],
@@ -498,7 +532,7 @@ class TestMutationTools:
     async def test_refuses_a_path_it_cannot_resolve_before_committing(
         self,
         paths: tuple[SearchPath, ...],
-        call: Callable[[tuple[SearchPath, ...]], Awaitable[ToolReturn[str]]],
+        call: Callable[[tuple[SearchPath, ...]], Awaitable[ToolResult[str]]],
         message: str,
     ) -> None:
         with pytest.raises(Retry, match=message):
@@ -524,7 +558,7 @@ class TestMutationTools:
         tool = write_document((SearchPath.of(tmp_path),), commit=_unreachable)
 
         with pytest.raises(Retry, match=message):
-            await tool(name, content)
+            await tool(run_context(None), name, content)
 
     @pytest.mark.parametrize(
         ("name", "content"),
@@ -544,7 +578,7 @@ class TestMutationTools:
     ) -> None:
         tool = write_document((SearchPath.of(tmp_path),), commit=_echo_write)
 
-        assert (await tool(name, content)).metadata == f"wrote {name}"
+        assert await tool(run_context(None), name, content) == f"wrote {name}"
 
 
 @pytest.mark.parametrize("excluded", [doc("docs/deep/secret.md"), folder("docs/deep")])
@@ -576,10 +610,10 @@ class TestJq:
         selected = await tool(["item.json"], ".title")
         shape = await tool(["item.json"])
 
-        assert single(selected.metadata).values == ("Hello",)
+        assert single(selected.data).values == ("Hello",)
         # The cheap first call: keys and types, never the document itself.
-        assert single(shape.metadata).values == ({"title": "string", "n": "number"},)
-        assert "Hello" not in shape.return_value
+        assert single(shape.data).values == ({"title": "string", "n": "number"},)
+        assert "Hello" not in shape.text
 
     @pytest.mark.parametrize(
         ("path", "expression", "message"),
@@ -634,7 +668,7 @@ class TestGrepSearch:
 
         result = await grep(_bare(tmp_path))("needle", glob=glob)
 
-        assert self._filenames(result.metadata) == found
+        assert self._filenames(result.data) == found
 
     async def test_assets_payload_is_hidden_unless_ignored_are_included(
         self, tmp_path: Path
@@ -646,9 +680,9 @@ class TestGrepSearch:
         hidden = await tool("needle")
         revealed = await tool("needle", include_ignored=True)
 
-        assert hidden.metadata == []
-        assert "1 hidden entry" in hidden.return_value
-        assert self._filenames(revealed.metadata) == {"doc.assets/fig1.txt"}
+        assert hidden.data == []
+        assert "1 hidden entry" in hidden.text
+        assert self._filenames(revealed.data) == {"doc.assets/fig1.txt"}
 
     async def test_a_parent_glob_cannot_search_outside_the_workspace(
         self, tmp_path: Path
@@ -658,23 +692,23 @@ class TestGrepSearch:
 
         result = await grep(_home(tmp_path / "workspace"))("needle", glob="../*.md")
 
-        assert result.metadata == []
+        assert result.data == []
 
 
-type PythonFactory = Callable[..., ToolFunc]
+type PythonFactory = Callable[..., Tool[ToolResult[PythonResult]]]
 """`run_python` with the pool and limits of the test bound."""
 
 
 def _recording_python_tool(
     python: PythonFactory, workspace: Path
-) -> tuple[ToolFunc, list[Changeset[str]]]:
+) -> tuple[Tool[ToolResult[PythonResult]], list[Changeset[str]]]:
     """Mount *workspace* writable and return what each run stages."""
     staged: list[Changeset[str]] = []
 
     async def commit(changes: Changeset[str]) -> ChangesetOutcome:
         staged.append(changes)
 
-        return PendingChanges("staged-id", ChangesetSummary(), 0)
+        return PendingChanges("staged-id", ChangesetSummary(""), 0)
 
     scoped = SearchPath.of(path=workspace, target="~", implied=True)
     configured = python((scoped,), writable=(scoped,), commit=commit)
@@ -682,7 +716,9 @@ def _recording_python_tool(
     return configured, staged
 
 
-def _home_python(python: PythonFactory, workspace: Path) -> ToolFunc:
+def _home_python(
+    python: PythonFactory, workspace: Path
+) -> Tool[ToolResult[PythonResult]]:
     """The tool with *workspace* mounted read-only."""
     return python((SearchPath.of(path=workspace, target="~", implied=True),))
 
@@ -693,7 +729,12 @@ class TestRunPython:
     @pytest.fixture()
     async def python(self) -> AsyncIterator[PythonFactory]:
         async with AsyncMonty(min_processes=1) as pool:
-            yield partial(run_python, pool=lambda: pool, changeset_limits=LIMITS)
+            yield partial(
+                run_python,
+                pool=lambda: pool,
+                changeset_limits=LIMITS,
+                folder_max_chars=LIMITS.max_chars,
+            )
 
     async def test_reports_the_value_and_what_the_program_printed(
         self, python: PythonFactory
@@ -701,10 +742,10 @@ class TestRunPython:
         result = await python()("import math\nprint('working')\nmath.factorial(5)")
         bare = await python()("total = 1 + 1")
 
-        assert result.metadata == PythonResult(result="120", stdout="working")
-        assert result.return_value == "working\nResult: 120"
-        assert bare.metadata == PythonResult()
-        assert "no value" in bare.return_value
+        assert result.data == PythonResult(result="120", stdout="working")
+        assert result.text == "working\nResult: 120"
+        assert bare.data == PythonResult()
+        assert "no value" in bare.text
 
     async def test_a_long_result_names_the_cut_and_printed_output_stays_whole(
         self, python: PythonFactory
@@ -712,12 +753,10 @@ class TestRunPython:
         cut = await python()("list(range(5_000))")
         printed = await python()("print('x' * 100_000)")
 
-        assert "998, 999, ...]" in cut.return_value
-        assert cut.return_value.endswith(
-            "print() it or write it to a file to get all of it]"
-        )
+        assert "998, 999, ...]" in cut.text
+        assert cut.text.endswith("print() it or write it to a file to get all of it]")
         # The spill bounds the text, so the data a client renders keeps it all.
-        assert printed.metadata.stdout == "x" * 100_000
+        assert printed.data.stdout == "x" * 100_000
 
     async def test_the_environment_mirrors_a_shell(self, python: PythonFactory) -> None:
         configured = python(
@@ -727,10 +766,10 @@ class TestRunPython:
         result = await configured(
             "import os\n"
             "[os.getenv(k) for k in ('HOME', 'USER', 'PWD', 'TMPDIR', 'LANG')]"
-            " + [os.getcwd()]"
+            " + [os.getcwd()]",
         )
 
-        assert result.metadata.result == (
+        assert result.data.result == (
             "['/workspace/~', 'u', '/workspace', '/tmp', 'C.UTF-8', '/workspace']"
         )
 
@@ -761,7 +800,7 @@ class TestRunPython:
         with pytest.raises(Retry, match="ZeroDivisionError") as exc_info:
             await workspace_tool(
                 'from pathlib import Path\nPath("~/out.txt").write_text("new")\n'
-                "print('before')\n1 / 0"
+                "print('before')\n1 / 0",
             )
 
         assert "before" in str(exc_info.value)
@@ -794,10 +833,10 @@ class TestRunPython:
             '    Path("~/big.txt").read_text()\n'
             "except MemoryError as exc:\n"
             "    refusal = str(exc)\n"
-            "refusal"
+            "refusal",
         )
 
-        assert "~/big.txt" in str(result.metadata.result)
+        assert "~/big.txt" in str(result.data.result)
 
     async def test_a_stored_script_reads_the_mount_and_stages_its_writes(
         self, python: PythonFactory, tmp_path: Path
@@ -817,11 +856,11 @@ class TestRunPython:
         assert [changes.operations for changes in staged] == [
             (Write("~/output.txt", "HELLO", "create"),)
         ]
-        assert result.metadata.result == "'HELLO'"
-        assert result.metadata.changeset == PendingChanges(
-            "staged-id", ChangesetSummary(), 0
+        assert result.data.result == "'HELLO'"
+        assert result.data.changeset == PendingChanges(
+            "staged-id", ChangesetSummary(""), 0
         )
-        assert "changeset_id='staged-id'" in result.return_value
+        assert "changeset_id='staged-id'" in result.text
         assert not (tmp_path / "output.txt").exists()
 
     async def test_a_stored_script_is_reloaded_after_an_edit(
@@ -835,7 +874,7 @@ class TestRunPython:
         script.write_text("1 + 2")
         second = await workspace_tool(script_path="~/script.py")
 
-        assert (first.metadata.result, second.metadata.result) == ("2", "3")
+        assert (first.data.result, second.data.result) == ("2", "3")
 
     async def test_a_program_discovers_a_document_it_was_never_told_about(
         self, python: PythonFactory, tmp_path: Path
@@ -846,10 +885,10 @@ class TestRunPython:
 
         result = await _home_python(python, tmp_path)(
             "from pathlib import Path\n"
-            'sorted(p.read_text() for p in Path("~/notes").iterdir())'
+            'sorted(p.read_text() for p in Path("~/notes").iterdir())',
         )
 
-        assert result.metadata.result == "['alpha', 'beta']"
+        assert result.data.result == "['alpha', 'beta']"
 
     async def test_renames_and_removals_stage_through_normal_path_calls(
         self, python: PythonFactory, tmp_path: Path
@@ -869,10 +908,10 @@ class TestRunPython:
             '    p.rename(Path("~/archive") / p.name)\n'
             'Path("~/inbox").rmdir()\n'
             'Path("~/stale.md").unlink()\n'
-            '[p.name for p in Path("~").iterdir()]'
+            '[p.name for p in Path("~").iterdir()]',
         )
 
-        assert result.metadata.result == "['archive']"
+        assert result.data.result == "['archive']"
         (changes,) = staged
         assert [type(op) for op in changes.operations] == [Move, Move, Delete, Delete]
         assert changes.locations == (
@@ -890,7 +929,7 @@ class TestRunPython:
     ) -> None:
         with pytest.raises(Retry, match="cannot be changed"):
             await _home_python(python, tmp_path)(
-                'from pathlib import Path\nPath("~/state.json").write_text("{}")'
+                'from pathlib import Path\nPath("~/state.json").write_text("{}")',
             )
 
         assert not (tmp_path / "state.json").exists()
@@ -902,8 +941,8 @@ class TestRunPython:
         workspace_tool, staged = _recording_python_tool(python, tmp_path)
 
         result = await workspace_tool(
-            'text = open("~/notes.md").read()\nopen("~/notes.md", "w").write(text)'
+            'text = open("~/notes.md").read()\nopen("~/notes.md", "w").write(text)',
         )
 
         assert staged == []
-        assert result.metadata.changeset is None
+        assert result.data.changeset is None

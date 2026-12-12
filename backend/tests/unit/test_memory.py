@@ -1,8 +1,8 @@
 """Memory: edited in place, approved before a write, and reported when a conversation or compaction window starts."""
 
 import pytest
-from exar.memory import InMemoryMemory
-from exar.tools import Retry
+from exar.errors import Retry
+from exar.memory import InMemory
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ApprovalRequired
 from pydantic_ai.messages import (
@@ -67,16 +67,16 @@ async def test_the_memory_is_reported_once_per_window() -> None:
 
 
 @pytest.fixture()
-def page(monkeypatch: pytest.MonkeyPatch) -> InMemoryMemory[str, str]:
+def page(monkeypatch: pytest.MonkeyPatch) -> InMemory[str, str]:
     """The memory of ``u``, which every call reads and writes in place of the database's."""
-    page = InMemoryMemory[str, str](entries={"u": "- tea"})
+    page = InMemory[str, str](key_type=str, entries={"u": "- tea"})
     monkeypatch.setattr(memory, "user_memory", lambda _user: page)
 
     return page
 
 
 async def test_write_memory_asks_even_in_write_mode(
-    page: InMemoryMemory[str, str],
+    page: InMemory[str, str],
 ) -> None:
     """A write outside the gateway is reviewed in every mode, and only an approved call saves."""
     deps = UserDeps(user=User(id="u"), mode="write")

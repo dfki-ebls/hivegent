@@ -32,18 +32,11 @@ async def _open_pool() -> AsyncGenerator[AsyncMonty]:
         yield pool
 
 
-_shared = LifespanResource("Monty sandbox pool", "monty_pool_lifespan", _open_pool)
+_shared = LifespanResource("Monty sandbox pool", _open_pool)
 
-
-@asynccontextmanager
-async def monty_pool_lifespan() -> AsyncGenerator[None]:
-    """Open the process-wide sandbox worker pool for the duration of the context.
-
-    Owned by the FastAPI lifespan: the workers start before the app accepts
-    requests and are reaped after the last request has drained.
-    """
-    async with _shared.lifespan():
-        yield
+# Owned by the FastAPI lifespan, so the workers start before the app accepts
+# requests and are reaped after the last request has drained.
+monty_pool_lifespan = _shared.lifespan
 
 
 def get_monty_pool() -> AsyncMonty:

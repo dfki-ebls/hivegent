@@ -40,7 +40,6 @@ from .chat import (
 )
 from .common import (
     MAX_DETECTION_CHARS,
-    MODE_ORDER,
     MODE_VALUES,
     WRITABLE_MODES,
     Mode,
@@ -50,7 +49,6 @@ from .documents import (
     AssetEntry,
     AssetListResponse,
     CollectionCompleteEvent,
-    CollectionProgressEvent,
     DirectoryEntry,
     DirectoryTreeResponse,
     DocumentChunksResponse,
@@ -88,7 +86,6 @@ from .skills import (
 __all__ = [
     "DOCUMENTS_KEY",
     "MAX_DETECTION_CHARS",
-    "MODE_ORDER",
     "MODE_VALUES",
     "WRITABLE_MODES",
     "AdminGroupInfo",
@@ -102,7 +99,6 @@ __all__ = [
     "ChatRequest",
     "ClientConversation",
     "CollectionCompleteEvent",
-    "CollectionProgressEvent",
     "ConversationArchive",
     "ConversationListResponse",
     "DataIntegration",

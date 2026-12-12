@@ -1,11 +1,11 @@
 """Unit tests for the generic background-job manager."""
 
-import asyncio
 from contextlib import aclosing
 
+import anyio
 import pytest
 
-from hivegent import auth, workspace_events
+from hivegent import auth, jobs, workspace_events
 from hivegent.jobs import FeedReady, JobContext, JobManager, JobView, JobWork
 from hivegent.jobs import manager as shared
 from hivegent.server.operations.processing import (
@@ -25,14 +25,14 @@ async def _noop(_ctx: JobContext) -> None:
 
 
 async def _forever(_ctx: JobContext) -> None:
-    await asyncio.Event().wait()
+    await anyio.sleep_forever()
 
 
 async def _settle(
     manager: JobManager, work: JobWork, owner: User = U1
 ) -> tuple[JobView, JobView]:
     """Submit *work* and return its first snapshot and its terminal one."""
-    settled = asyncio.Event()
+    settled = anyio.Event()
     first = manager.submit(
         kind="x", title="t", owner=owner, work=work, on_settled=settled.set
     )
@@ -57,11 +57,11 @@ async def test_job_runs_reports_stage_and_succeeds() -> None:
 
 async def test_cancelling_a_running_job_settles_it_cancelled() -> None:
     manager = JobManager()
-    started, settled = asyncio.Event(), asyncio.Event()
+    started, settled = anyio.Event(), anyio.Event()
 
     async def work(_ctx: JobContext) -> None:
         started.set()
-        await asyncio.Event().wait()
+        await anyio.sleep_forever()
 
     view = manager.submit(
         kind="x", title="t", owner=U1, work=work, on_settled=settled.set
@@ -139,9 +139,10 @@ async def test_a_slot_holds_no_other_for_the_tasks_of_its_document() -> None:
             pass
 
     async with manager.document():
-        _ = await asyncio.wait_for(
-            asyncio.gather(nested(), asyncio.create_task(nested())), 1
-        )
+        with anyio.fail_after(1):
+            async with anyio.create_task_group() as group:
+                _ = group.start_soon(nested)
+                await nested()
 
 
 async def test_a_job_queued_past_its_deadline_never_starts() -> None:
@@ -161,8 +162,8 @@ async def test_a_job_queued_past_its_deadline_never_starts() -> None:
 async def test_a_request_renews_a_queued_job_if_its_token_holds_the_grants() -> None:
     """A fresh token of the owner lets a job queued past the old one start, a narrower one does not."""
     manager = JobManager(max_concurrency=1)
-    blocked, gate = asyncio.Event(), asyncio.Event()
-    settled = {"u1": asyncio.Event(), "u2": asyncio.Event()}
+    blocked, gate = anyio.Event(), anyio.Event()
+    settled = {"u1": anyio.Event(), "u2": anyio.Event()}
     later = 10**10
 
     async def block(_ctx: JobContext) -> None:
@@ -190,18 +191,21 @@ async def test_a_request_renews_a_queued_job_if_its_token_holds_the_grants() -> 
     auth.leases.renew(User("u1", expires_at=later))
     auth.leases.renew(User("u2", expires_at=later))
     gate.set()
-    _ = await asyncio.gather(*(event.wait() for event in settled.values()))
+    for event in settled.values():
+        await event.wait()
 
     assert manager.list_jobs({"u1"})[0].status == "succeeded"
     assert manager.list_jobs({"u2"})[0].status == "failed"
 
 
-async def test_settled_jobs_are_retained_until_their_retention_passed() -> None:
-    now = 0.0
-    manager = JobManager(retain_seconds=10, clock=lambda: now)
+async def test_settled_jobs_are_retained_until_their_retention_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = JobManager(retain_seconds=10)
     ids: list[str] = []
 
     for now in (0.0, 5.0, 11.0):
+        monkeypatch.setattr(jobs, "monotonic", lambda now=now: now)
         first, _ = await _settle(manager, _noop)
         ids.append(first.id)
 

@@ -6,7 +6,6 @@ from uuid import UUID
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Field,
     ValidationError,
@@ -29,6 +28,7 @@ from ..db.conversations import ConversationSummary
 from ..db.conversations.messages import is_user_request
 from ..llm_config import ReasoningEffort
 from ..shared.l10n import Localized
+from ..shared.models import ApiModel
 from .common import Mode
 from .filters import FilterEntry
 
@@ -58,7 +58,7 @@ __all__ = [
 ]
 
 
-class DelegatedTask(BaseModel):
+class DelegatedTask(ApiModel, frozen=True):
     """A task the main agent of a conversation delegated to a subagent, as the tasks panel lists it."""
 
     model_config = ConfigDict(from_attributes=True)
@@ -77,7 +77,7 @@ class DelegatedTask(BaseModel):
     user_stopped: bool = Field(description="Whether the user stopped it")
 
 
-class ToolSchema(BaseModel):
+class ToolSchema(ApiModel, frozen=True):
     """An agent tool with the JSON Schema of its call parameters, so a client can render a form to invoke it."""
 
     name: str
@@ -88,7 +88,7 @@ class ToolSchema(BaseModel):
     )
 
 
-class ToolRunResult(BaseModel):
+class ToolRunResult(ApiModel, frozen=True):
     """Outcome of invoking an agent tool through the debug console.
 
     ``text`` and ``data`` are the two channels a tool result splits into,
@@ -110,7 +110,7 @@ class ToolRunResult(BaseModel):
     elapsed_ms: float
 
 
-class UIChatRequest[MessageId: (str, UUID)](BaseModel):
+class UIChatRequest[MessageId: (str, UUID)](ApiModel, frozen=True):
     """The AI SDK's chat request body, which a chat route extends by its run configuration.
 
     The fields are the ones the SDK's ``DefaultChatTransport`` sends, and any
@@ -166,7 +166,7 @@ type ModelId = Annotated[str, AfterValidator(_check_model_id)]
 """The id of a chat model in the operator's catalog."""
 
 
-class DebugRequestConfig(BaseModel):
+class DebugRequestConfig(ApiModel, frozen=True):
     """The run configuration of a chat debugger request."""
 
     model: ModelId | None = Field(
@@ -178,17 +178,17 @@ class DebugRequestConfig(BaseModel):
     )
 
 
-class DebugReportRequest(DebugRequestConfig):
+class DebugReportRequest(DebugRequestConfig, frozen=True):
     """The chat debugger's session, to condense into a report."""
 
     messages: list[UIMessage]
 
 
-class DebugChatRequest(DebugRequestConfig, UIChatRequest[str]):
+class DebugChatRequest(DebugRequestConfig, UIChatRequest[str], frozen=True):
     """A chat debugger turn, whose client sends the whole session."""
 
 
-class DebugReport(BaseModel):
+class DebugReport(ApiModel, frozen=True):
     """A chat debugger report, free of the analyzed conversation's data."""
 
     markdown: str
@@ -204,7 +204,7 @@ _STORED = "stored"
 """The validation context of stored preferences, which tolerates stale values."""
 
 
-class Preferences(BaseModel):
+class Preferences(ApiModel, frozen=True):
     """The choices a user made for their runs, which every turn of theirs applies, whatever client sends it.
 
     The server keeps them, only the fields a user set, so a default the
@@ -260,7 +260,7 @@ class Preferences(BaseModel):
         return cls.model_validate(known, context=_STORED)
 
 
-class MemoryPage(BaseModel):
+class MemoryPage(ApiModel, frozen=True):
     """The user's memory page, which the model writes with their approval and they edit themselves."""
 
     content: str
@@ -270,7 +270,7 @@ DOCUMENTS_KEY = "documents"
 """The key of a user message's metadata that holds the :class:`DocumentSelection` it is about."""
 
 
-class DocumentSelection(BaseModel):
+class DocumentSelection(ApiModel, frozen=True):
     """The documents a user message is about, which its metadata carries under :data:`DOCUMENTS_KEY`.
 
     It is stored with the message, so a regenerate, a resumed turn, and a
@@ -310,7 +310,7 @@ class DocumentSelection(BaseModel):
         return selection or cls()
 
 
-class ChatRequest(UIChatRequest[UUID]):
+class ChatRequest(UIChatRequest[UUID], frozen=True):
     """A turn of a conversation: the AI SDK's body.
 
     The server owns the history, so ``messages`` holds only what is new: the
@@ -335,7 +335,7 @@ class ChatRequest(UIChatRequest[UUID]):
         return self
 
 
-class ConversationListResponse(BaseModel):
+class ConversationListResponse(ApiModel, frozen=True):
     """Response for listing conversations."""
 
     conversations: list[ConversationSummary] = Field(
@@ -343,7 +343,7 @@ class ConversationListResponse(BaseModel):
     )
 
 
-class InstructionsSnapshot(BaseModel):
+class InstructionsSnapshot(ApiModel, frozen=True):
     """One composed system prompt and the messages sent under it.
 
     Snapshots are deduplicated by text, so a conversation whose scope or mode
@@ -357,7 +357,7 @@ class InstructionsSnapshot(BaseModel):
     text: str = Field(description="The fully composed system prompt")
 
 
-class _ArchivedConversation(BaseModel):
+class _ArchivedConversation(ApiModel, frozen=True):
     """Fields shared by both views of an archived conversation."""
 
     id: str | None = None
@@ -365,24 +365,28 @@ class _ArchivedConversation(BaseModel):
     messages: list[UIMessage] = Field(default_factory=list)
 
 
-class ServerConversation(_ArchivedConversation):
+class ServerConversation(_ArchivedConversation, frozen=True):
     """A persisted active history and the system prompts it ran under."""
 
     instructions: list[InstructionsSnapshot] = Field(default_factory=list)
     provenance: str | None = Field(
         default=None,
-        description="Compact Ed25519-signed JWT marking the conversation as AI-generated",
+        description=(
+            "Compact Ed25519-signed JWT binding the conversation id and naming "
+            "the messages this deployment generated with the digest, position "
+            "and parent of each, absent when it generated none"
+        ),
     )
 
 
-class ClientConversation(_ArchivedConversation):
+class ClientConversation(_ArchivedConversation, frozen=True):
     """A conversation exactly as the browser tab held it, errors included."""
 
     exported_at: str | None = None
     error: str | None = None
 
 
-class ConversationArchive(BaseModel):
+class ConversationArchive(ApiModel, frozen=True):
     """The interchange shape of ``GET`` and ``PUT /conversations/{id}/archive``.
 
     Both halves are optional and describe the same conversation from the two
@@ -410,7 +414,7 @@ class ConversationArchive(BaseModel):
         return [], None
 
 
-class UpdateTitleRequest(BaseModel):
+class UpdateTitleRequest(ApiModel, frozen=True):
     """Request to update a conversation title."""
 
     title: str = Field(
@@ -419,7 +423,7 @@ class UpdateTitleRequest(BaseModel):
     )
 
 
-class AttachmentLimits(BaseModel):
+class AttachmentLimits(ApiModel, frozen=True):
     """What a chat turn may attach, so the client can enforce it locally.
 
     The composer renders ``media_types`` as its file picker's ``accept``
@@ -434,13 +438,13 @@ class AttachmentLimits(BaseModel):
     max_bytes: int = Field(description="Size cap for a single attachment")
 
 
-class GenerateTitleResponse(BaseModel):
+class GenerateTitleResponse(ApiModel, frozen=True):
     """Response from title generation."""
 
     title: str = Field(description="The generated title")
 
 
-class TranscriptionResponse(BaseModel):
+class TranscriptionResponse(ApiModel, frozen=True):
     """Response from audio transcription."""
 
     text: str = Field(description="The transcribed text")

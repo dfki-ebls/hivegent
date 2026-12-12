@@ -7,28 +7,27 @@ from unittest.mock import Mock
 import pytest
 from exar.ingest import (
     Anydoc,
-    AsyncParser,
+    AsyncWithFallback,
     Docling,
     IncompleteConversion,
     Offloaded,
-    Parsed,
     Pdftotext,
     PlainText,
-    SyncComponent,
+    Registry,
     WithMacros,
     WorkerCrashed,
+    registry,
 )
+from exar.typing import Parsed, Parser, SyncParser
 
 from hivegent import pipelines
 from hivegent.pipelines import (
     AUTO,
-    _Recovering,
     converter_fingerprint,
     get_converter,
     plain_text,
     resolve_auto_pipeline,
 )
-from hivegent.shared import pipeline_registry
 from hivegent.store import Workspace
 from hivegent.workspace import prepare
 from tests.conftest import Configure
@@ -68,7 +67,7 @@ def test_auto_routes_by_extension(
     monkeypatch: pytest.MonkeyPatch, filename: str, expected: str
 ) -> None:
     # The routing every converter declares, whichever extras are installed.
-    monkeypatch.setattr(pipeline_registry, "_installed", lambda *_: True)
+    monkeypatch.setattr(registry, "_installed", lambda *_: True)
 
     assert resolve_auto_pipeline(filename) == expected
 
@@ -79,14 +78,16 @@ def _installed(monkeypatch: pytest.MonkeyPatch, name: str, installed: bool) -> N
     monkeypatch.setattr(
         pipelines,
         "CONVERTERS",
-        {
-            **pipelines.CONVERTERS,
-            name: replace(registration, dependencies=dependencies),
-        },
+        Registry(
+            {
+                **pipelines.CONVERTERS,
+                name: replace(registration, dependencies=dependencies),
+            }
+        ),
     )
 
 
-def _parser(converter: AsyncParser) -> SyncComponent[Path, Parsed]:
+def _parser(converter: Parser) -> SyncParser:
     """The parser *converter* runs, whether or not it appends macros."""
     assert isinstance(converter, Offloaded)
 
@@ -110,7 +111,7 @@ def test_auto_falls_back_for_garbled_pdfs(monkeypatch: pytest.MonkeyPatch) -> No
 
     converter = get_converter("auto", filename="report.pdf")
 
-    assert isinstance(converter, _Recovering)
+    assert isinstance(converter, AsyncWithFallback)
     assert isinstance(_parser(converter.primary), Docling)
     assert _parser(converter.fallback) == Pdftotext()
 
@@ -124,7 +125,7 @@ def test_every_converter_of_auto_appends_macros_when_on(
 
     converter = get_converter("auto", filename="report.pdf")
 
-    assert isinstance(converter, _Recovering)
+    assert isinstance(converter, AsyncWithFallback)
 
     for part in (converter.primary, converter.fallback):
         assert isinstance(part, Offloaded)
@@ -166,8 +167,10 @@ async def test_auto_falls_back_only_where_no_content_is_dropped(
     tmp_path: Path, suffix: str, error: Exception, recovered: bool
 ) -> None:
     _, triggers = pipelines._RECOVERY[suffix][-1]
-    converter = _Recovering(
-        _Outcome(error), _Outcome(Parsed(markdown="recovered")), triggers
+    converter = AsyncWithFallback(
+        primary=_Outcome(error),
+        fallback=_Outcome(Parsed(markdown="recovered")),
+        trigger=triggers,
     )
 
     if recovered:
@@ -245,10 +248,10 @@ def test_auto_fallback_decodes_legacy_text_and_stubs_real_binaries(
 def test_converter_fingerprint_names_the_converter_auto_routed_to(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(pipeline_registry, "_installed", lambda *_: True)
+    monkeypatch.setattr(registry, "_installed", lambda *_: True)
     converter = get_converter(AUTO, filename="report.docx")
 
-    assert isinstance(converter, _Recovering)
+    assert isinstance(converter, AsyncWithFallback)
     assert converter_fingerprint(converter) == converter_fingerprint(converter.primary)
 
 

@@ -28,14 +28,11 @@ from pydantic_ai.messages import (
     repair_messages,
 )
 from pydantic_ai.tools import DeferredToolRequests
-from pydantic_ai.ui._utils import (  # pyright: ignore[reportPrivateUsage]
-    get_ui_message_id,
-    set_ui_message_id,
-)
 from pydantic_ai.ui.vercel_ai.request_types import ToolApprovalResponded
 
 from ..agents.tools.ask import DISMISSED_QUESTIONS
 from ..db.conversations import CHAT_ERROR_KEY, is_hidden, is_user_request
+from ..db.conversations.messages import MESSAGE_METADATA_KEY
 
 __all__ = [
     "ABANDONED_APPROVAL_DENIAL",
@@ -95,7 +92,12 @@ _DECISIONS = TypeAdapter(dict[str, ToolApprovalResponded])
 
 def ui_id(message: ModelMessage) -> str | None:
     """The id of the UI message *message* shows in, as :func:`stamp` keeps it."""
-    return get_ui_message_id(message)
+    match (message.metadata or {}).get(MESSAGE_METADATA_KEY):
+        case {"ui_message_id": str() as ui_message_id}:
+            return ui_message_id
+
+        case _:
+            return None
 
 
 def stamp(messages: Iterable[ModelMessage], ui_message_id: str) -> None:
@@ -107,7 +109,15 @@ def stamp(messages: Iterable[ModelMessage], ui_message_id: str) -> None:
     never reaches the client as metadata.  Mutates in place.
     """
     for message in messages:
-        set_ui_message_id(message, ui_message_id)
+        metadata = message.metadata or {}
+        namespace = metadata.get(MESSAGE_METADATA_KEY)
+        message.metadata = {
+            **metadata,
+            MESSAGE_METADATA_KEY: {
+                **(namespace if isinstance(namespace, dict) else {}),
+                "ui_message_id": ui_message_id,
+            },
+        }
 
 
 def display_order(messages: Sequence[ModelMessage]) -> list[int]:

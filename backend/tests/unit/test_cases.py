@@ -1,20 +1,37 @@
 """Similarity search over case bases and storing cases into them."""
 
+import inspect
+import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 from cbrkit.spec import dumps
-from exar.tools import Retry
-from pydantic import JsonValue
+from cbrkit.system import CaseBaseCache, Description, Outcome
+from exar.errors import Retry
+from exar.helpers import get_name
+from exar.typing import ToolResult
+from fastapi import HTTPException
+from pydantic import BaseModel, JsonValue
 
+from hivegent.server.routes import cases as routes
+from hivegent.server.routes.cases import (
+    CaseQueryRequest,
+    get_case_base,
+    query_case_base,
+)
+from hivegent.store import User
 from hivegent.tools.base import SearchPath
 from hivegent.tools.cases import (
-    CaseBaseCache,
-    Limits,
+    Bindings,
+    CaseHost,
+    case_changes,
+    casebase,
+    host_limits,
     open_case_base,
-    retain_cases,
     similar_cases,
 )
+from hivegent.tools.cases.casebase import CaseBase, Listing
 from hivegent.tools.changes import ChangeReason, Changeset, Write
 from hivegent.tools.changeset import AppliedChanges, ChangesetOutcome
 
@@ -24,63 +41,78 @@ _BPMN = """<?xml version="1.0" encoding="UTF-8"?>
 <endEvent id="e" name="End"/><sequenceFlow id="f1" sourceRef="s" targetRef="t"/>
 <sequenceFlow id="f2" sourceRef="t" targetRef="e"/></process></definitions>"""
 
+_COLLABORATION = """<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="d">
+<collaboration id="c">
+<participant id="a" name="Shop" processRef="pa"/><participant id="b" name="Bank" processRef="pb"/>
+<messageFlow id="m" sourceRef="t1" targetRef="t2"/></collaboration>
+<process id="pa"><startEvent id="s1"/><sendTask id="t1" name="{task}"/>
+<sequenceFlow sourceRef="s1" targetRef="t1"/></process>
+<process id="pb"><receiveTask id="t2" name="Receive payment"/></process></definitions>"""
+
 _CARS = "model,price,fuel\nGolf,20000,petrol\nPolo,15000,diesel\nPassat,35000,petrol\n"
 
 
-def _open(tmp_path: Path, name: str, cache: CaseBaseCache):
-    return open_case_base((SearchPath.of(tmp_path),), name, Limits(), cache=cache)
+async def _unbound() -> Bindings:
+    return Bindings({}, {})
+
+
+def _host(cache: CaseBaseCache | None = None) -> CaseHost:
+    """The host of the tests, which binds nothing and keeps case bases in *cache*."""
+    return CaseHost(host_limits(), _unbound, cache or CaseBaseCache())
+
+
+def _keys(
+    result: ToolResult[Outcome[int | str, JsonValue] | Description],
+) -> list[int | str]:
+    """The keys of the cases *result* ranks."""
+    assert isinstance(result.data, Outcome)
+
+    return [hit.key for hit in result.data.hits]
 
 
 async def test_ranks_records_by_example_without_writing_and_caches_by_content(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "cars.csv").write_text(_CARS)
     paths = (SearchPath.of(tmp_path),)
-    cache = CaseBaseCache()
-    tool = similar_cases(paths, cache=cache)
+    host = _host()
+    tool = similar_cases(paths, host)
+    reads: list[str] = []
+    read = Listing.read
+
+    def counting(self: Listing) -> object:
+        reads.append(self.canonical)
+
+        return read(self)
+
+    monkeypatch.setattr(Listing, "read", counting)
 
     schema = await tool("cars.csv")
     output = await tool("cars.csv", query={"price": 21000, "fuel": "Petrol"}, limit=2)
 
-    assert "| price | linear " in schema.return_value
-    assert "configuration inferred from the data" in schema.return_value
-    assert [match.key for match in output.metadata.matches] == [0, 2]
-    assert (
-        "| 1 | 0 | 0.97 | 20000 (0.94) | petrol (1.00) | Golf |" in output.return_value
-    )
+    keyed = await tool("cars.csv", query_key="2", limit=1)
+
+    assert "| price | linear " in schema.text
+    assert _keys(output) == [0, 2]
+    assert "| 1 | 0 | 0.97 | 20000 (0.94) | petrol (1.00) | Golf |" in output.text
+    assert _keys(keyed) == [0]
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cars.csv"]
 
-    first = _open(tmp_path, "cars.csv", cache)
-
-    assert _open(tmp_path, "cars.csv", cache) is not first
-    assert _open(tmp_path, "cars.csv", cache).cases is first.cases
+    first = await open_case_base(paths, "cars.csv", host)
+    await open_case_base(paths, "cars.csv", host)
 
     # A sidecar is never read, so it neither changes the configuration nor the cache key.
     (tmp_path / "cars.csv.cbrkit.json").write_text(dumps(first.config))
+    await open_case_base(paths, "cars.csv", host)
 
-    assert _open(tmp_path, "cars.csv", cache).cases is first.cases
+    assert reads == ["cars.csv"]
 
-    with pytest.raises(Retry, match="does not fit"):
+    with pytest.raises(Retry, match="unknown attributes colour"):
         await tool("cars.csv", query={"colour": "red"})
 
-
-def test_the_cache_drops_the_least_recently_used_beyond_its_bytes(
-    tmp_path: Path,
-) -> None:
-    """Each case base weighs at least its share of the bytes, so a cache of two entries keeps two."""
-    cache = CaseBaseCache(max_bytes=2 * 1024 * 1024, max_entries=2)
-
-    for name in ("a.csv", "b.csv", "c.csv"):
-        (tmp_path / name).write_text(_CARS)
-
-    a, b = (_open(tmp_path, name, cache) for name in ("a.csv", "b.csv"))
-
-    assert _open(tmp_path, "a.csv", cache).cases is a.cases
-
-    _ = _open(tmp_path, "c.csv", cache)
-
-    assert _open(tmp_path, "a.csv", cache).cases is a.cases
-    assert _open(tmp_path, "b.csv", cache).cases is not b.cases
+    with pytest.raises(Retry, match="Pass exactly one"):
+        await tool("cars.csv", query={"price": 1}, query_key="0")
 
 
 async def test_ranks_graphs_of_a_folder_without_reading_sidecars_as_cases(
@@ -91,20 +123,116 @@ async def test_ranks_graphs_of_a_folder_without_reading_sidecars_as_cases(
     (flows / "ship.bpmn").write_text(_BPMN.format(task="Ship order"))
     (flows / "bill.bpmn").write_text(_BPMN.format(task="Bill customer"))
     (tmp_path / "query.bpmn").write_text(_BPMN.format(task="Ship orders"))
-    tool = similar_cases((SearchPath.of(tmp_path),))
+    tool = similar_cases((SearchPath.of(tmp_path),), _host())
     output = await tool("flows", query_path="query.bpmn")
 
-    assert output.metadata.count == 2
-    assert [match.key for match in output.metadata.matches] == [
-        "ship.bpmn",
-        "bill.bpmn",
-    ]
-    assert "node t -> t" in output.return_value
+    assert _keys(output) == ["ship.bpmn", "bill.bpmn"]
+    assert "node t -> t" in output.text
 
     (tmp_path / "broken.bpmn").write_text("<definitions><unclosed>")
 
     with pytest.raises(Retry, match="no BPMN or cbrkit graph file"):
         await tool("flows", query_path="broken.bpmn")
+
+
+async def test_ranks_collaborations_with_message_flows_between_pools(
+    tmp_path: Path,
+) -> None:
+    flows = tmp_path / "flows"
+    flows.mkdir()
+    (flows / "pay.bpmn").write_text(_COLLABORATION.format(task="Request payment"))
+    (tmp_path / "query.bpmn").write_text(_COLLABORATION.format(task="Request payment"))
+    output = await similar_cases((SearchPath.of(tmp_path),), _host())(
+        "flows",
+        query_path="query.bpmn",
+    )
+
+    assert _keys(output) == ["pay.bpmn"]
+
+
+async def test_the_route_ranks_by_the_same_tools_and_shows_the_query_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flows = tmp_path / "flows"
+    flows.mkdir()
+    (flows / "ship.bpmn").write_text(_BPMN.format(task="Ship order"))
+    (tmp_path / "cars.csv").write_text(_CARS)
+    (tmp_path / "query.bpmn").write_text(_BPMN.format(task="Ship orders"))
+
+    host = _host()
+    monkeypatch.setattr(routes, "_paths", lambda user: (SearchPath.of(tmp_path),))
+    monkeypatch.setattr(routes, "case_host", lambda: host)
+    loads: list[str] = []
+    open_listed = casebase.open_listed
+
+    async def counting(
+        paths: tuple[SearchPath, ...], path: str, host: CaseHost
+    ) -> tuple[CaseBase, Listing]:
+        loads.append(path)
+
+        return await open_listed(paths, path, host)
+
+    monkeypatch.setattr(casebase, "open_listed", counting)
+
+    graphs = await query_case_base(
+        "flows", CaseQueryRequest(query_path="query.bpmn"), User("u")
+    )
+
+    assert loads == ["flows"]
+
+    keyed = await query_case_base(
+        "flows", CaseQueryRequest(query_key="ship.bpmn"), User("u")
+    )
+    records = await query_case_base(
+        "cars.csv", CaseQueryRequest(query={"price": 21000}, limit=1), User("u")
+    )
+
+    assert graphs.matches[0].key == "ship.bpmn"
+    assert graphs.matches[0].explanation is not None
+    assert graphs.matches[0].explanation.graph is not None
+    assert isinstance(graphs.query, dict) and "nodes" in graphs.query
+    assert keyed.matches == [] and isinstance(keyed.query, dict)
+    assert [match.key for match in records.matches] == [0] and records.query is None
+
+    with pytest.raises(HTTPException, match="unknown attributes"):
+        await query_case_base(
+            "cars.csv", CaseQueryRequest(query={"colour": "red"}), User("u")
+        )
+
+    with pytest.raises(HTTPException, match="price") as bad:
+        await query_case_base(
+            "cars.csv", CaseQueryRequest(query={"price": "abc"}), User("u")
+        )
+
+    assert bad.value.status_code == 400
+
+    with pytest.raises(HTTPException, match="no key of the case base"):
+        await query_case_base("cars.csv", CaseQueryRequest(query_key="red"), User("u"))
+
+
+async def test_the_route_builds_the_query_schema_once_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "cars.csv").write_text(_CARS)
+
+    host = _host()
+    threads: list[int] = []
+    from cbrkit.spec import case_model
+
+    def spy(*args: Any, **kwargs: Any) -> type[BaseModel]:
+        threads.append(threading.get_ident())
+
+        return case_model(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "_paths", lambda user: (SearchPath.of(tmp_path),))
+    monkeypatch.setattr(routes, "case_host", lambda: host)
+    monkeypatch.setattr("cbrkit.system._loaded.case_model", spy)
+
+    response = await get_case_base("cars.csv", User("u"))
+    await get_case_base("cars.csv", User("u"))
+
+    assert "properties" in response.query_schema
+    assert len(threads) == 1 and threading.get_ident() not in threads
 
 
 async def test_refuses_an_empty_query_and_notes_what_no_case_can_match(
@@ -114,13 +242,13 @@ async def test_refuses_an_empty_query_and_notes_what_no_case_can_match(
     (tmp_path / "cars.csv").write_text(
         "price,fuel\n" + "".join(f"{p},{f}\n" for p, f in rows)
     )
-    tool = similar_cases((SearchPath.of(tmp_path),))
+    tool = similar_cases((SearchPath.of(tmp_path),), _host())
 
     for query in ({}, {"fuel": " ", "price": None}):
         with pytest.raises(Retry, match="names no attribute"):
             await tool("cars.csv", query=query)
 
-    output = (await tool("cars.csv", query={"fuel": "hybrid", "price": 9})).return_value
+    output = (await tool("cars.csv", query={"fuel": "hybrid", "price": 9})).text
 
     assert output.startswith("No case shares anything with the query")
     assert "Note: fuel hybrid is none of its values (diesel, petrol)" in output
@@ -138,13 +266,22 @@ async def test_retains_a_solution_as_a_planned_write(tmp_path: Path) -> None:
 
         return AppliedChanges(("wrote cars.csv",))
 
-    tool = retain_cases(paths, commit=commit)
+    tools = {
+        get_name(tool): tool
+        for tool in case_changes(paths, commit=commit, host=_host())
+    }
+    tool = tools["retain_cases"]
+    parameters = inspect.signature(tool).parameters
+
+    assert list(tools) == ["retain_cases", "maintain_case_base"]
+    assert list(parameters) == ["path", "query", "solutions", "dry_run"]
+    assert parameters["dry_run"].default is True
     solution: dict[str, JsonValue] = {"model": "Up", "price": 12000, "fuel": "petrol"}
 
     planned = await tool("cars.csv", query={"price": 12000}, solutions=[solution])
 
     assert committed == []
-    assert "add (solution)" in planned.return_value
+    assert "add (solution)" in planned.text
 
     await tool("cars.csv", query={"price": 12000}, solutions=[solution], dry_run=False)
     [write] = committed[0].operations
@@ -156,3 +293,6 @@ async def test_retains_a_solution_as_a_planned_write(tmp_path: Path) -> None:
     assert write.target == "cars.csv"
     assert write.content == cars + "Up,12000,petrol\n"
     assert (tmp_path / "cars.csv").read_text() == cars
+
+    with pytest.raises(Retry, match="does not enable maintain"):
+        await tools["maintain_case_base"]("cars.csv")

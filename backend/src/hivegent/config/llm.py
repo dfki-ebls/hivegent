@@ -295,9 +295,14 @@ class LlmSettings(Section):
                     f"Model {model_id!r} names a family, which its {runtime} provider ignores"
                 )
 
-        for role in ("default", "aux", "stt", "decision"):
-            model_id = getattr(self, role)
+        roles = {
+            "default": self.default,
+            "aux": self.aux,
+            "stt": self.stt,
+            "decision": self.decision,
+        }
 
+        for role, model_id in roles.items():
             if model_id is not None and model_id not in self.models:
                 raise unknown_reference("Role", role, "model")
 

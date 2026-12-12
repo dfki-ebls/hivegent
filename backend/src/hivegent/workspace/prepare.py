@@ -12,20 +12,13 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
+import anyio.to_thread
 import logfire
-from exar.helpers import bounded_gather
-from exar.ingest import (
-    Asset,
-    AsyncParser,
-    Parsed,
-    cut_short,
-    drop_assets,
-    informative,
-    perceptual_key,
-    relink,
-)
+from exar.helpers import gather
 from exar.ingest import contexts as occurrences
+from exar.ingest import cut_short, drop_assets, group_assets, informative, relink
 from exar.text import decode, replace_controls
+from exar.typing import Asset, Parsed, Parser
 from pydantic import ValidationError
 
 from ..config import model_settings, sanitize_document_path
@@ -48,8 +41,8 @@ from ..store import Workspace
 from ..tools.changes import ChangeRefused
 from ..tools.entries import Part, asset_ref_for, stem_path_from_reference
 from ..types import ProgressReporter
-from .describe import _build_image_description, _build_video_description
-from .metadata import _build_entry_metadata
+from .describe import build_image_description, build_video_description
+from .metadata import build_entry_metadata
 from .paths import not_text
 
 __all__ = ["ConversionCutShort", "PreparedUpload", "prepare_upload"]
@@ -171,7 +164,7 @@ def _derived_entry(
     return _PreparedEntry(
         description_path=description_path,
         markdown=markdown,
-        entry_metadata=_build_entry_metadata(
+        entry_metadata=build_entry_metadata(
             stem_path=stem_path,
             description_path=description_path,
             original_path=filepath,
@@ -198,7 +191,7 @@ async def _prepare_image_entry(
     a converted document; *contexts* carries every occurrence's surrounding
     text so the caption is the single source of truth for that image.
     """
-    markdown = await _build_image_description(filepath, content, media_type, contexts)
+    markdown = await build_image_description(filepath, content, media_type, contexts)
 
     if markdown is None:
         return None
@@ -247,7 +240,7 @@ def _prepare_markdown(
     main = _PreparedEntry(
         description_path=filepath,
         markdown=decoded.text,
-        entry_metadata=_build_entry_metadata(
+        entry_metadata=build_entry_metadata(
             stem_path=stem_path,
             description_path=filepath,
             original_path=original_path,
@@ -299,7 +292,7 @@ async def _prepare_video(
     if ctx is not None:
         ctx.set_stage(_STAGE_VIDEO.current)
 
-    markdown = await _build_video_description(
+    markdown = await build_video_description(
         filepath, content, [f"File name: {PurePosixPath(filepath).name}"]
     )
     main = (
@@ -373,19 +366,18 @@ async def _prepare_conversion_assets(
 
     ref_mapping: dict[str, str | None] = {}
     assets: list[_PreparedAsset] = []
-    # Group described occurrences by perceptual identity so duplicates collapse
-    # to one captioned entry. Images with no stable key (uniform or undecodable)
-    # use their unique relative path so each stays its own singleton group.
-    groups: dict[int | str, list[str]] = {}
+    # Duplicates of a described image collapse to one captioned entry.
+    groups = (
+        await anyio.to_thread.run_sync(group_assets, images, informative)
+        if describe
+        else {}
+    )
+    described = {member for members in groups.values() for member in members}
 
     for relpath, extracted in sorted(images.items()):
-        if not (describe and informative(extracted)):
+        if relpath not in described:
             ref_mapping[relpath] = asset_ref_for(assets_dir, relpath)
             assets.append(_PreparedAsset(child_path(relpath), extracted.data))
-            continue
-
-        key = perceptual_key(extracted.data)
-        groups.setdefault(key if key is not None else relpath, []).append(relpath)
 
     for members in groups.values():
         rep_ref = asset_ref_for(assets_dir, members[0])
@@ -413,13 +405,13 @@ async def _prepare_conversion_assets(
     # Caption unique images concurrently, but capped: a figure-heavy document can
     # have dozens of distinct images, and one unbounded vision request per image
     # trips provider rate limits, so retries make it slower rather than faster.
-    asset_entries = await bounded_gather(
-        groups.values(), _caption_group, limit=model_settings.llm.caption_concurrency
+    asset_entries = await gather(
+        _caption_group, groups.values(), limit=model_settings.llm.caption_concurrency
     )
     return ref_mapping, assets, [entry for entry in asset_entries if entry is not None]
 
 
-def _build_converter(pipeline: str, basename: str, *, describe: bool) -> AsyncParser:
+def _build_converter(pipeline: str, basename: str, *, describe: bool) -> Parser:
     """Instantiate the converter for a resolved pipeline, mapping its errors to HTTP."""
     try:
         return get_converter(
@@ -436,7 +428,7 @@ def _build_converter(pipeline: str, basename: str, *, describe: bool) -> AsyncPa
 
 
 async def _convert_source(
-    filepath: str, content: bytes, converter: AsyncParser, pipeline: str
+    filepath: str, content: bytes, converter: Parser, pipeline: str
 ) -> Parsed:
     """Convert a temp copy of the source, raising the converter's exception.
 

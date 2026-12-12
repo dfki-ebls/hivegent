@@ -104,7 +104,7 @@ def _in_effect(changes: str | None, inherited: str | None) -> str | None:
     return inherited if changes is None else changes or None
 
 
-def _announce(s: AsyncSession, owner: str) -> None:
+def announce(s: AsyncSession, owner: str) -> None:
     """Tell every client of *owner* to list its conversations again once *s* commits, never on a rollback."""
 
     def publish(_session: Session) -> None:
@@ -527,7 +527,7 @@ class PostgresConversationStore(OwnedConversationStore):
             ):
                 raise ConversationConflict(record.conversation_id)
 
-            _announce(s, record.scope)
+            announce(s, record.scope)
 
         self._keep(stored)
 
@@ -568,7 +568,7 @@ class PostgresConversationStore(OwnedConversationStore):
             if row is None:
                 raise ConversationConflict(conversation_id)
 
-            _announce(s, row.user_id)
+            announce(s, row.user_id)
 
             return _record(row)
 
@@ -589,7 +589,7 @@ class PostgresConversationStore(OwnedConversationStore):
             if owner is None:
                 raise ConversationConflict(conversation_id)
 
-            _announce(s, owner)
+            announce(s, owner)
 
     @override
     async def read_entry(self, entry_id: str) -> ConversationEntry:

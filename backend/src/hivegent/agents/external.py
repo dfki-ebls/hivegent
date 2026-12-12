@@ -13,12 +13,13 @@ one with no ``groups`` is the global scope's, the only one a service principal
 sees.  No tool is flagged as a person's own, as with an MCP server's.
 """
 
-import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Literal
 
+import anyio
+import anyio.to_thread
 import httpx2
 import yaml
 from exar.pydantic_ai import tool_effect, toolset
@@ -50,9 +51,6 @@ class DataSource:
     toolset: FunctionToolset[UserDeps]
     instructions: Localized[str]
     close: Callable[[], Awaitable[None]]
-
-    def __post_init__(self) -> None:
-        self.toolset.timeout = model_settings.llm.tool_timeout_seconds
 
     def integration(self) -> DataIntegration:
         """The source as the admin listing shows it, without any secret."""
@@ -105,7 +103,7 @@ def _database(source_id: str, config: SqlDatabaseSettings) -> DataSource:
         ) from exc
 
     sql = Sql(
-        engine=HostEngine(source_id, lambda: engine),
+        engine=HostEngine(source_id, func=lambda: engine),
         prefix=f"{source_id}_",
         tables=tuple(config.tables),
         statements=config.statements,
@@ -114,14 +112,14 @@ def _database(source_id: str, config: SqlDatabaseSettings) -> DataSource:
     )
 
     async def close() -> None:
-        await asyncio.to_thread(engine.dispose)
+        await anyio.to_thread.run_sync(engine.dispose)
 
     return DataSource(
         source_id,
         "database",
         config.host,
         config.groups,
-        toolset(sql.tools()),
+        toolset(sql.tools(), timeout=model_settings.llm.tool_timeout_seconds),
         _instructions(
             Localized(en=f"Database {source_id}:", de=f"Datenbank {source_id}:"),
             sql.instructions(),
@@ -146,7 +144,7 @@ def _api(source_id: str, config: ApiSettings) -> DataSource:
     )
     client.headers.update(config.request_headers)
     api = OpenApi(
-        client=HostClient(source_id, lambda: client),
+        client=HostClient(source_id, func=lambda: client),
         base_url=config.url,
         document=OpenApiDocument.model_validate(
             yaml.safe_load(config.spec.read_text())
@@ -162,7 +160,7 @@ def _api(source_id: str, config: ApiSettings) -> DataSource:
         "api",
         config.host,
         config.groups,
-        toolset(api.tools()),
+        toolset(api.tools(), timeout=model_settings.llm.tool_timeout_seconds),
         _instructions(
             Localized(en=f"API {source_id}:", de=f"API {source_id}:"),
             api.instructions(),

@@ -16,8 +16,8 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from cbrkit.indexable import Prepared
 from exar.agents import session
-from exar.ingest import Chunk
 from exar.tools import BatchData, ItemFailure
+from exar.typing import Chunk
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from pydantic import SecretStr
@@ -43,7 +43,7 @@ from hivegent.config.llm import (
     LlmSettings,
 )
 from hivegent.db.conversations import OwnedConversation
-from hivegent.db.conversations.models import _conversation
+from hivegent.db.conversations.models import owned_handle
 from hivegent.db.documents import EntryState
 from hivegent.metadata import EntryMetadata, EntryOrigin
 from hivegent.security import OperatorUrl
@@ -138,7 +138,7 @@ async def in_run[T](deps: UserDeps, run: Awaitable[T]) -> T:
 
 def owned(label: str, user: User | None = None) -> OwnedConversation:
     """The conversation named *label* (see :func:`label_id`) of *user*, ``u`` when none is given."""
-    return _conversation((user or User("u")).id, label_id(label))
+    return owned_handle((user or User("u")).id, label_id(label))
 
 
 def png_bytes(info: PngInfo | None = None) -> bytes:

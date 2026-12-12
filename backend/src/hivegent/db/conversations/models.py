@@ -11,6 +11,7 @@ from pydantic_ai import ModelMessagesTypeAdapter
 from pydantic_ai.messages import ModelMessage
 
 from ...config import sanitize_user_id
+from ...shared.models import ApiModel
 
 __all__ = [
     "ConversationData",
@@ -69,7 +70,7 @@ class OwnedConversation:
         return self.user_root(data_dir, self.owner) / self.key
 
 
-def _conversation(owner: str, conversation_id: UUID) -> OwnedConversation:
+def owned_handle(owner: str, conversation_id: UUID) -> OwnedConversation:
     """The one constructor of :class:`OwnedConversation`, for the ownership checks below."""
     conversation = object.__new__(OwnedConversation)
     object.__setattr__(conversation, "owner", owner)
@@ -98,7 +99,7 @@ class ConversationData(BaseModel):
         return ModelMessagesTypeAdapter.dump_python(v, mode="json")
 
 
-class ConversationSummary(BaseModel):
+class ConversationSummary(ApiModel, frozen=True):
     """Lightweight conversation row for list views."""
 
     id: UUID

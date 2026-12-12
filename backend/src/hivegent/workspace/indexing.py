@@ -7,7 +7,6 @@ still holds the content they were made from (:func:`_holds`), else the change
 that replaced it indexes it.
 """
 
-import asyncio
 import logging
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -18,8 +17,10 @@ from stat import S_ISREG
 from types import MappingProxyType
 from uuid import UUID
 
+import anyio
+import anyio.to_thread
 import logfire
-from exar.helpers import bounded_gather
+from exar.helpers import gather
 from exar.ingest import Ingested, index_document
 from exar.memory import digest
 from exar.text import NOT_TEXT_REASON, decode
@@ -50,8 +51,8 @@ from ..tools.entries import (
 )
 from .locks import locked_transaction
 from .metadata import (
-    _entry_metadata_from_disk,
-    _refresh_unchanged_entry,
+    entry_metadata_from_disk,
+    refresh_unchanged_entry,
 )
 from .operations import Root
 from .paths import kept_changes
@@ -88,7 +89,7 @@ def _stat_of(path: Path) -> ContentStat | None:
 
 async def description_stat(store: Workspace, stem: str) -> ContentStat | None:
     """The stat of the description of the entry at *stem* of *store*, ``None`` without one."""
-    return await asyncio.to_thread(
+    return await anyio.to_thread.run_sync(
         _stat_of, store.path / Part(stem, "description").path
     )
 
@@ -106,7 +107,7 @@ async def _holds(
     return (
         location is not None
         and location[0] == store.store_key
-        and await asyncio.to_thread(
+        and await anyio.to_thread.run_sync(
             _stat_of, store.workspace_dir() / Part(location[1], "description").path
         )
         == stat
@@ -185,7 +186,7 @@ async def chunk_and_index_document(
 
 
 @dataclass(frozen=True, slots=True)
-class _Pending:
+class Pending:
     """A projection whose row exists, to index outside the lock."""
 
     document_id: UUID
@@ -194,14 +195,14 @@ class _Pending:
     state: db_documents.EntryState
 
 
-async def _upsert_pending(
+async def upsert_pending(
     store: Workspace,
     entry: EntryMetadata,
     content: str,
     stat: ContentStat | None,
     *,
     s: AsyncSession,
-) -> _Pending:
+) -> Pending:
     """Upsert the row of *entry*, whose description holds *content* at *stat*, to index it."""
     document_id, state = await db_documents.upsert_document(
         store,
@@ -212,7 +213,7 @@ async def _upsert_pending(
         s=s,
     )
 
-    return _Pending(document_id, content, stat, state)
+    return Pending(document_id, content, stat, state)
 
 
 type _Probe = tuple[EntryPaths, ContentStat | None]
@@ -283,12 +284,12 @@ def _is_current(
     if stat is None or state is None or state.content_stat != stat:
         return False
 
-    entry = _entry_metadata_from_disk(resolved, state.metadata)
+    entry = entry_metadata_from_disk(resolved, state.metadata)
 
     return state.metadata == entry and _chunked_currently(store, state, entry)
 
 
-async def _index_projection(store: Workspace, pending: _Pending) -> bool:
+async def index_projection(store: Workspace, pending: Pending) -> bool:
     """Index *pending* if its text or chunker changed, else stamp its stat, returning whether SQL changed.
 
     Its row already holds the entry's metadata, written with it.
@@ -320,7 +321,7 @@ async def _derive_entry(
     stat: ContentStat | None,
     *,
     s: AsyncSession,
-) -> _Pending | bool:
+) -> Pending | bool:
     """Re-derive one logical entry's row from its on-disk markdown, returning what to index or whether SQL changed.
 
     Drops the row of a description gone from disk, unless a change is kept
@@ -337,13 +338,13 @@ async def _derive_entry(
     workspace_dir = store.workspace_dir()
     description = resolved.description_path
 
-    if await asyncio.to_thread(_stat_of, workspace_dir / description) != stat:
+    if await anyio.to_thread.run_sync(_stat_of, workspace_dir / description) != stat:
         return False
 
     state = await db_documents.get_entry_state(store, description, s=s)
 
     if stat is None:
-        if await asyncio.to_thread(kept_changes):
+        if await anyio.to_thread.run_sync(kept_changes):
             return False
 
         # A pending row beside its original awaits the conversion a failed one
@@ -358,7 +359,7 @@ async def _derive_entry(
         # Entry gone on disk: drop the row if one exists (chunks cascade).
         return await db_documents.delete_document(store, description, s=s)
 
-    entry = _entry_metadata_from_disk(resolved, state.metadata if state else None)
+    entry = entry_metadata_from_disk(resolved, state.metadata if state else None)
 
     # A stored stat equal to the file's means the digest cannot have changed,
     # unless the chunks were made with another chunker.
@@ -367,9 +368,9 @@ async def _derive_entry(
         and state.content_stat == stat
         and _chunked_currently(store, state, entry)
     ):
-        return await _refresh_unchanged_entry(store, state, entry, stat, s=s)
+        return await refresh_unchanged_entry(store, state, entry, stat, s=s)
 
-    decoded = await asyncio.to_thread(
+    decoded = await anyio.to_thread.run_sync(
         lambda: decode((workspace_dir / description).read_bytes())
     )
 
@@ -379,7 +380,7 @@ async def _derive_entry(
         logger.warning("Skipping %s: content %s", description, NOT_TEXT_REASON)
         return False
 
-    return await _upsert_pending(store, entry, decoded.text, stat, s=s)
+    return await upsert_pending(store, entry, decoded.text, stat, s=s)
 
 
 async def sync_entries_from_disk(
@@ -404,7 +405,9 @@ async def sync_entries_from_disk(
     still reconciles.  Each write commits on its own, so skipping a failure
     cannot corrupt the ones that follow.
     """
-    probes = await asyncio.to_thread(_probe_all, store, tuple(references))
+    probes = await anyio.to_thread.run_sync(
+        _probe_all, store, tuple(references), abandon_on_cancel=True
+    )
     stale = [
         reference
         for reference, (resolved, stat) in probes.items()
@@ -421,7 +424,7 @@ async def sync_entries_from_disk(
             if isinstance(derived, bool):
                 return derived
 
-            return await _index_projection(store, derived)
+            return await index_projection(store, derived)
         except Exception:
             logger.warning(
                 "Failed to reconcile %s/%s from disk",
@@ -432,6 +435,6 @@ async def sync_entries_from_disk(
 
             return False
 
-    changed = await bounded_gather(stale, sync, limit=settings.jobs.max_concurrency)
+    changed = await gather(sync, stale, limit=settings.jobs.max_concurrency)
 
     return sum(changed)

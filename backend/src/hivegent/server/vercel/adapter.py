@@ -24,7 +24,7 @@ from functools import cached_property
 from time import monotonic
 from typing import Any, Literal, TypedDict, override
 
-from exar.helpers import shield_to_completion
+from exar.helpers import shielded
 from pydantic_ai import (
     AgentRunEvents,
     AgentRunResult,
@@ -71,10 +71,10 @@ from pydantic_ai.ui.vercel_ai.response_types import (
 )
 from pydantic_ai_harness.sub_agents import TaskOutputPart
 
-from ...agents.approval import APPROVAL_NOTE, APPROVED_CHANGES, changes_digest
+from ...agents.approval import APPROVAL_NOTE, APPROVED_CHANGES, approval_metadata
 from ...agents.common import ASK_USER_TOOL
 from ...agents.tools.ask import ANSWERS, DISMISSED_QUESTIONS
-from ...db.conversations import prompt_items
+from ...db.conversations import SERVER_KEYS, prompt_items
 from ...shared.l10n import Localized
 from ..turns import (
     INTERRUPTED_TOOL_ERROR,
@@ -193,17 +193,22 @@ class RunEnd:
     def deferred(self) -> DeferredToolRequests | None:
         """The calls the run paused for, ``None`` unless it paused.
 
-        Without what they were deferred with and the arguments they run with,
-        which the response that asked stores once for the client
-        (:data:`APPROVAL_METADATA_KEY`, :data:`APPROVAL_ARGS_KEY`), and which a
-        resume validates again.
+        Keep the approval bindings with the pending calls. The response
+        carries the summaries and displayed arguments for the client.
         """
         output = None if self.result is None else self.result.output
 
-        return (
-            replace(output, metadata={}, validated_args={})
-            if isinstance(output, DeferredToolRequests)
-            else None
+        if not isinstance(output, DeferredToolRequests):
+            return None
+
+        return replace(
+            output,
+            metadata={
+                call.tool_call_id: binding
+                for call in output.approvals
+                if (binding := approval_metadata(output.metadata.get(call.tool_call_id)))
+            },
+            validated_args={},
         )
 
 
@@ -275,7 +280,6 @@ class ChatEventStream[DepsT, OutputT](VercelAIEventStream[DepsT, OutputT]):
     :data:`APPROVAL_ARGS_KEY` the same way, so the user approves those.
     """
 
-    clock: Callable[[], float] = monotonic
     _thinking_started_at: float | None = None
     _thinking_durations_ms: list[int] = field(default_factory=list[int])
 
@@ -326,7 +330,7 @@ class ChatEventStream[DepsT, OutputT](VercelAIEventStream[DepsT, OutputT]):
     async def handle_thinking_start(
         self, part: ThinkingPart, follows_thinking: bool = False
     ) -> AsyncIterator[BaseChunk]:
-        self._thinking_started_at = self.clock()
+        self._thinking_started_at = monotonic()
         async for chunk in super().handle_thinking_start(
             part, follows_thinking=follows_thinking
         ):
@@ -337,7 +341,7 @@ class ChatEventStream[DepsT, OutputT](VercelAIEventStream[DepsT, OutputT]):
     ) -> AsyncIterator[BaseChunk]:
         if self._thinking_started_at is not None:
             self._thinking_durations_ms.append(
-                round((self.clock() - self._thinking_started_at) * 1000)
+                round((monotonic() - self._thinking_started_at) * 1000)
             )
             self._thinking_started_at = None
 
@@ -363,9 +367,17 @@ class ChatEventStream[DepsT, OutputT](VercelAIEventStream[DepsT, OutputT]):
                 (APPROVAL_ARGS_KEY, output.validated_args),
             ):
                 if approvals := {
-                    call.tool_call_id: by_call[call.tool_call_id]
+                    call.tool_call_id: (
+                        {
+                            name: value
+                            for name, value in data.items()
+                            if name != APPROVED_CHANGES
+                        }
+                        if key == APPROVAL_METADATA_KEY and isinstance(data, Mapping)
+                        else data
+                    )
                     for call in output.approvals
-                    if call.tool_call_id in by_call
+                    if (data := by_call.get(call.tool_call_id)) is not None
                 }:
                     ui_metadata[key] = approvals
 
@@ -382,14 +394,23 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
 
     An attachment's filename, which the base adapter drops, is kept as the
     identifier of its ``BinaryContent``, which no model reads in a user prompt.
-    The thinking of a turn is timed on *clock*.
     """
-
-    clock: Callable[[], float] = monotonic
 
     @classmethod
     @override
     def load_messages(cls, messages: Sequence[UIMessage]) -> list[ModelMessage]:
+        """Load the history a client supplied, a chat request's or an imported archive's.
+
+        A client speaks for the user and the replies it was shown, never for
+        the operator, so its system messages are dropped, like the metadata
+        only the server writes (:data:`SERVER_KEYS`), which would hide a
+        message from the transcript while the model still reads it.
+        """
+        messages = [
+            message.model_copy(update={"metadata": _client_metadata(message.metadata)})
+            for message in messages
+            if message.role != "system"
+        ]
         filenames = {
             part.url: part.filename
             for message in messages
@@ -452,7 +473,6 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
             sdk_version=self.sdk_version,
             server_message_id=self.server_message_id,
             manage_system_prompt=self.manage_system_prompt,
-            clock=self.clock,
         )
 
     @cached_property
@@ -548,10 +568,8 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
         """Never derived from the request alone, :meth:`resume` builds them."""
         return None
 
-    def resume(
-        self, pending: DeferredToolRequests | None, history: Sequence[ModelMessage]
-    ) -> DeferredToolResults | None:
-        """Resume the run on *history* with the user's decisions, notes, and answers to *pending*.
+    def resume(self, pending: DeferredToolRequests | None) -> DeferredToolResults | None:
+        """Resume the run with the user's decisions, notes, and answers to *pending*.
 
         *pending* are the calls the conversation's record awaits.  An answer to
         a call that is no longer pending is dropped, as the client re-sends
@@ -564,11 +582,8 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
         denial wraps it into the refusal the model reads
         (:func:`denial_message`) and an approval hands it to the call as
         metadata, which :class:`~hivegent.agents.approval.ApprovalNotes`
-        appends to its result.  An approval is bound to the changes the call
-        asked with, as the response that asked in *history* stores them
-        (:data:`APPROVAL_METADATA_KEY`), so the write gate refuses it once they
-        planned to others.  Answers to questions are the results of their
-        calls as they stand.
+        appends to its result. The pending call carries its workspace approval.
+        Answers to questions are the results of their calls as they stand.
 
         Raises:
             StaleAnswers: If the client is behind the store.
@@ -577,7 +592,7 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
                 other kind of result, such as an approval answered like a question.
         """
         decisions = self.approval_decisions
-        awaiting = _awaiting_approval(pending)
+        awaiting = awaiting_approval(pending)
 
         if not awaiting.issuperset(decisions):
             raise StaleAnswers
@@ -599,15 +614,6 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
 
             return None
 
-        asked = {
-            call_id: summary
-            for message in history
-            if isinstance(message, ModelResponse) and message.metadata
-            for call_id, summary in message.metadata.get(
-                APPROVAL_METADATA_KEY, {}
-            ).items()
-        }
-
         return pending.build_results(
             calls=answers,
             approvals={
@@ -618,7 +624,7 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
             },
             metadata={
                 call_id: {
-                    APPROVED_CHANGES: changes_digest(asked.get(call_id)),
+                    **approval_metadata(pending.metadata.get(call_id)),
                     **({APPROVAL_NOTE: decision.reason} if decision.reason else {}),
                 }
                 for call_id, decision in decisions.items()
@@ -645,6 +651,20 @@ def _filename(item: BinaryContent) -> bool:
     )
 
 
+def _client_metadata(metadata: object) -> object:
+    """A client message's *metadata* without the keys only the server writes.
+
+    >>> _client_metadata({"hidden": True, "chatError": "failed"})
+    {'chatError': 'failed'}
+    """
+    if not isinstance(metadata, Mapping):
+        return metadata
+
+    server_only = {*SERVER_KEYS, APPROVAL_METADATA_KEY, APPROVAL_ARGS_KEY}
+
+    return {key: value for key, value in metadata.items() if key not in server_only}
+
+
 def _named(item: UserContent, filenames: Mapping[str, str]) -> UserContent:
     """*item*, identified by its filename among *filenames* when it is an attachment named there."""
     if (
@@ -663,7 +683,7 @@ def _named(item: UserContent, filenames: Mapping[str, str]) -> UserContent:
     )
 
 
-def _awaiting_approval(pending: DeferredToolRequests | None) -> set[str]:
+def awaiting_approval(pending: DeferredToolRequests | None) -> set[str]:
     """The ids of the *pending* calls that await an approval."""
     return (
         set() if pending is None else {call.tool_call_id for call in pending.approvals}
@@ -754,7 +774,7 @@ def run_and_persist[DepsT, OutputT](
                 # an approval, persist what completed (to completion, so the
                 # turn ends only once it is stored, and a failure can only be
                 # logged) and propagate.
-                _ = await shield_to_completion(
+                _ = await shielded(
                     _persist_safely(
                         persist_turn,
                         close_orphan_tool_calls(
@@ -770,7 +790,7 @@ def run_and_persist[DepsT, OutputT](
                 messages = close_orphan_tool_calls(messages, RUN_ERROR_CLOSED, "failed")
                 record_turn_error(messages, error_text)
 
-            if not await shield_to_completion(_persist_safely(persist_turn, messages)):
+            if not await shielded(_persist_safely(persist_turn, messages)):
                 yield ErrorChunk(error_text=_SAVE_FAILED.current)
 
     return relay()

@@ -3,11 +3,10 @@
 No async and no SQL: this module is the path arithmetic, the HTTP-level
 validation every mutation shares (the upload size limit), and the blocking
 filesystem primitives the mutations build from, including the rename journal
-(:class:`_Journal`) every change is installed and rolled back through, and
+(:class:`Journal`) every change is installed and rolled back through, and
 which the boot replays for a change a crash interrupted.
 """
 
-import asyncio
 import logging
 import os
 import time
@@ -17,7 +16,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, BinaryIO, Literal, Self
 
-from cbrkit.io import atomic_write, durable_rename, is_partial, sync_directory
+import anyio
+import anyio.to_thread
+from exar.helpers import atomic_write, durable_rename, is_partial, sync_directory
 from exar.text import NOT_TEXT_REASON
 from pydantic import Field, TypeAdapter, ValidationError
 
@@ -77,7 +78,7 @@ def not_text(path: str) -> Localized[str]:
     )
 
 
-def _parent_is_file(path: str) -> Localized[str]:
+def parent_is_file(path: str) -> Localized[str]:
     return Localized(
         en=f"Destination parent '{path}' is a file",
         de=f"Der übergeordnete Pfad „{path}“ des Ziels ist eine Datei",
@@ -93,11 +94,11 @@ def file_too_large(limit: int) -> Localized[str]:
 
 logger = logging.getLogger(__name__)
 
-_STAGE_PREFIX = ".stage-"
+STAGE_PREFIX = ".stage-"
 """How a change's staging directory beside the roots it changes is named."""
 
 
-def _shown(root: Root, local: str) -> str:
+def shown_path(root: Root, local: str) -> str:
     """The canonical path a message names, not the one local to the store.
 
     Every string this package hands back is read by a model or a client that
@@ -110,7 +111,7 @@ def _shown(root: Root, local: str) -> str:
     return root.mount.render(local)
 
 
-def _write_workspace_file(
+def write_workspace_file(
     workspace_dir: Path, filepath: str, content: bytes, *, sync_folder: bool = True
 ) -> Path:
     """Write a file into the workspace atomically and durably, creating its parent directories.
@@ -123,7 +124,7 @@ def _write_workspace_file(
     return full_path
 
 
-def _write_markdown_file(
+def write_markdown_file(
     workspace_dir: Path, filepath: str, content: str, *, sync_folder: bool = True
 ) -> ContentStat | None:
     """Write a markdown projection into the workspace, returning its fingerprint.
@@ -135,14 +136,14 @@ def _write_markdown_file(
     is always stored as UTF-8, whatever the source encoding was.
     """
     return ContentStat.from_path(
-        _write_workspace_file(
+        write_workspace_file(
             workspace_dir, filepath, content.encode("utf-8"), sync_folder=sync_folder
         )
     )
 
 
 @dataclass(slots=True, frozen=True)
-class _WorkspaceChange:
+class WorkspaceChange:
     """One live workspace path and its staged replacement, or removal."""
 
     relative_path: str
@@ -250,7 +251,7 @@ def _journals() -> Path:
 
 
 @dataclass(slots=True)
-class _Journal:
+class Journal:
     """Undo log of the renames one change makes, replayed in reverse to undo it.
 
     Every step is a rename, so it is cheap whatever it moves, and undoing it
@@ -288,7 +289,7 @@ class _Journal:
     def log(self) -> Path:
         """The file the undo of every step is appended to."""
         # Named apart from the staging areas, which :func:`_sweep_staging` takes for leftovers.
-        return _journals() / f"{self.staging.name.removeprefix(_STAGE_PREFIX)}.jsonl"
+        return _journals() / f"{self.staging.name.removeprefix(STAGE_PREFIX)}.jsonl"
 
     @property
     def kept(self) -> Path:
@@ -418,7 +419,7 @@ class _Journal:
         self._step(_Restore(target, source))
         self._move(source, target)
 
-    def apply(self, workspace: Path, change: _WorkspaceChange) -> None:
+    def apply(self, workspace: Path, change: WorkspaceChange) -> None:
         """Install one staged change into *workspace*, or remove its path."""
         live = workspace / change.relative_path
 
@@ -546,7 +547,7 @@ def _prepared() -> set[str]:
 
     for log in _logs():
         with suppress(OSError, ValueError):
-            journal = _Journal.load(log)
+            journal = Journal.load(log)
 
             if (
                 journal is not None
@@ -567,7 +568,7 @@ def _recover(statuses: Mapping[str, bool | None]) -> None:
     """
     for log in _logs():
         try:
-            journal = _Journal.load(log)
+            journal = Journal.load(log)
         except OSError, ValueError:
             logger.exception("Cannot read the journal %s, keeping it", log)
             continue
@@ -601,7 +602,7 @@ def _recover(statuses: Mapping[str, bool | None]) -> None:
 async def recover_changesets() -> None:
     """Settle every change a crashed server interrupted, as the boot does before anything else.
 
-    One server runs at a time (:func:`~hivegent.db.engine.serving`), so every
+    One server runs at a time (:func:`~hivegent.db.engine.exclusive_storage`), so every
     journal found then is one a crash interrupted.  A change whose rows
     committed is kept and every other rolled back.  A journal that cannot be read, undone in full, or
     decided keeps its staging area for the operator, and is one of :func:`kept_changes`.
@@ -610,11 +611,11 @@ async def recover_changesets() -> None:
     """
     statuses = {
         xid: await db_changes.committed(xid)
-        for xid in await asyncio.to_thread(_prepared)
+        for xid in await anyio.to_thread.run_sync(_prepared)
     }
-    await asyncio.to_thread(_recover, statuses)
+    await anyio.to_thread.run_sync(_recover, statuses)
 
-    await asyncio.to_thread(_sweep_staging)
+    await anyio.to_thread.run_sync(_sweep_staging)
 
 
 _PARTIAL_GRACE = 3600.0
@@ -622,9 +623,9 @@ _PARTIAL_GRACE = 3600.0
 
 
 def sweep_partials(data: Path, now: float | None = None) -> int:
-    """Remove the partial files of interrupted writes (:func:`cbrkit.io.is_partial`) anywhere below *data*.  Blocking.
+    """Remove the partial files of interrupted writes (`exar.helpers.is_partial`) anywhere below *data*.  Blocking.
 
-    Every write of the data directory goes through `cbrkit.io.atomic_write`,
+    Every write of the data directory goes through `exar.helpers.atomic_write`,
     so one sweep covers workspaces, mirrors, conversations, and libraries
     alike.  Symlinks are never followed, and a file younger than
     `_PARTIAL_GRACE` is kept, so it runs safely beside the writes in progress.
@@ -661,14 +662,14 @@ def _sweep_staging() -> None:
     """
     data = settings.data_dir
     stages = [
-        *data.glob(f"{_STAGE_PREFIX}*"),
-        *data.glob(f"*/{_STAGE_PREFIX}*"),
+        *data.glob(f"{STAGE_PREFIX}*"),
+        *data.glob(f"*/{STAGE_PREFIX}*"),
     ]
     named: set[Path] = set()
 
     for log in (*_journals().glob("*.jsonl"), *_journals().glob("*.kept")):
         try:
-            journal = _Journal.load(log)
+            journal = Journal.load(log)
         except FileNotFoundError:
             continue
         except OSError, ValueError:
@@ -696,7 +697,7 @@ def kept_changes() -> list[Path]:
 
     for log in sorted(_journals().glob("*.jsonl")):
         try:
-            _ = _Journal.load(log)
+            _ = Journal.load(log)
         except FileNotFoundError:
             continue
         except OSError, ValueError:
@@ -705,7 +706,7 @@ def kept_changes() -> list[Path]:
     return kept
 
 
-def _enforce_file_size(content: bytes) -> None:
+def enforce_file_size(content: bytes) -> None:
     """Reject content exceeding the configured maximum upload size."""
     limit = model_settings.limits.max_file_size_bytes
     if len(content) > limit:

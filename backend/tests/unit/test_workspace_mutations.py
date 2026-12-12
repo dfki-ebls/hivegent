@@ -34,7 +34,7 @@ from tests.helpers import FakeIndex, entry
 _HELLO = content_hash("hello world")
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class Space:
     """A personal and a group workspace over the in-memory index."""
 

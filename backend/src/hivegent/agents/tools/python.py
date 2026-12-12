@@ -10,7 +10,6 @@ is the same question as which tools the model may call, asked of the same two
 lists.
 """
 
-import asyncio
 import os
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -18,12 +17,15 @@ from dataclasses import replace
 from enum import Enum
 from functools import cache
 
+import anyio
 from cachetools import LRUCache
 from exar.agents import call
-from exar.helpers import get_name
+from exar.errors import Retry
+from exar.helpers import effect_of, get_name
 from exar.memory import digest
-from exar.tools import Retry, effect_of, tool_action
-from exar.typing import Decide, Question
+from exar.pydantic_ai import ToolOptions
+from exar.tools import tool_action
+from exar.typing import Decide, Question, Tool, ToolResult
 from pydantic_ai import RunContext
 from pydantic_ai.models import Model
 from pydantic_monty import ResourceLimits
@@ -36,13 +38,13 @@ from ...sandbox import get_monty_pool
 from ...shared.l10n import Localized
 from ...skills import skill_dir
 from ...store import USER_PREFIX
-from ...tools.base import ToolFunc
 from ...tools.complete import COMPLETE_INSTRUCTIONS, CompletionReasoning, complete
 from ...tools.decision import DECIDE_INSTRUCTIONS, JUDGE_INSTRUCTIONS, decide, judge
 from ...tools.monty import MontySurface, monty_surface
 from ...tools.python import (
     CodeArg,
     PythonArgsArg,
+    PythonResult,
     PythonScriptPathArg,
     ScriptCheck,
     check_script,
@@ -59,7 +61,7 @@ from ..common import (
     UserDeps,
     probe_context,
 )
-from .explore import INJECTED, injected_tools
+from .explore import INJECTED, explore_toolset, injected_tools
 from .write import program_writes
 
 __all__ = [
@@ -100,7 +102,7 @@ async def _counted(completions: Completions) -> AsyncGenerator[None]:
 # Handed the run rather than the deps, since each call counts on its usage.
 # The model is built on a program's first call and reused by the rest, and the
 # turn's completions on the deps bound the calls of all its programs.
-def _complete(ctx: RunContext[UserDeps]) -> ToolFunc:
+def _complete(ctx: RunContext[UserDeps]) -> Tool:
     config = turn_llm(ctx.deps.llm)
     completions = ctx.deps.completions
     capabilities = (completions,)
@@ -132,7 +134,7 @@ def _complete(ctx: RunContext[UserDeps]) -> ToolFunc:
     return complete(completion=completion)
 
 
-def _decisions(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
+def _decisions(ctx: RunContext[UserDeps]) -> list[Tool]:
     """The ``judge`` and ``decide`` functions on the ``llm.decision`` model, none while it is unset.
 
     Their calls count against the turn's completions, like those of ``complete``,
@@ -156,11 +158,9 @@ def _decisions(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
         return llm.decide_from_config(config, Enum("Option", names))
 
     async def ask[T](agent: Decide[T], question: str, text: str) -> T:
-        async with (
-            _counted(completions),
-            asyncio.timeout(settings.sandbox.completion_timeout_seconds),
-        ):
-            return await call(agent, Question(instructions=question, text=text))
+        async with _counted(completions):
+            with anyio.fail_after(settings.sandbox.completion_timeout_seconds):
+                return await call(agent, Question(instructions=question, text=text))
 
     async def judgement(question: str, text: str) -> float:
         return await ask(judgement_agent(), question, text)
@@ -179,7 +179,7 @@ _GUIDANCE: Mapping[str, Localized[str]] = {
 """Guidance a run's prompt carries while a program may call the function of its name."""
 
 
-def _sandbox_functions(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
+def _sandbox_functions(ctx: RunContext[UserDeps]) -> list[Tool]:
     """Every function this deployment can hand a program of the run *ctx*, ``judge`` and ``decide`` once ``llm.decision`` is set."""
     return [*injected_tools(ctx), _complete(ctx), *_decisions(ctx)]
 
@@ -199,19 +199,24 @@ it (:func:`~hivegent.agents.check_tool_settings`).
 """
 
 
-def _live(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
+def _live(ctx: RunContext[UserDeps]) -> list[Tool]:
     """The functions the policy of the run *ctx* allows outright, which only reads are.
 
     A running program cannot stop for an approval, so it is handed no tool the
-    policy asks about.
+    policy asks about.  An injected tool is decided with the metadata it is
+    served with, so its flags, a people-only one's, count here too.
     """
     policy = ctx.deps.policy
+
+    def allowed(name: str) -> bool:
+        metadata = explore_toolset.metadata(name) if name in INJECTED else None
+
+        return policy(tool_action(name, "read", metadata=metadata)) == "allow"
 
     return [
         func
         for func in _sandbox_functions(ctx)
-        if (effect := effect_of(func)) == "read"
-        and policy(tool_action(get_name(func), effect)) == "allow"
+        if effect_of(func) == "read" and allowed(get_name(func))
     ]
 
 
@@ -281,7 +286,7 @@ def sandbox_instructions(ctx: RunContext[UserDeps]) -> str:
 # skills, so a skill's script reads the files beside it, while `writable` is the
 # narrower span its changes may touch, only `/tmp` in a mode that may not write,
 # and `commit` lands them once it succeeded.
-def _run_python(ctx: RunContext[UserDeps]) -> ToolFunc:
+def _run_python(ctx: RunContext[UserDeps]) -> Tool[ToolResult[PythonResult]]:
     deps = ctx.deps
     writes = program_writes(deps)
 
@@ -292,6 +297,8 @@ def _run_python(ctx: RunContext[UserDeps]) -> ToolFunc:
         writable=writes.paths,
         commit=writes.commit,
         changeset_limits=_changeset_limits,
+        # `/tmp` holds what its quota does, at least a character a byte.
+        folder_max_chars=settings.tmp.max_bytes,
         surface=sandbox_surface(ctx),
         max_host_calls=settings.sandbox.max_host_calls,
         max_wall_seconds=settings.sandbox.max_wall_seconds,
@@ -319,7 +326,7 @@ _CHECK_LIMITS: ResourceLimits = {
 _checked: LRUCache[tuple[str, str], ScriptCheck] = LRUCache(maxsize=1024)
 """Every script checked, by its content and canonical path, never stored."""
 
-_check_slots = asyncio.Semaphore(
+_check_slots = anyio.CapacityLimiter(
     max(1, (settings.sandbox.max_processes or os.cpu_count() or 1) // 2)
 )
 """The workers checks hold at once, at most half the pool, so ``run_python`` always finds one."""
@@ -391,9 +398,9 @@ async def validate_run_python(
     _ = validate_program_source(code, script_path, args)
 
 
-def python_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc | Hooked]:
+def python_tools(ctx: RunContext[UserDeps]) -> list[Tool | Hooked]:
     """The ``run_python`` tool, for one run."""
-    return [Hooked(_run_python(ctx), args_validator=validate_run_python)]
+    return [Hooked(_run_python(ctx), ToolOptions(args_validator=validate_run_python))]
 
 
 python_toolset = AgentTools(factory=python_tools, gateway=True, timeout=SELF_BOUNDED)

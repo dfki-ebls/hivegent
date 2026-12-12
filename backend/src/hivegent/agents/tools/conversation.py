@@ -6,8 +6,8 @@ from typing import Annotated
 from uuid import UUID
 
 from exar.tools import effect
-from exar.tools.batch import tool_return
 from exar.tools.files import BLOCK_SEP
+from exar.typing import ToolResult
 from pydantic import Field
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry
@@ -15,7 +15,6 @@ from pydantic_ai.messages import (
     ModelMessage,
     TextPart,
     ToolCallPart,
-    ToolReturn,
     UserPromptPart,
 )
 
@@ -34,7 +33,7 @@ from ...db.conversations import (
 from ...db.conversations import (
     search_conversation as _search_conversation,
 )
-from ...tools.base import ToolFunc, render_arguments
+from ...tools.base import render_arguments
 from ..common import AgentTools, UserDeps
 
 __all__ = [
@@ -152,7 +151,7 @@ def format_matches(matches: Iterable[ConversationMatch]) -> str:
 @effect("read")
 async def list_conversations(
     ctx: RunContext[UserDeps],
-) -> ToolReturn:
+) -> ToolResult[list[ConversationSummary]]:
     """List past conversations as `id  date  title`, most recent first.
 
     Metadata only: no message content is returned.  Pass an `id` from this
@@ -161,14 +160,14 @@ async def list_conversations(
     conversations = await _list_conversations(ctx.deps.user)
     formatted = "\n".join(map(_header, conversations)) or "(no conversations)"
 
-    return tool_return(conversations, formatted)
+    return ToolResult(data=conversations, text=formatted)
 
 
 @effect("read")
 async def get_conversation(
     ctx: RunContext[UserDeps],
     conversation_id: UUID,
-) -> ToolReturn:
+) -> ToolResult[ConversationData]:
     """Load a past conversation's full content for analysis.
 
     Returns the conversation header plus messages so the LLM can scan
@@ -180,7 +179,7 @@ async def get_conversation(
     if conv is None:
         raise ModelRetry(f"conversation '{conversation_id}' not found.")
 
-    return tool_return(conv, format_conversation(conv))
+    return ToolResult(data=conv, text=format_conversation(conv))
 
 
 @effect("read")
@@ -189,7 +188,7 @@ async def search_conversation(
     query: QueryArg,
     conversation_id: ConversationIdArg = None,
     limit: LimitArg = 5,
-) -> ToolReturn:
+) -> ToolResult[list[ConversationMatch]]:
     """Search a conversation's stored messages by keywords, best match first.
 
     Recovers what an earlier turn said or did, including turns a
@@ -213,13 +212,11 @@ async def search_conversation(
     found = await _search_conversation(owned, query, _render_parts, limit=limit)
     matches = [ConversationMatch(position, text) for position, text in found]
 
-    return tool_return(matches, format_matches(matches))
+    return ToolResult(data=matches, text=format_matches(matches))
 
 
-def conversation_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
-    """The tools over the user's past conversations, the same for every run."""
-    return [list_conversations, get_conversation, search_conversation]
-
-
-conversation_toolset = AgentTools(factory=conversation_tools, people_only=True)
+conversation_toolset = AgentTools(
+    factory=lambda _ctx: [list_conversations, get_conversation, search_conversation],
+    people_only=True,
+)
 """The conversation tools, which act on one person's own data."""

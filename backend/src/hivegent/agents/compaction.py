@@ -11,8 +11,9 @@ the prompt from its cache.  The prompt is asked in the run's language.
 
 from exar.pydantic_ai.compaction import SummaryCompaction, SummaryRetries
 from pydantic_ai import RunContext
+from pydantic_ai.capabilities import TRANSIENT_MODEL_ERRORS
 
-from ..llm import RETRIED_MODEL_ERRORS, summary_model_settings
+from ..llm import summary_model_settings
 from ..llm_config import LlmConfig
 from ..shared.l10n import Localized
 from .common import UserDeps
@@ -105,5 +106,5 @@ def summary_compaction(llm: LlmConfig) -> SummaryCompaction[UserDeps]:
     return SummaryCompaction(
         prompt=_prompt,
         model_settings=summary_model_settings(llm),
-        retries=SummaryRetries(retry_on=RETRIED_MODEL_ERRORS),
+        retries=SummaryRetries(retry_on=TRANSIENT_MODEL_ERRORS),
     )

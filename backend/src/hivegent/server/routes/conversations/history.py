@@ -150,11 +150,8 @@ async def put_conversation_archive(
 
     The persisted ``backend`` half is restored when it has messages, falling
     back to ``frontend`` so an archive taken of a draft, or of a turn that
-    errored before reaching the database, still imports.  The UI messages are
-    decoded to model messages that keep their UI ids and stored as a single
-    linear history.  The archive's system prompts are a record of the original
-    run and are not replayed, since the imported conversation runs under the
-    importing user's own settings.
+    errored before reaching the database, still imports. The stored history
+    keeps the UI ids and uses the importing user's own settings when replayed.
     """
     conversation, _ = opened
     ui_messages, title = archive.active_path()

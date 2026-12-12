@@ -1,11 +1,12 @@
 """LLM client construction helpers, including the quirk compensation that
 self-hosted OpenAI-compatible endpoints need."""
 
-import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from types import MappingProxyType
 from typing import Any
 
+import anyio
 import httpx2
 from exar.agents import call
 from exar.pydantic_ai import PydanticAiAgent, decide, judge
@@ -17,7 +18,6 @@ from pydantic_ai.capabilities import (
     AbstractCapability,
     RetryOnModelErrors,
 )
-from pydantic_ai.exceptions import ModelEmptyResponseError
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.system_one import SystemOneModel
@@ -53,10 +53,8 @@ from .llm_config import LlmConfig, clamp_reasoning
 
 __all__ = [
     "MODEL_RETRIES",
-    "RETRIED_MODEL_ERRORS",
     "SUMMARY_MAX_TOKENS",
     "complete",
-    "create_openai_chat_model",
     "create_openai_client",
     "create_openai_provider",
     "decide_from_config",
@@ -171,14 +169,8 @@ _SELF_HOSTED_PROFILE = OpenAIModelProfile(
 # call grammar that rejects calls the model's own template writes, see README.
 _VLLM_PROFILE = OpenAIModelProfile(openai_supports_strict_tool_definition=False)
 
-RETRIED_MODEL_ERRORS = (*TRANSIENT_MODEL_ERRORS, ModelEmptyResponseError)
-"""A transient model error and a self-hosted runtime's empty reply, which a request is retried on.
-
-Not an unusable reply, which the same request mostly gets again.
-"""
-
-MODEL_RETRIES = RetryOnModelErrors[Any](retry_on=RETRIED_MODEL_ERRORS)
-"""Retries a request on :data:`RETRIED_MODEL_ERRORS`, which every agent carries."""
+MODEL_RETRIES = RetryOnModelErrors[Any](retry_on=TRANSIENT_MODEL_ERRORS)
+"""Retries a request on a transient model error, a self-hosted runtime's empty reply included, which every agent carries."""
 
 # The `<system>` framing is announced from a conversation's first request, so
 # the cached prompt prefix never changes once a turn first needs it.
@@ -188,46 +180,6 @@ _MODEL_SETTINGS = ModelSettings(framing_announcement="always")
 def _bare_model_name(model: str) -> str:
     """The served model name without any ``<org>/`` prefix, casefolded."""
     return model.rsplit("/", maxsplit=1)[-1].casefold()
-
-
-def create_openai_chat_model(
-    model: str,
-    provider: LlmProviderSettings,
-    *,
-    family: ModelFamily | None = None,
-    context_window: int | None = None,
-    http_client: httpx2.AsyncClient | None = None,
-) -> OpenAIChatModel:
-    """Build an :class:`OpenAIChatModel` bound to *http_client*, the shared client of the endpoint when ``None``.
-
-    The provider profiles the model by its served name
-    (:func:`create_openai_provider`), the vLLM and Ollama ones by the families
-    they serve, the OpenAI-compatible one by a ``<vendor>/`` prefix.  On top of
-    it go the configured *family* where the runtime takes one
-    (``FAMILY_PROVIDERS``), the self-hosted profile on a self-hosted runtime,
-    and the configured *context_window*, which pydantic-ai otherwise knows
-    only for the models of genai-prices.  OpenAI's own API keeps pydantic-ai's
-    profile untouched, since every override would contradict it.
-    """
-    runtime = provider.inference_provider
-    family_profile = (
-        _FAMILY_PROFILES[family](_bare_model_name(model))
-        if family is not None and runtime in FAMILY_PROVIDERS
-        else None
-    )
-    profile = merge_profile(
-        family_profile,
-        _SELF_HOSTED_PROFILE if runtime in _SELF_HOSTED else None,
-        _VLLM_PROFILE if runtime is InferenceProvider.VLLM else None,
-        ModelProfile(context_window=context_window) if context_window else None,
-    )
-
-    return OpenAIChatModel(
-        model,
-        provider=create_openai_provider(provider, http_client),
-        profile=profile or None,
-        settings=_MODEL_SETTINGS,
-    )
 
 
 def decision_model(config: LlmConfig) -> tuple[Model, ModelSettings]:
@@ -269,23 +221,46 @@ def decide_from_config[T](config: LlmConfig, output_type: OutputSpec[T]) -> Deci
 
 
 def model_from_config(config: LlmConfig) -> OpenAIChatModel:
-    """Build an :class:`OpenAIChatModel` from a catalog model.
+    """The :class:`OpenAIChatModel` of a catalog model, on the shared client of its endpoint.
 
-    The one adapter from the catalog to the pydantic-ai model surface, which
-    keeps every call site honest about which fields flow where.
+    The provider profiles the model by its served name
+    (:func:`create_openai_provider`), the vLLM and Ollama ones by the families
+    they serve, the OpenAI-compatible one by a ``<vendor>/`` prefix.  On top of
+    it go the configured ``family`` where the runtime takes one
+    (``FAMILY_PROVIDERS``), the self-hosted profile on a self-hosted runtime,
+    and the configured ``context_window``, which pydantic-ai otherwise knows
+    only for the models of genai-prices.  OpenAI's own API keeps pydantic-ai's
+    profile untouched, since every override would contradict it.
     """
-    return create_openai_chat_model(
+    runtime = config.provider.inference_provider
+    family_profile = (
+        _FAMILY_PROFILES[config.family](_bare_model_name(config.model))
+        if config.family is not None and runtime in FAMILY_PROVIDERS
+        else None
+    )
+    profile = merge_profile(
+        family_profile,
+        _SELF_HOSTED_PROFILE if runtime in _SELF_HOSTED else None,
+        _VLLM_PROFILE if runtime is InferenceProvider.VLLM else None,
+        ModelProfile(context_window=config.context_window)
+        if config.context_window
+        else None,
+    )
+
+    return OpenAIChatModel(
         config.model,
-        config.provider,
-        family=config.family,
-        context_window=config.context_window,
+        provider=create_openai_provider(config.provider),
+        profile=profile or None,
+        settings=_MODEL_SETTINGS,
     )
 
 
-_BUDGET_FIELDS: dict[InferenceProvider, str] = {
-    InferenceProvider.LLAMA_CPP: "thinking_budget_tokens",
-    InferenceProvider.VLLM: "thinking_token_budget",
-}
+_BUDGET_FIELDS: Mapping[InferenceProvider, str] = MappingProxyType(
+    {
+        InferenceProvider.LLAMA_CPP: "thinking_budget_tokens",
+        InferenceProvider.VLLM: "thinking_token_budget",
+    }
+)
 """The request field capping reasoning per runtime, which only these enforce."""
 
 _TEMPLATE_PROVIDERS = frozenset(
@@ -430,5 +405,5 @@ async def complete[T](
         name="complete",
     )
 
-    async with asyncio.timeout(timeout):
+    with anyio.fail_after(timeout):
         return await call(completion, prompt)

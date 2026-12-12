@@ -7,7 +7,7 @@ notes in the run's language and supplies what only Hivegent knows:
   `IncompleteToolCallGuard` and `VisionlessImages` with localized notes, the
   last with the vision of the run's LLM config, :data:`PROMPT_IMAGE_LIMIT`
   does so for `PromptImageLimit` with the image cap of the run's LLM config,
-  and :func:`limit_notes` for `LimitNotes`.
+  and :data:`LIMIT_NOTES` for `LimitNotes`.
 * :class:`ConversationSpill` is the `ToolOutputLimits` of pydantic-ai-harness
   saving a larger return whole under the conversation's ``/tmp/.tool-results/``,
   which also keeps the structured ``DataChunk`` the client cites from unless it
@@ -18,20 +18,22 @@ notes in the run's language and supplies what only Hivegent knows:
 * :data:`OFFERED_TOOLS` hides from the model every tool only a program is handed
   (``settings.tools.sandbox_only``), and from a model without vision every tool
   marked ``seeing`` (``read_binary_document``), on every agent, so neither a run
-  nor a subagent offers one it cannot use.
+  nor a subagent offers one it cannot use, and the MCP endpoint serves none of them.
 * :data:`HOST_GATE` holds every tool of every agent to the policy of the exar
   run it runs in, the host policy of its deps (``UserDeps.run_config``), the built-in, plugin, and external MCP tools alike:
   it hides what the mode does not offer and the run withholds (the withheld
   names, people-only tools from a service principal), failing closed for a
   tool that declares no effect unless `exar.pydantic_ai.DeclaredEffects`
   declares it, and asks before each call the policy asks about.
+* :data:`DIRECT_CALL` holds a tool call made outside a run, the debug console's
+  and an MCP client's, to the host policy of its deps, in the default language.
 * :data:`TOOL_OUTPUT_FENCE` is the `ToolOutputFence` that marks what a tool
   returned as data on the wire, inside :data:`FENCE_TAG` tags the text cannot
   close, so what a document or page carries reads as material rather than
   instructions.
 
-All hook the pydantic-ai agent loop, so they touch only the agent path, the
-framework-neutral tools and their FastMCP adapter are unaffected.  All ride on
+All hook the pydantic-ai agent loop, so they touch only the agent path and the
+direct calls, the framework-neutral tools are unaffected.  All ride on
 the agents themselves (see ``agents/app.py``), because a localized tool
 result, a truncated call, a request the gateway will reject, a runaway return,
 a spent budget, and injected instructions are hazards on every run.
@@ -43,28 +45,30 @@ is the deliberate exception, the bounded return is recorded in place of the
 original.
 """
 
-import asyncio
 import contextlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, override
 
+import anyio
+import anyio.to_thread
+from exar.errors import Retry
 from exar.memory import digest
 from exar.memory.mounts import render
-from exar.pydantic_ai import EffectGate
+from exar.pydantic_ai import EffectGate, as_return, from_return
 from exar.pydantic_ai.guards import (
     IncompleteToolCallGuard,
+    LenientArguments,
     LimitNotes,
     PromptImageLimit,
     ToolOutputFence,
     VisionlessImages,
 )
-from exar.text import plural
-from exar.tools import Retry
-from exar.tools.batch import unpack
+from exar.text import plural, truncate_middle
 from pydantic_ai.capabilities import (
     AbstractCapability,
+    CombinedCapability,
     PrepareTools,
     RawToolArgs,
     ValidatedToolArgs,
@@ -82,7 +86,7 @@ from pydantic_ai_harness.tool_output_limits import (
     Truncate,
 )
 
-from ..config import settings
+from ..config import model_settings, settings
 from ..llm_config import LlmConfig, chat_llm, run_max_images
 from ..prompts import (
     FENCE_INSTRUCTIONS,
@@ -102,8 +106,10 @@ from .output import ToolOutputChunk, with_data_chunk
 from .policy import flags_of
 
 __all__ = [
+    "DIRECT_CALL",
     "HOST_GATE",
     "INCOMPLETE_TOOL_CALLS",
+    "LIMIT_NOTES",
     "OFFERED_TOOLS",
     "PROMPT_IMAGE_LIMIT",
     "SPILL_TOOLS",
@@ -112,8 +118,6 @@ __all__ = [
     "ConversationSpill",
     "EnglishToolCalls",
     "SavedResults",
-    "cut_text",
-    "limit_notes",
     "max_images",
     "spill_text",
 ]
@@ -122,24 +126,19 @@ __all__ = [
 def _offered(
     ctx: RunContext[UserDeps], tool_defs: list[ToolDefinition]
 ) -> list[ToolDefinition]:
-    """*tool_defs* without those only a program is handed or the model cannot use.
-
-    A model without vision gets no tool that only returns what it would have to see.
-    """
-    vision = _vision(ctx)
-
     return [
-        td
-        for td in tool_defs
-        if td.name not in settings.tools.sandbox_only
-        and (vision or not flags_of(td.metadata).seeing)
+        tool_def
+        for tool_def in tool_defs
+        if tool_def.name not in settings.tools.sandbox_only
+        and (not flags_of(tool_def.metadata).seeing or _sees(ctx))
     ]
 
 
 OFFERED_TOOLS: AbstractCapability[UserDeps] = PrepareTools(_offered, id="offered-tools")
+"""Withholds from the model or MCP client of a run the tools only a program is handed, and from a model without vision those that only return what it would have to see."""
 
 HOST_GATE = EffectGate[UserDeps]()
-"""Holds every tool call of a run to the policy of its exar run, the one gate of every agent and of ``invoke_agent_tool``."""
+"""Holds every tool call of a run to the policy of its exar run, the one gate of every agent."""
 
 
 def _run_language(ctx: RunContext[Any]) -> Language:
@@ -173,8 +172,8 @@ def _run_llm(ctx: RunContext[Any]) -> LlmConfig | None:
     return (ctx.deps.llm if isinstance(ctx.deps, UserDeps) else None) or chat_llm()
 
 
-def _vision(ctx: RunContext[Any]) -> bool:
-    """Whether the run's model sees images, a run without a model config assumed to."""
+def _sees(ctx: RunContext[Any]) -> bool:
+    """Whether the model of the run sees images, a run without a model config assumed to."""
     llm = _run_llm(ctx)
 
     return llm is None or llm.vision
@@ -193,7 +192,7 @@ retried in place, and compacting by hand is the remedy while ``llm.max_tokens``
 is unset on the main tier, which is its documented default.
 """
 
-VISIONLESS_IMAGES = VisionlessImages[Any](vision=_vision)
+VISIONLESS_IMAGES = VisionlessImages[Any](vision=_sees)
 """Sends every image as a note to a run whose LLM config has no vision.
 
 The note stays exar's English, like every short control note only the model reads.
@@ -203,12 +202,11 @@ PROMPT_IMAGE_LIMIT = PromptImageLimit[Any](max_images=max_images)
 """Holds a request to the image cap of the run's model, the others noted in exar's English."""
 
 
-def limit_notes(max_chars: int) -> LimitNotes[Any]:
-    """Note a nearly spent request budget or retry count in exar's English, retry prompts bounded to *max_chars*.
+LIMIT_NOTES = LimitNotes[Any](max_chars=model_settings.llm.tool_output_max_chars)
+"""Notes a nearly spent request budget or retry count in exar's English, retry prompts bounded like tool output.
 
-    See "One budget per turn" in the README.
-    """
-    return LimitNotes[Any](max_chars=max_chars)
+See "Budgets of a turn" in the README.
+"""
 
 
 class EnglishToolCalls(AbstractCapability[Any]):
@@ -248,6 +246,19 @@ class EnglishToolCalls(AbstractCapability[Any]):
             return await handler(args)
 
 
+DIRECT_CALL: AbstractCapability[UserDeps] = CombinedCapability[UserDeps](
+    [
+        EnglishToolCalls(),
+        LenientArguments(),
+        EffectGate[UserDeps](lambda ctx: ctx.deps.policy),
+    ]
+)
+"""Holds a tool call made outside a run, the debug console's and an MCP client's, to the host policy of its deps.
+
+The gate reads the policy off the deps rather than off an exar run, so it also lists the tools of a caller before any run started.
+"""
+
+
 SPILL_TOOLS: Mapping[str, str] = {
     READ_TOOL_NAME: "Reads back a tool result saved under /tmp/.tool-results.",
     GREP_TOOL_NAME: "Finds the lines of a tool result saved under /tmp/.tool-results.",
@@ -278,46 +289,38 @@ class SavedResults:
         if handle != render(TMP_PREFIX, f"{RESULTS_DIR}/{name}"):
             raise FileNotFoundError(handle)
 
-        return await asyncio.to_thread((self.folder / RESULTS_DIR / name).read_bytes)
+        return await anyio.to_thread.run_sync(
+            (self.folder / RESULTS_DIR / name).read_bytes
+        )
 
 
 async def spill_text(folder: Path | None, text: str, max_chars: int) -> str:
-    """*text*, cut to *max_chars* once longer, its whole saved among the results of the ``/tmp`` at *folder*.
+    """*text* within *max_chars*, its middle left out once longer and its whole saved among the results of the ``/tmp`` at *folder*.
 
     For a text no tool returns, which :class:`ConversationSpill` never sees.
-    The file is named by the text's digest, and the cut ends on a note naming
-    it, or only the length of the text without *folder* or when the file does
-    not fit.
-    """
-    if len(text) <= max_chars or folder is None:
-        return cut_text(text, max_chars)
-
-    saved: str | None = None
-
-    with contextlib.suppress(Retry):
-        saved = await SavedResults(folder).write(text, text.encode())
-
-    return cut_text(text, max_chars, saved)
-
-
-def cut_text(text: str, max_chars: int, saved: str | None = None) -> str:
-    """*text*, cut to *max_chars* once longer, with a note naming where *saved* holds its whole.
-
-    >>> cut = cut_text("x" * 100, 80)
-    >>> len(cut), cut.endswith("[Cut short of its 100 characters.]")
-    (80, True)
+    The file is named by the text's digest, and the note on the characters left
+    out names it, or nothing without *folder* or when the file does not fit.
     """
     if len(text) <= max_chars:
         return text
 
-    where = (
-        ""
-        if saved is None
-        else f", saved whole at {saved}, which read_tool_result reads"
-    )
-    note = f"\n\n[Cut short of its {len(text):,} characters{where}.]"
+    saved: str | None = None
 
-    return text[: max(0, max_chars - len(note))] + note
+    if folder is not None:
+        with contextlib.suppress(Retry):
+            saved = await SavedResults(folder).write(text, text.encode())
+
+    if saved is None:
+        return truncate_middle(text, max_chars)
+
+    return truncate_middle(
+        text,
+        max_chars,
+        lambda _head, left_out: (
+            f"[{left_out:,} characters left out here, saved whole at {saved}, "
+            "which read_tool_result reads]"
+        ),
+    )
 
 
 @dataclass(kw_only=True)
@@ -373,7 +376,7 @@ class ConversationSpill(ToolOutputLimits[UserDeps]):
     ) -> Any:
         """Wrap the typed data in the chunk the client receives, then bound both channels."""
         returned = with_data_chunk(result, call.tool_call_id)
-        unpacked = unpack(returned)
+        unpacked = from_return(returned)
         bounded = replace(returned, return_value=unpacked.text)
         reduced = await super().after_tool_execute(
             ctx, call=call, tool_def=tool_def, args=args, result=bounded
@@ -390,14 +393,12 @@ class ConversationSpill(ToolOutputLimits[UserDeps]):
         if reduced is not bounded and (data := await self._data(call, chunk)):
             reduced = replace(reduced, return_value=f"{reduced.return_value}\n\n{data}")
 
-        value = (
-            [reduced.return_value, *unpacked.files]
-            if unpacked.files
-            else reduced.return_value
-        )
-
         return replace(
-            returned, return_value=value, metadata=None if too_large else chunk
+            returned,
+            return_value=as_return(
+                replace(unpacked, text=str(reduced.return_value))
+            ).return_value,
+            metadata=None if too_large else chunk,
         )
 
     async def _data(self, call: ToolCallPart, chunk: object) -> str | None:

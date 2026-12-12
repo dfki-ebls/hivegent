@@ -20,12 +20,13 @@ ownership is still read from the database and never from the path.
 its conversation's (:mod:`hivegent.conversation_files`).
 """
 
-import asyncio
 from collections.abc import Iterable
 from pathlib import Path
 
+import anyio
+import anyio.to_thread
+from exar.errors import Retry
 from exar.memory.mounts import render
-from exar.tools import Retry
 
 from .config import settings
 from .db.conversations import OwnedConversation
@@ -135,4 +136,4 @@ async def clear_tmp(conversations: Iterable[OwnedConversation]) -> int:
 
         return files
 
-    return await asyncio.to_thread(clear)
+    return await anyio.to_thread.run_sync(clear)

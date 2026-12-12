@@ -8,26 +8,26 @@ store claim so a concurrent store-wide delete or directory move cannot
 interleave between files and strip entries the collection already committed.
 """
 
-import asyncio
 import logging
 import os
 import stat
 import tempfile
 import zipfile
 import zlib
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import groupby
 from pathlib import Path
-from typing import Protocol, Self
+from typing import Self
 
-from exar.helpers import bounded_as_completed
+import anyio
+import anyio.to_thread
+from exar.helpers import gather
 from exar.text import NOT_TEXT_REASON, decode
 
 from ..config import model_settings, sanitize_document_path, settings
 from ..jobs import manager
-from ..metadata import EntryOrigin
 from ..shared.l10n import Localized, format_bytes
 from ..shared.zips import member_mtime
 from ..store import Workspace
@@ -40,36 +40,13 @@ from ..tools.entries import (
     is_ignorable_path,
     stem_path_from_reference,
 )
-from ..types import (
-    CollectionCompleteEvent,
-    CollectionProgressEvent,
-    FailedFile,
-)
+from ..types import CollectionCompleteEvent, FailedFile, ProgressReporter
 from .uploads import upload
 from .wikilinks import preprocess_markdown
 
-__all__ = [
-    "Uploader",
-    "process_collection",
-    "validate_collection_archive",
-]
+__all__ = ["process_collection", "validate_collection_archive"]
 
 logger = logging.getLogger(__name__)
-
-
-class Uploader(Protocol):
-    """What lands one file of a collection, as :func:`~hivegent.workspace.uploads.upload` does."""
-
-    async def __call__(
-        self,
-        store: Workspace,
-        filepath: str,
-        content: bytes,
-        *,
-        modified_at: datetime,
-        origin: EntryOrigin,
-        companion: tuple[str, bytes] | None,
-    ) -> None: ...
 
 
 # One short, user-facing reason per failure class, shown in the job tray and
@@ -398,7 +375,7 @@ async def _plan_collection(
             if markdown is not None:
                 drop(member, _REASON_NAME_CONFLICT)
                 continue
-            content = await asyncio.to_thread(
+            content = await anyio.to_thread.run_sync(
                 _read_markdown, extract_root, member, collection_set
             )
             if content is None:
@@ -441,19 +418,28 @@ def _extract(archive_path: Path, root: Path) -> None:
                 os.utime(path, (timestamp, timestamp))
 
 
+@dataclass(slots=True)
+class _Tally:
+    """What a collection import landed and refused so far."""
+
+    failed: list[FailedFile]
+    completed: int
+    markdown: int = 0
+    converted: int = 0
+
+
 async def process_collection(
     store: Workspace,
     archive_path: Path,
+    ctx: ProgressReporter,
     dest_dir: str = "",
-    *,
-    upload: Uploader = upload,
-) -> AsyncGenerator[CollectionProgressEvent | CollectionCompleteEvent]:
-    """Process a ZIP collection, yielding per-file progress events.
+) -> CollectionCompleteEvent:
+    """Process a ZIP collection, reporting per-file progress to *ctx*, and return its summary.
 
     Re-validates the archive against the limits before extracting (the same
     cheap central-directory scan the request path runs up front), so extraction
     is never reached for an unsafe archive, even when called directly.  Each
-    file then flows through *upload*, by default :func:`~hivegent.workspace.uploads.upload`, which converts it without the
+    file then flows through :func:`~hivegent.workspace.uploads.upload`, which converts it without the
     workspace lock and holds it only to commit, so the rest of the workspace
     stays responsive while a large collection processes, and a cancel mid-run
     drops only the file being converted while earlier files survive.
@@ -465,17 +451,13 @@ async def process_collection(
     """
     validate_collection_archive(archive_path)
 
-    markdown_count = 0
-    converted_count = 0
-    failed: list[FailedFile] = []
-
     with tempfile.TemporaryDirectory() as tmp_dir:
         extract_root = Path(tmp_dir)
 
         # Planning reads the workspace, which a job does only in a document slot.
         async with manager.document():
             try:
-                await asyncio.to_thread(_extract, archive_path, extract_root)
+                await anyio.to_thread.run_sync(_extract, archive_path, extract_root)
             except (zipfile.BadZipFile, zlib.error) as exc:
                 raise ChangeRefused(
                     status_code=400, detail=_extract_failed(str(exc)).current
@@ -492,18 +474,10 @@ async def process_collection(
                 dest_dir,
             )
 
-        failed.extend(plan.dropped)
-        total = plan.total
+        tally = _Tally(list(plan.dropped), len(plan.dropped))
 
-        def _progress(current: int) -> CollectionProgressEvent:
-            return CollectionProgressEvent(current=current, total=total)
-
-        completed = len(failed)
-
-        async def _run_upload(
-            planned: _PlannedUpload,
-        ) -> tuple[_PlannedUpload, BaseException | None]:
-            # Failures are returned, not raised, so one bad file never aborts the
+        async def _run_upload(planned: _PlannedUpload) -> None:
+            # Failures are recorded, not raised, so one bad file never aborts the
             # batch, while a cancel still propagates and drops the upload.
             p, original = planned.entry, planned.original
 
@@ -512,7 +486,7 @@ async def process_collection(
                     content_bytes = planned.content
 
                     if content_bytes is None:
-                        content_bytes = await asyncio.to_thread(
+                        content_bytes = await anyio.to_thread.run_sync(
                             (extract_root / p.relative_path).read_bytes
                         )
 
@@ -521,7 +495,7 @@ async def process_collection(
                         if original is None
                         else (
                             original.safe,
-                            await asyncio.to_thread(
+                            await anyio.to_thread.run_sync(
                                 (extract_root / original.relative_path).read_bytes
                             ),
                         )
@@ -535,49 +509,38 @@ async def process_collection(
                         modified_at=planned.modified_at(extract_root),
                     )
             except Exception as exc:  # noqa: BLE001
-                return planned, exc
+                tally.failed.append(
+                    _record_failure(p.relative_path, _REASON_CONVERSION, exc=exc)
+                )
 
-            return planned, None
+                if original is not None:
+                    tally.failed.append(
+                        _record_failure(original.relative_path, _REASON_OWNER_FAILED)
+                    )
+            else:
+                if p.is_markdown:
+                    tally.markdown += 1
+                else:
+                    tally.converted += 1
+
+                if original is not None:
+                    tally.converted += 1
+
+            tally.completed += len(planned.members)
+            ctx.set_progress(tally.completed, plan.total)
 
         # Seed the counter (drops already included) before the first conversion
         # so the tray shows a live counter from the start; a slow first file
         # (docling can take minutes) would otherwise leave the job on a bare
         # "Processing" spinner with nothing telling the user work is underway.
-        yield _progress(completed)
-
+        ctx.set_progress(tally.completed, plan.total)
         # Logical entries run concurrently up to the collection cap.  Markdown
-        # companions are already folded into their owner's upload.  Leaving the
-        # block, also when the consumer closes this generator, cancels and
-        # awaits the uploads still in flight.
-        limit = settings.jobs.max_concurrency
-        async with bounded_as_completed(
-            plan.uploads, _run_upload, limit=limit
-        ) as results:
-            async for planned, error in results:
-                p = planned.entry
-                if error is None:
-                    if p.is_markdown:
-                        markdown_count += 1
-                    else:
-                        converted_count += 1
-                    if planned.original is not None:
-                        converted_count += 1
-                else:
-                    failed.append(
-                        _record_failure(p.relative_path, _REASON_CONVERSION, exc=error)
-                    )
-                    if planned.original is not None:
-                        failed.append(
-                            _record_failure(
-                                planned.original.relative_path, _REASON_OWNER_FAILED
-                            )
-                        )
-                completed += len(planned.members)
-                yield _progress(completed)
+        # companions are already folded into their owner's upload.
+        _ = await gather(_run_upload, plan.uploads, limit=settings.jobs.max_concurrency)
 
-    yield CollectionCompleteEvent(
-        markdown_files=markdown_count,
-        converted_attachments=converted_count,
-        failed_files=failed,
-        message=_uploaded(markdown_count, converted_count, len(failed)).current,
+    return CollectionCompleteEvent(
+        markdown_files=tally.markdown,
+        converted_attachments=tally.converted,
+        failed_files=tally.failed,
+        message=_uploaded(tally.markdown, tally.converted, len(tally.failed)).current,
     )

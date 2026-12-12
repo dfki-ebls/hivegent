@@ -5,7 +5,8 @@ from typing import Any
 
 import httpx2
 import pytest
-from exar.tools import ItemFailure, Retry
+from exar.errors import Retry
+from exar.tools import BatchData, ItemFailure
 from exar.tools.web import (
     HostClient,
     HostSession,
@@ -13,6 +14,7 @@ from exar.tools.web import (
     SearchBackend,
     Searxng,
     WebFetch,
+    WebPage,
     WebQuery,
     WebRead,
     WebSearch,
@@ -20,6 +22,7 @@ from exar.tools.web import (
     WebSearchResults,
     WebSession,
 )
+from exar.typing import Tool, ToolResult
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -34,7 +37,6 @@ from hivegent.agents.tools.web import build_user_agent, record_known_urls
 from hivegent.config.security import SecuritySettings, UrlPolicySettings
 from hivegent.security import UnsafeUrlError, UrlPolicy, create_safe_async_client
 from hivegent.shared.l10n import format_bytes
-from hivegent.tools.base import ToolFunc
 from tests.helpers import single
 
 #: Permits every host, so a fetch test opts out of policy enforcement.
@@ -113,13 +115,13 @@ class TestUrlPolicy:
 
 def _search_tool(
     handler: Any, backend: SearchBackend | None = None
-) -> tuple[ToolFunc, KnownUrls]:
+) -> tuple[Tool[ToolResult[BatchData[WebSearchResults]]], KnownUrls]:
     """Build web_search with a trusted client backed by a mock transport, and its known URLs."""
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     session = WebSession()
     tool = WebSearch(
-        client=HostClient("search", lambda: client),
-        session=HostSession("web", lambda: session),
+        client=HostClient("search", func=lambda: client),
+        session=HostSession("web", func=lambda: session),
         backend=backend or Searxng(url=_SEARCH_URL),
         timeout_seconds=10.0,
     ).tool()
@@ -169,26 +171,33 @@ class TestWebSearch:
         tool, known = _search_tool(handler)
         out = await tool(
             [
-                WebQuery("jura e7", "news", "de", "week"),
-                WebQuery("jura"),
-                WebQuery("jura", "news"),
-            ]
+                WebQuery(
+                    query="jura e7", category="news", language="de", time_range="week"
+                ),
+                WebQuery(query="jura"),
+                WebQuery(query="jura", category="news"),
+            ],
         )
-        first, second, third = out.metadata
+        first, second, third = out.data
 
         assert not isinstance(first, ItemFailure)
         assert not isinstance(second, ItemFailure)
         # Only fetchable links survive, and whitespace is collapsed.
         assert first.hits == (
-            WebSearchHit("Manual", "https://a.example/manual", "a b", "2026-10-17"),
+            WebSearchHit(
+                title="Manual",
+                href="https://a.example/manual",
+                body="a b",
+                published="2026-10-17",
+            ),
         )
         # A page an earlier search found is not listed again.
         assert [hit.href for hit in second.hits] == ["https://b.example/"]
-        assert "1 page already listed above" in out.return_value
+        assert "1 page already listed above" in out.text
         # The same query with other filters is a search of its own.
         assert not isinstance(third, ItemFailure)
-        assert "==> jura [news] <==" in out.return_value
-        assert "published 2026-10-17" in out.return_value
+        assert "==> jura [news] <==" in out.text
+        assert "published 2026-10-17" in out.text
         # Every listed result may be fetched next.
         assert "https://a.example/manual" in known
         assert "https://b.example/" in known
@@ -211,7 +220,7 @@ class TestWebSearch:
         tool, _ = _search_tool(lambda _request: httpx2.Response(status, json=body))
 
         with pytest.raises(Retry, match=message):
-            await tool([WebQuery("anything")])
+            await tool([WebQuery(query="anything")])
 
 
 _ARTICLE = b"An article needs a few hundred characters to count as main content. " * 5
@@ -252,7 +261,7 @@ def _site(request: httpx2.Request) -> httpx2.Response:
     )
 
 
-def _fetch_tool() -> tuple[ToolFunc, KnownUrls]:
+def _fetch_tool() -> tuple[Tool[ToolResult[BatchData[WebPage]]], KnownUrls]:
     """Build web_fetch over :func:`_site` behind the host policy, and its known URLs.
 
     The pages the tests ask for are known, as if the user had named them.
@@ -262,8 +271,8 @@ def _fetch_tool() -> tuple[ToolFunc, KnownUrls]:
     session.known.add(*(f"https://example.com/{path}" for path in _PATHS))
 
     tool = WebFetch(
-        client=HostClient("web", lambda: client),
-        session=HostSession("web", lambda: session),
+        client=HostClient("web", func=lambda: client),
+        session=HostSession("web", func=lambda: session),
         timeout_seconds=10.0,
         size=format_bytes,
     ).tool()
@@ -277,9 +286,9 @@ class TestWebFetch:
     async def test_html_is_converted_and_redirects_followed(self) -> None:
         tool, known = _fetch_tool()
 
-        out = await tool([WebRead("https://example.com/start")])
+        out = await tool([WebRead(url="https://example.com/start")])
 
-        page = single(out.metadata)
+        page = single(out.data)
         # A link on the fetched page may be fetched next.
         assert "https://example.com/docs/guide" in known
         assert page.url == "https://example.com/final"
@@ -292,7 +301,7 @@ class TestWebFetch:
             assert boilerplate not in page.content
         # Formatted output numbers every content line for citations.
         header = "Hello (https://example.com/final), published 2026-10-17"
-        assert f"\n{header}\n1: " in out.return_value
+        assert f"\n{header}\n1: " in out.text
 
     @pytest.mark.parametrize(
         ("url", "message"),
@@ -310,13 +319,24 @@ class TestWebFetch:
         tool, _ = _fetch_tool()
 
         with pytest.raises(Retry, match=message):
-            await tool([WebRead(url)])
+            await tool([WebRead(url=url)])
 
 
 class TestKnownUrls:
     def test_history_counts_only_user_and_web_tool_text(self) -> None:
         known = KnownUrls()
-        hit = WebSearchHit("A", "https://hit.example/", "")
+        hit = WebSearchHit(title="A", href="https://hit.example/", body="")
+        page = WebPage(
+            requested_url="https://page.example/",
+            url="https://page.example/",
+            title="P",
+            start_line=1,
+            end_line=1,
+            total_lines=1,
+            content="x",
+            truncated=False,
+            links=("https://page.example/next", "https://other.example/leak"),
+        )
         record_known_urls(
             known,
             [
@@ -329,7 +349,15 @@ class TestKnownUrls:
                             "[1] A (https://hit.example/)",
                             metadata=DataChunk(
                                 type=DATA_CHUNK_TYPE,
-                                data=[asdict(WebSearchResults("a", (hit,)))],
+                                data=[asdict(WebSearchResults(query="a", hits=(hit,)))],
+                            ),
+                        ),
+                        ToolReturnPart(
+                            "web_fetch",
+                            "x",
+                            metadata=DataChunk(
+                                type=DATA_CHUNK_TYPE,
+                                data=[{"kind": "stale"}, asdict(page)],
                             ),
                         ),
                         ToolReturnPart("run_python", "https://program.example/"),
@@ -341,5 +369,8 @@ class TestKnownUrls:
 
         assert "https://user.example/a" in known
         assert "https://hit.example/" in known
+        # Only the links of a fetched page to its own host, as within a turn.
+        assert "https://page.example/next" in known
+        assert "https://other.example/leak" not in known
         assert "https://model.example/leak" not in known
         assert "https://program.example/" not in known

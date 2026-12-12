@@ -19,12 +19,14 @@ person approving it reads, which leaves a folder's items out, since only a
 workspace change is put to a person.
 """
 
-import asyncio
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import chain
 from pathlib import Path
+
+import anyio
+import anyio.to_thread
 
 from ...db import documents as db_documents
 from ...files import disk_size
@@ -54,33 +56,38 @@ from ...tools.entries import (
     stem_path_from_reference,
 )
 from ..documents import (
-    _binary_write,
-    _check_basis,
-    _regenerated,
+    binary_write,
+    check_basis,
     derive_text,
     edit_mutation,
+    regenerated,
     write_mutation,
 )
-from ..metadata import _entry_paths, _merge_entry_paths
+from ..metadata import entry_paths, merge_entry_paths
 from ..operations import Item, Location, Root, Upload, locations
-from ..paths import DIRECTORY_PATH_REQUIRED, _enforce_file_size, _shown, already_exists
-from .model import (
-    _MakeDir,
-    _Resolved,
-    _TextEffect,
-    _Unit,
-    _UploadEffect,
-    _Vacate,
+from ..paths import (
+    DIRECTORY_PATH_REQUIRED,
+    already_exists,
+    enforce_file_size,
+    shown_path,
 )
-from .plan import _check_landing, _landing, _locate_sources, _Plan, _Sources
-from .report import _summarize, _workspace_changed
+from .model import (
+    MakeDir,
+    Resolved,
+    TextEffect,
+    Unit,
+    UploadEffect,
+    Vacate,
+)
+from .plan import Plan, Sources, check_landing, landing_of, locate_sources
+from .report import summarize, workspace_changed
 from .rules import (
-    _created_directory,
-    _deleted,
-    _kept_by_cbrkit,
-    _moved,
-    _sidecar_follows,
-    _uploaded,
+    created_directory,
+    deleted,
+    kept_by_cbrkit,
+    moved,
+    sidecar_follows,
+    uploaded,
 )
 
 __all__ = [
@@ -90,11 +97,11 @@ __all__ = [
 
 
 def _resolve_text(
-    operation: Write[Location] | Edit[Location], index: int, plan: _Plan
-) -> _Resolved:
+    operation: Write[Location] | Edit[Location], index: int, plan: Plan
+) -> Resolved:
     target = plan.sanitized(operation.target)
     root, path = target.root, target.path
-    shown = _shown(root, path)
+    shown = shown_path(root, path)
     # A file a move carries here is read where it lies until the move lands it.
     origin = plan.origin(root, path)
     mutate = (
@@ -105,44 +112,44 @@ def _resolve_text(
     current, content, report = derive_text(
         None if origin is None else origin.full_path, shown, mutate, operation.basis
     )
-    effect = _TextEffect(target, current, content, content.encode("utf-8"), origin)
+    effect = TextEffect(target, current, content, content.encode("utf-8"), origin)
     resolved = replace(operation, target=target)
 
     # A plain file is bounded by its root's quota alone.
     if effect.store is None:
-        plan.claim_write(index, _Unit.of_tree(root, path))
+        plan.claim_write(index, Unit.of_tree(root, path))
 
-        return _Resolved(resolved, effect, report)
+        return Resolved(resolved, effect, report)
 
-    _enforce_file_size(effect.data)
+    enforce_file_size(effect.data)
     if Part.of(path).kind in CASE_BASE_KINDS:
-        raise ChangeRefused(status_code=400, detail=_kept_by_cbrkit(shown).current)
+        raise ChangeRefused(status_code=400, detail=kept_by_cbrkit(shown).current)
 
     stem = stem_path_from_reference(path)
-    unit = plan.description(target) or _Unit(root, EntryPaths.entry(stem))
+    unit = plan.description(target) or Unit(root, EntryPaths.entry(stem))
 
     if effect.is_original:
         if current is None and not writes_as_text(path):
-            raise ChangeRefused(status_code=400, detail=_binary_write(shown).current)
+            raise ChangeRefused(status_code=400, detail=binary_write(shown).current)
 
         # An original's write regenerates its projection, so the item fills both.
-        unit = _Unit(root, EntryPaths.entry(stem, path))
+        unit = Unit(root, EntryPaths.entry(stem, path))
 
         # Creating an original claims the whole stem: requiring a free one keeps
         # the write from superseding another entry's description or original.
         if current is None:
             plan.originals.append(unit)
 
-        report = _regenerated(report, _shown(root, unit.files[0])).current
+        report = regenerated(report, shown_path(root, unit.files[0])).current
 
     plan.claim_write(index, unit)
 
-    return _Resolved(resolved, effect, report)
+    return Resolved(resolved, effect, report)
 
 
 def _resolve_directory(
-    operation: CreateDir[Location], index: int, plan: _Plan
-) -> _Resolved:
+    operation: CreateDir[Location], index: int, plan: Plan
+) -> Resolved:
     if not operation.target.path:
         raise ChangeRefused(status_code=400, detail=DIRECTORY_PATH_REQUIRED.current)
 
@@ -157,19 +164,19 @@ def _resolve_directory(
     plan.check_parents(root, path)
     plan.fill(index, target)
 
-    return _Resolved(
+    return Resolved(
         replace(operation, target=target),
-        _MakeDir(target),
-        _created_directory(target.canonical).current,
+        MakeDir(target),
+        created_directory(target.canonical).current,
     )
 
 
 def _resolve_upload(
     operation: Upload,
     index: int,
-    plan: _Plan,
+    plan: Plan,
     rows: Mapping[tuple[Workspace, str], EntryMetadata],
-) -> _Resolved:
+) -> Resolved:
     """Resolve an upload from its located target, and the row of the entry it overwrites."""
     target = operation.target
     root, path = target.root, target.path
@@ -179,28 +186,26 @@ def _resolve_upload(
 
     if Part.of(path).kind in CASE_BASE_KINDS:
         raise ChangeRefused(
-            status_code=400, detail=_sidecar_follows(target.canonical).current
+            status_code=400, detail=sidecar_follows(target.canonical).current
         )
 
-    _check_basis(target.canonical, target.full_path, operation.basis)
-    _enforce_file_size(operation.content)
+    check_basis(target.canonical, target.full_path, operation.basis)
+    enforce_file_size(operation.content)
     stem = stem_path_from_reference(path)
     markdown = is_description_file(path)
     original = None if markdown else (path, operation.content)
 
     if operation.companion is not None:
         companion, data = operation.companion
-        _enforce_file_size(data)
+        enforce_file_size(data)
         original = plan.sanitized(Location(root, companion)).path, data
 
-    unit = _Unit(
-        root, EntryPaths.entry(stem, None if original is None else original[0])
-    )
+    unit = Unit(root, EntryPaths.entry(stem, None if original is None else original[0]))
     row = rows.get((store, stem)) if operation.overwrite else None
     overwrite, superseded = operation.overwrite, None
 
     if overwrite:
-        existing = _merge_entry_paths(
+        existing = merge_entry_paths(
             resolve_entry_paths(root.path, path, plan.listdir), row
         )
 
@@ -211,7 +216,7 @@ def _resolve_upload(
         )
 
         if set(existing.files) - set(kept.files):
-            superseded = _Unit(root, existing)
+            superseded = Unit(root, existing)
             plan.claim(plan.vacated, index, superseded)
             overwrite = False
 
@@ -220,27 +225,27 @@ def _resolve_upload(
     present = tuple(ContentStat.from_path(root.path / file) for file in unit.files)
     replacing = overwrite and entry_exists(root.path, path)
     origin = operation.origin if row is None else row.origin
-    effect = _UploadEffect(
+    effect = UploadEffect(
         operation, target, original, origin, present, replacing, superseded
     )
 
-    return _Resolved(operation, effect, _uploaded(target.canonical).current)
+    return Resolved(operation, effect, uploaded(target.canonical).current)
 
 
 def _settle(
-    plan: _Plan,
+    plan: Plan,
     operations: list[Item],
-    sources: _Sources,
+    sources: Sources,
     rows: Mapping[tuple[Workspace, str], EntryMetadata],
     scopes: tuple[str, ...],
-) -> tuple[list[_Resolved], WorkspaceChanged]:
+) -> tuple[list[Resolved], WorkspaceChanged]:
     """Resolve every item from its located source and rows, sources first.
 
     Returns the items with how they change the workspaces of *scopes*, the
     paths they move and delete read off the disk in the same pass, before
     anything moves.
     """
-    units: dict[int, _Unit] = {}
+    units: dict[int, Unit] = {}
 
     for index, (location, is_dir) in sources.items():
         root, path = location.root, location.path
@@ -253,39 +258,37 @@ def _settle(
         elif root.store is not None and Part.of(path).kind in CASE_BASE_KINDS:
             if moving:
                 raise ChangeRefused(
-                    status_code=400, detail=_sidecar_follows(location.canonical).current
+                    status_code=400, detail=sidecar_follows(location.canonical).current
                 )
 
-            units[index] = _Unit(root, EntryPaths.tree(path), tree=True)
+            units[index] = Unit(root, EntryPaths.tree(path), tree=True)
         elif (store := root.store) is not None and not is_dir:
             row = rows.get((store, stem_path_from_reference(path)))
-            units[index] = _Unit(root, _entry_paths(store, path, row))
+            units[index] = Unit(root, entry_paths(store, path, row))
         else:
-            units[index] = _Unit.of_tree(root, path)
+            units[index] = Unit.of_tree(root, path)
 
         plan.claim(plan.vacated, index, units[index])
 
     # Every destination depends on what all the sources vacate.
     for index, op in enumerate(operations):
         if isinstance(op, Move):
-            operations[index] = _landing(op, index, units[index], plan)
+            operations[index] = landing_of(op, index, units[index], plan)
 
     for index, (_source_unit, destination) in plan.moves.items():
-        _check_landing(index, destination, plan)
+        check_landing(index, destination, plan)
 
-    resolved: list[_Resolved] = []
+    resolved: list[Resolved] = []
 
     for index, op in enumerate(operations):
         match op:
             case Move(source=source, destination=destination):
-                effect = _Vacate(*plan.moves[index])
-                report = _moved(source.canonical, destination.canonical).current
-                resolved.append(_Resolved(op, effect, report))
+                effect = Vacate(*plan.moves[index])
+                report = moved(source.canonical, destination.canonical).current
+                resolved.append(Resolved(op, effect, report))
             case Delete(target=target):
-                effect = _Vacate(units[index], None)
-                resolved.append(
-                    _Resolved(op, effect, _deleted(target.canonical).current)
-                )
+                effect = Vacate(units[index], None)
+                resolved.append(Resolved(op, effect, deleted(target.canonical).current))
             case Write() | Edit():
                 resolved.append(_resolve_text(op, index, plan))
             case CreateDir():
@@ -306,7 +309,7 @@ def _settle(
     indexed = any(item.indexed for item in resolved)
 
     changed = (
-        _workspace_changed(resolved, plan, scopes, lambda item: item.indexed)
+        workspace_changed(resolved, plan, scopes, lambda item: item.indexed)
         if indexed
         else WorkspaceChanged(scopes)
     )
@@ -314,7 +317,7 @@ def _settle(
     return resolved, changed
 
 
-def _admit(plan: _Plan, resolved: Sequence[_Resolved]) -> None:
+def _admit(plan: Plan, resolved: Sequence[Resolved]) -> None:
     """Put what the changeset adds to each root with a quota to it, noting the files it evicts.
 
     A write adds its text less what it replaces, a delete takes away its tree
@@ -326,19 +329,19 @@ def _admit(plan: _Plan, resolved: Sequence[_Resolved]) -> None:
     removed = [
         item.effect.unit
         for item in resolved
-        if isinstance(item.effect, _Vacate) and item.effect.destination is None
+        if isinstance(item.effect, Vacate) and item.effect.destination is None
     ]
 
     for item in resolved:
         match item.effect:
-            case _TextEffect(target=target, data=data, origin=origin) if (
+            case TextEffect(target=target, data=data, origin=origin) if (
                 target.root.quota is not None
             ):
                 root = target.root
                 replaced = 0 if origin is None else disk_size(origin.full_path)
                 growth[root] += len(data) - replaced
                 keep.add(target.full_path)
-            case _Vacate(unit=unit, destination=destination) if (
+            case Vacate(unit=unit, destination=destination) if (
                 unit.root.quota is not None
             ):
                 root, full = unit.root, unit.root.path / unit.path
@@ -357,16 +360,16 @@ def _admit(plan: _Plan, resolved: Sequence[_Resolved]) -> None:
                 root.path, root.mount.target, delta, keep, evict=plan.host
             )
             plan.evicted.extend(
-                _Unit.of_tree(root, path.relative_to(root.path).as_posix())
+                Unit.of_tree(root, path.relative_to(root.path).as_posix())
                 for path in evicted
             )
 
 
-async def _resolve_all(
+async def resolve_all(
     items: Sequence[Item], *, host: bool
-) -> tuple[list[_Resolved], _Plan, WorkspaceChanged]:
+) -> tuple[list[Resolved], Plan, WorkspaceChanged]:
     """Resolve every item: the disk in worker threads, the rows in between in one query."""
-    plan = _Plan(host=host)
+    plan = Plan(host=host)
     scopes = tuple(
         sorted(
             {
@@ -377,7 +380,7 @@ async def _resolve_all(
         )
     )
     operations = list(items)
-    sources = await asyncio.to_thread(_locate_sources, plan, operations)
+    sources = await anyio.to_thread.run_sync(locate_sources, plan, operations)
     overwritten = (
         op.target for op in operations if isinstance(op, Upload) and op.overwrite
     )
@@ -389,7 +392,7 @@ async def _resolve_all(
         )
         if (store := location.root.store) is not None
     )
-    resolved, changed = await asyncio.to_thread(
+    resolved, changed = await anyio.to_thread.run_sync(
         _settle, plan, operations, sources, rows, scopes
     )
 
@@ -433,11 +436,11 @@ async def plan_changeset(
             directory carrying hidden entries) or claims a path another item
             claims.
     """
-    resolved, plan, _changed = await _resolve_all(changeset.operations, host=host)
+    resolved, plan, _changed = await resolve_all(changeset.operations, host=host)
     operations = tuple(
         op for item in resolved if not isinstance(op := item.operation, Upload)
     )
 
     return PlannedChangeset(
-        Changeset(operations), await asyncio.to_thread(_summarize, resolved, plan)
+        Changeset(operations), await anyio.to_thread.run_sync(summarize, resolved, plan)
     )

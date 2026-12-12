@@ -2,18 +2,34 @@
 
 import hashlib
 import json
+from datetime import UTC, datetime
 
 import httpx2
 import pytest
 from joserfc import jws
 from joserfc.jwk import OKPKey
 from pydantic import HttpUrl, SecretStr
+from pydantic_ai.conversation import Conversation as RunConversation
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
+from pydantic_ai.ui.vercel_ai.request_types import TextUIPart, UIMessage
 
 from hivegent import transparency
 from hivegent.config.llm import InferenceProvider, LlmProviderSettings
 from hivegent.config.observability import TransparencySettings
+from hivegent.db.conversations import ConversationSummary, OwnedConversation
 from hivegent.security import OperatorUrl
+from hivegent.server import export
+from hivegent.server.turns import stamp
+from hivegent.server.vercel import load_archived
 from hivegent.types import ServerConversation
+from tests.conftest import Configure
+from tests.helpers import owned
 
 ISSUER = "https://example.test"
 
@@ -86,22 +102,42 @@ async def test_detection_report_is_verifiable_and_contains_only_a_hash(
     assert "marked text" not in json.dumps(claims)
 
 
-def test_export_provenance_covers_the_canonical_conversation() -> None:
-    """A verifier recomputes the signed digest from the exported JSON."""
-    conversation = ServerConversation(id="c1", title="Grüße")
-    provenance = transparency.sign_provenance(CONFIG, conversation)
-    conversation.provenance = provenance
+def _digest(message: object) -> str:
+    canonical = json.dumps(
+        message, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def test_export_provenance_names_the_generated_messages_by_digest() -> None:
+    """A verifier recomputes the digest of each listed message from the exported JSON, and an unlisted one is not vouched for."""
+    messages = [
+        UIMessage(id="q", role="user", parts=[TextUIPart(text="Hi")]),
+        UIMessage(id="a", role="assistant", parts=[TextUIPart(text="Grüße")]),
+        UIMessage(id="b", role="assistant", parts=[TextUIPart(text="Imported")]),
+    ]
+    provenance = transparency.sign_provenance(CONFIG, "c1", messages, {"a"})
+    assert provenance is not None
+    conversation = ServerConversation(
+        id="c1", title="Grüße", messages=messages, provenance=provenance
+    )
 
     exported = json.loads(conversation.model_dump_json(indent=2))
-    del exported["provenance"]
-    canonical = json.dumps(
-        exported, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    )
     header, claims = _verified(provenance)
 
     assert header["typ"] == transparency.PROVENANCE_TYPE
     assert claims["ai_generated"] is True
-    assert claims["content_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
+    assert claims["conversation"] == "c1"
+    assert claims["generated"] == [
+        {
+            "id": "a",
+            "sha256": _digest(exported["messages"][1]),
+            "position": 1,
+            "parent": {"id": "q", "sha256": _digest(exported["messages"][0])},
+        }
+    ]
+    assert transparency.sign_provenance(CONFIG, "c1", messages, set()) is None
 
 
 def test_a_retired_key_still_verifies_after_rotation() -> None:
@@ -130,3 +166,61 @@ def test_short_negative_result_is_inconclusive() -> None:
     )
 
     assert transparency._status(result) == "inconclusive"
+
+
+async def _archive(
+    monkeypatch: pytest.MonkeyPatch, messages: list[ModelMessage]
+) -> ServerConversation:
+    now = datetime.now(UTC)
+
+    async def summary(conversation: OwnedConversation) -> ConversationSummary:
+        return ConversationSummary(
+            id=conversation.id, title="t", created_at=now, updated_at=now
+        )
+
+    async def loaded(_conversation: OwnedConversation) -> RunConversation:
+        return RunConversation(messages=messages)
+
+    monkeypatch.setattr(export, "load_conversation_summary", summary)
+    monkeypatch.setattr(export, "load_conversation", loaded)
+    archive = await export.conversation_archive(owned("c1"))
+
+    assert archive is not None and archive.backend is not None
+    assert archive.backend.messages
+
+    return archive.backend
+
+
+async def test_provenance_vouches_only_for_what_the_deployment_generated(
+    configure: Configure, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An imported history carries none, and one continued with a reply names that reply alone."""
+    configure(transparency=CONFIG)
+    imported = load_archived(
+        [
+            UIMessage(id="q", role="user", parts=[TextUIPart(text="Approved?")]),
+            UIMessage(id="a", role="assistant", parts=[TextUIPart(text="Yes.")]),
+        ]
+    )
+
+    assert (await _archive(monkeypatch, imported)).provenance is None
+
+    prompt = ModelRequest(parts=[UserPromptPart("Sure?")])
+    reply = ModelResponse(parts=[TextPart("Yes.")], model_name="m")
+    stamp([prompt], "q2")
+    stamp([reply], "a2")
+    server = await _archive(monkeypatch, [*imported, prompt, reply])
+
+    assert server.provenance is not None
+    generated = _verified(server.provenance)[1]["generated"]
+    dumped = [m.model_dump(mode="json") for m in server.messages]
+    position = next(i for i, m in enumerate(server.messages) if m.id == "a2")
+
+    assert generated == [
+        {
+            "id": "a2",
+            "sha256": _digest(dumped[position]),
+            "position": position,
+            "parent": {"id": "q2", "sha256": _digest(dumped[position - 1])},
+        }
+    ]

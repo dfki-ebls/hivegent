@@ -1,15 +1,15 @@
 """Tests for the subagents of a chat turn, delegated to with pydantic-ai-harness."""
 
-import asyncio
 import json
-import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from exar.tools import effect
+from exar.typing import Tool
 from pydantic import TypeAdapter
 from pydantic_ai.conversation_store import InMemoryConversationStore
 from pydantic_ai.messages import (
@@ -44,7 +44,6 @@ from hivegent.delegations import TASKS_FOLDER, delegations
 from hivegent.runs import Prepared, runs
 from hivegent.server.routes.conversations import history, tasks, turn
 from hivegent.store import User
-from hivegent.tools.base import ToolFunc
 from hivegent.types import ChatRequest, Mode
 from tests.helpers import label_id, owned, sse_chunks
 
@@ -233,16 +232,13 @@ async def _stored() -> list[ModelMessage]:
     return list(loaded.messages)
 
 
-def _offering(
-    name: str, tool: ToolFunc, clock: Callable[[], float] = time.monotonic
-) -> Mapping[str, Subagent]:
-    """The subagents with the one *name*, whose one tool is *tool*, its report deadline counted on *clock*."""
+def _offering(name: str, tool: Tool) -> Mapping[str, Subagent]:
+    """The subagents with the one *name*, whose one tool is *tool*."""
     return {
         **SUBAGENTS,
         name: Subagent(
             description=name,
             tools=(AgentTools(factory=lambda _: [tool]),),
-            clock=clock,
         ),
     }
 
@@ -253,7 +249,7 @@ def instant_background(configure: Configure) -> None:
     configure(subagents={"auto_background_seconds": 0})
 
 
-def _waiting(released: asyncio.Event, result: str = "found it") -> ToolFunc:
+def _waiting(released: anyio.Event, result: str = "found it") -> Tool:
     """A tool that returns *result* once *released*, so its task outlives the turn that started it."""
 
     @effect("read")
@@ -273,7 +269,7 @@ async def test_a_task_outlives_its_turn_and_wakes_the_conversation(
     use_prefix: UsePrefix, run_prefix: RunPrefix, args: dict[str, bool]
 ) -> None:
     """A task the main agent waits for moves to the background, and the turn ends without it."""
-    released = asyncio.Event()
+    released = anyio.Event()
     subagents = _offering("waiter", _waiting(released))
     delegate = _delegating("waiter", **args)
 
@@ -319,7 +315,7 @@ async def test_a_task_outlives_its_turn_and_wakes_the_conversation(
 async def test_teams_receives_an_auto_backgrounded_report_before_finish(
     use_prefix: UsePrefix, run_prefix: RunPrefix
 ) -> None:
-    released = asyncio.Event()
+    released = anyio.Event()
     subagents = _offering("waiter", _waiting(released))
     delegate = _delegating("waiter", background=False)
 
@@ -347,9 +343,9 @@ async def test_teams_receives_an_auto_backgrounded_report_before_finish(
 async def test_deleting_wakes_no_turn_for_a_report_its_cancelled_turn_left(
     use_prefix: UsePrefix, run_prefix: RunPrefix
 ) -> None:
-    released = asyncio.Event()
-    woke = asyncio.Event()
-    opened = asyncio.Event()
+    released = anyio.Event()
+    woke = anyio.Event()
+    opened = anyio.Event()
     subagents = _offering("waiter", _waiting(released))
 
     await _turn(
@@ -366,7 +362,7 @@ async def test_deleting_wakes_no_turn_for_a_report_its_cancelled_turn_left(
         ) as owner:
             try:
                 opened.set()
-                await asyncio.Future[None]()
+                await anyio.sleep_forever()
             finally:
                 # The cancelled turn ends only once the report waits, which would wake the conversation.
                 released.set()
@@ -444,7 +440,7 @@ async def test_a_waited_task_reports_in_the_same_turn(
 async def test_a_later_turn_steers_a_running_task(
     use_prefix: UsePrefix, run_prefix: RunPrefix
 ) -> None:
-    released = asyncio.Event()
+    released = anyio.Event()
     task_ids: list[str] = []
     subagents = _offering("looper", _waiting(released))
     delegate = _delegating("looper")
@@ -489,11 +485,13 @@ async def test_a_subagent_reports_once_its_budget_is_used_up(
     use_prefix: UsePrefix,
     run_prefix: RunPrefix,
     configure: Configure,
+    monkeypatch: pytest.MonkeyPatch,
     max_steps: int,
     advance: float,
 ) -> None:
     """Its calls are refused and it reports, under the same tools and instructions it worked with."""
     now = [0.0]
+    monkeypatch.setattr(subagents_module, "monotonic", lambda: now[0])
     configure(subagents={"max_steps": max_steps, "timeout_seconds": 100})
 
     @effect("read")
@@ -503,7 +501,7 @@ async def test_a_subagent_reports_once_its_budget_is_used_up(
 
         return "worked"
 
-    subagents = _offering("worker", work, lambda: now[0])
+    subagents = _offering("worker", work)
     prefixes: list[tuple[str | None, list[ToolDefinition]]] = []
 
     def worker(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -528,11 +526,15 @@ async def test_a_subagent_reports_once_its_budget_is_used_up(
 
 
 async def test_a_subagent_past_its_timeout_is_cut_off(
-    use_prefix: UsePrefix, run_prefix: RunPrefix, configure: Configure
+    use_prefix: UsePrefix,
+    run_prefix: RunPrefix,
+    configure: Configure,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     configure(subagents={"timeout_seconds": 0.01})
     # The clock stands still, so the soft deadline never precedes the timeout.
-    subagents = _offering("stuck", _waiting(asyncio.Event()), lambda: 0.0)
+    monkeypatch.setattr(subagents_module, "monotonic", lambda: 0.0)
+    subagents = _offering("stuck", _waiting(anyio.Event()))
 
     await _turn(
         use_prefix,
@@ -568,7 +570,7 @@ async def test_a_report_is_no_prompt_of_the_user(
     # The report reaches the main agent, bounded like a tool return, but neither as a user turn nor on screen,
     # and the turn it woke answers it in a reply of its own.
     assert "found it" in str(stored[-2].parts)
-    assert "Cut short of its" in str(stored[-2].parts)
+    assert "characters left out here" in str(stored[-2].parts)
     assert "x" * 300 not in str(stored[-2].parts)
     assert [is_user_request(message) for message in stored].count(True) == 1
     assert [message.role for message in shown] == ["user", "assistant", "assistant"]
@@ -610,7 +612,7 @@ async def test_a_subagent_refuses_what_would_ask(
 async def test_the_turn_budget_bounds_the_tasks_it_started(
     monkeypatch: pytest.MonkeyPatch, use_prefix: UsePrefix, run_prefix: RunPrefix
 ) -> None:
-    released = asyncio.Event()
+    released = anyio.Event()
     requests: list[int] = []
     subagents = _offering("looper", _waiting(released, "waited"))
     delegate = _delegating("looper")

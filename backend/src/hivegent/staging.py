@@ -24,13 +24,15 @@ neither another user nor another conversation can apply or discard one by
 guessing its id.
 """
 
-import asyncio
 import logging
 from collections.abc import Collection
+from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
-from cbrkit.io import atomic_write
+import anyio
+import anyio.to_thread
+from exar.helpers import atomic_write
 from pydantic import TypeAdapter, ValidationError
 
 from .config import parse_uuid, settings
@@ -74,7 +76,7 @@ async def stage(conversation: OwnedConversation, changeset: Changeset[str]) -> s
     """Store *changeset* for *conversation* and return the id that applies it."""
     changeset_id = str(uuid4())
     data = _ADAPTER.dump_json(changeset)
-    await asyncio.to_thread(
+    await anyio.to_thread.run_sync(
         atomic_write, _folder(conversation) / f"{changeset_id}.json", data
     )
 
@@ -113,7 +115,7 @@ async def load_staged(
     Raises:
         OSError: When its file exists but cannot be read.
     """
-    return await asyncio.to_thread(_read, _path(conversation, changeset_id))
+    return await anyio.to_thread.run_sync(_read, _path(conversation, changeset_id))
 
 
 async def discard_staged(conversation: OwnedConversation, changeset_id: str) -> None:
@@ -121,7 +123,7 @@ async def discard_staged(conversation: OwnedConversation, changeset_id: str) -> 
     path = _path(conversation, changeset_id)
 
     if path is not None:
-        await asyncio.to_thread(path.unlink, missing_ok=True)
+        await anyio.to_thread.run_sync(partial(path.unlink, missing_ok=True))
 
 
 def _retain(folder: Path, keep: frozenset[str], since: float) -> None:
@@ -156,4 +158,4 @@ async def retain_staged(
         for changeset_id in changeset_ids
         if (parsed := parse_uuid(changeset_id)) is not None
     )
-    await asyncio.to_thread(_retain, _folder(conversation), keep, since)
+    await anyio.to_thread.run_sync(_retain, _folder(conversation), keep, since)

@@ -5,14 +5,16 @@ the filesystem to resolve URLs to bytes.  Mutations live in
 :mod:`hivegent.workspace`.
 """
 
-import asyncio
 import logging
 from collections.abc import Callable
 from pathlib import Path
 from stat import S_ISREG
 from tempfile import SpooledTemporaryFile
+from types import MappingProxyType
 from urllib.parse import quote
 
+import anyio
+import anyio.to_thread
 from exar.memory.mounts import entry_stat
 from exar.text import decode
 from fastapi import HTTPException
@@ -49,7 +51,7 @@ _NO_ASSETS = Localized(
 
 
 # Stops a browser from sniffing served text or bytes into a type it would render.
-_NOSNIFF = {"X-Content-Type-Options": "nosniff"}
+_NOSNIFF = MappingProxyType({"X-Content-Type-Options": "nosniff"})
 
 
 def attachment_disposition(filename: str) -> str:
@@ -94,7 +96,7 @@ async def get_file_response(resolve: Callable[[], Path | None], shown: str) -> R
     browser tab cannot execute attacker-uploaded SVG/HTML in the app's
     same-origin context.
     """
-    return await asyncio.to_thread(_file_response, resolve, shown)
+    return await anyio.to_thread.run_sync(_file_response, resolve, shown)
 
 
 def _file_response(resolve: Callable[[], Path | None], shown: str) -> Response:

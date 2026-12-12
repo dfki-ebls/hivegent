@@ -9,15 +9,15 @@ from hivegent.reconcile import reconcile_all
 from hivegent.store import HostGrant
 from hivegent.tools.changes import ChangeRefused
 from hivegent.workspace import kept_changes, paths, recover_changesets
-from hivegent.workspace.paths import _Journal
+from hivegent.workspace.paths import Journal
 
 
-def _journal(data_dir: Path) -> tuple[Path, _Journal]:
+def _journal(data_dir: Path) -> tuple[Path, Journal]:
     root = data_dir / "workspace" / "user:u"
     root.mkdir(parents=True)
     _ = (root / "a.md").write_text("old")
     _ = (root / "b.md").write_text("kept")
-    journal = _Journal(data_dir / "workspace" / ".stage-test")
+    journal = Journal(data_dir / "workspace" / ".stage-test")
     staged = journal.staging / "new" / "a.md"
     staged.parent.mkdir(parents=True)
     _ = staged.write_text("new")
@@ -60,10 +60,10 @@ def test_a_rollback_survives_failing_to_record_an_undo(
 ) -> None:
     root, journal = _journal(data_dir)
 
-    def fail(self: _Journal, record: object) -> None:
+    def fail(self: Journal, record: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(_Journal, "_write", fail)
+    monkeypatch.setattr(Journal, "_write", fail)
     journal.rollback()
 
     assert journal.close()
@@ -114,7 +114,7 @@ async def test_the_boot_keeps_a_change_whose_transaction_postgresql_forgot(
 def test_a_change_that_logged_no_step_commits_and_leaves_nothing(
     data_dir: Path,
 ) -> None:
-    journal = _Journal(data_dir / "workspace" / ".stage-empty")
+    journal = Journal(data_dir / "workspace" / ".stage-empty")
     journal.begin()
 
     journal.commit()

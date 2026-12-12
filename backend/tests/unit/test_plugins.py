@@ -12,7 +12,7 @@ from hivegent.plugins import api, loader
 from hivegent.server.routes import admin
 
 
-class LookupConfig(BaseModel):
+class LookupConfig(BaseModel, frozen=True):
     base_url: str
 
 

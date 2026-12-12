@@ -6,8 +6,8 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from cbrkit.io import durable_rename
-from exar.tools import Retry
+from exar.errors import Retry
+from exar.helpers import durable_rename
 from fastapi import HTTPException, UploadFile
 from pydantic_ai import Agent, ModelRetry
 from pydantic_ai.messages import (
@@ -23,6 +23,7 @@ from pydantic_monty import AsyncMonty
 
 import hivegent.agents.tools.python as python_tools
 import hivegent.skills as skills_module
+from hivegent.agents import invoke_agent_tool
 from hivegent.agents.common import UserDeps
 from hivegent.agents.tools.skills import (
     SKILLS_NOTE,
@@ -30,7 +31,6 @@ from hivegent.agents.tools.skills import (
     read_skill_file,
     skills_toolset,
 )
-from hivegent.agents.tools.write import validate_document_write
 from hivegent.server.routes.skills import (
     create_skill_document,
     get_skill_document,
@@ -320,9 +320,11 @@ async def test_a_skill_is_no_document(data_dir: Path) -> None:
     deps = UserDeps(user=USER, mode="write", conversation=owned("c1", USER))
     context = run_context(deps)
 
-    with pytest.raises(Retry, match="not accessible"):
-        await validate_document_write(
-            context, "/skills/~/count/SKILL.md", _skill("count")
+    with pytest.raises(ModelRetry, match="not accessible"):
+        await invoke_agent_tool(
+            "write_document",
+            {"file_path": "/skills/~/count/SKILL.md", "content": _skill("count")},
+            deps,
         )
 
     assert await read_skill_file(context, "count", "scripts/run.py") == SCRIPT
@@ -366,7 +368,7 @@ async def test_a_skill_loads_with_its_scripts_checked_and_runs_them_in_its_folde
     script = "/skills/~/count/scripts/run.py"
 
     result = await tool(script_path=script, args={"rows": ["a", "b"]})
-    assert result.metadata.result == "'2 rows in /skills/~/count'"
+    assert result.data.result == "'2 rows in /skills/~/count'"
 
     with pytest.raises(Retry, match="Argument to function `main` is incorrect"):
         _ = await tool(script_path=script, args={"rows": [], "label": 3})

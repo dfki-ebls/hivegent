@@ -17,12 +17,13 @@ from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.usage import UsageLimits
 
+from hivegent import llm
 from hivegent.agents.app import chat_agent, turn_usage_limits
 from hivegent.agents.capabilities import build_capabilities
 from hivegent.agents.common import UserDeps
 from hivegent.config.llm import InferenceProvider, LlmProviderSettings
 from hivegent.db.conversations.postgres import _stored_entries
-from hivegent.llm import create_openai_chat_model
+from hivegent.llm_config import LlmConfig
 from hivegent.prompts import FENCE_TAG, compose_instructions
 from hivegent.security import OperatorUrl
 from hivegent.store import User
@@ -88,7 +89,9 @@ def _model_requests() -> Iterator[None]:
         yield
 
 
-async def test_each_request_extends_the_previous_one() -> None:
+async def test_each_request_extends_the_previous_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     requests: list[Payload] = []
     replies: list[Payload] = []
 
@@ -98,13 +101,15 @@ async def test_each_request_extends_the_previous_one() -> None:
         return httpx2.Response(200, json=replies.pop(0))
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    model = create_openai_chat_model(
-        "qwen3.8-27b",
-        LlmProviderSettings(
-            base_url=OperatorUrl("http://llm/v1"),
-            inference_provider=InferenceProvider.VLLM,
-        ),
-        http_client=client,
+    monkeypatch.setattr(llm, "get_trusted_http_client", lambda _url: client)
+    model = llm.model_from_config(
+        LlmConfig(
+            model="qwen3.8-27b",
+            provider=LlmProviderSettings(
+                base_url=OperatorUrl("http://llm/v1"),
+                inference_provider=InferenceProvider.VLLM,
+            ),
+        )
     )
 
     broken = FunctionToolset[UserDeps]()
@@ -131,7 +136,7 @@ async def test_each_request_extends_the_previous_one() -> None:
             mode=mode,
             conversation=owned("c1"),
             relevant_documents=relevant,
-            today=lambda: today,
+            today=today,
         )
         result = await in_run(
             deps,
@@ -193,6 +198,9 @@ async def test_each_request_extends_the_previous_one() -> None:
     # Only the first request stores the prompt, which every later one is sent under.
     assert [i for i, changes in enumerate(stored) if changes is not None] == [0]
 
+    # The last request is wrapped up by the request limit, which appends its prompt.
+    assert requests[-1]["tool_choice"] == "none"
+
     # Only a turn's first request may carry a new user message.
-    for index in set(range(1, len(requests))) - set(turns):
+    for index in set(range(1, len(requests) - 1)) - set(turns):
         assert _users(requests[index]) == _users(requests[index - 1]), index

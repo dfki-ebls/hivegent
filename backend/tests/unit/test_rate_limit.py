@@ -11,12 +11,14 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from hivegent.config import settings
 from hivegent.config.limits import (
     RateLimit,
     RateLimitSettings,
     TeamsRateLimitSettings,
     UserRateLimits,
 )
+from hivegent.server import rate_limit
 from hivegent.server.maintenance import MAINTENANCE_PROBLEM
 from hivegent.server.problems import ProblemException
 from hivegent.server.rate_limit import Limit, McpAdmission, TokenBuckets
@@ -40,15 +42,21 @@ def test_bucket_refuses_past_its_burst_and_refills_per_user() -> None:
 
 
 def _limit(
-    select: Callable[[UserRateLimits], RateLimit], limits: RateLimitSettings
+    monkeypatch: pytest.MonkeyPatch,
+    select: Callable[[UserRateLimits], RateLimit],
+    limits: RateLimitSettings,
 ) -> Limit:
     """A limit over *limits* whose clock stands still."""
-    return Limit(select, limits=lambda: limits, clock=lambda: 0.0)
+    monkeypatch.setattr(settings, "rate_limits", limits)
+    monkeypatch.setattr(rate_limit, "monotonic", lambda: 0.0)
+
+    return Limit(select)
 
 
-def test_a_service_spends_its_own_limit() -> None:
+def test_a_service_spends_its_own_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """The bridge's one identity is bounded by ``rate_limits.teams``, not a person's chat limit."""
     chat = _limit(
+        monkeypatch,
         lambda limits: limits.chat,
         RateLimitSettings(
             chat=RateLimit(burst=1, per_minute=1),
@@ -64,9 +72,12 @@ def test_a_service_spends_its_own_limit() -> None:
         chat.spend(bot)
 
 
-def test_an_empty_bucket_answers_429_with_the_seconds_until_a_token() -> None:
+def test_an_empty_bucket_answers_429_with_the_seconds_until_a_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The ``Retry-After`` names when the next token is back."""
     request = _limit(
+        monkeypatch,
         lambda limits: limits.request,
         RateLimitSettings(request=RateLimit(burst=1, per_minute=1)),
     )

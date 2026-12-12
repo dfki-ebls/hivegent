@@ -5,22 +5,25 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from hivegent import cli, workspace
+from hivegent import cli
 from hivegent.store import GroupScope, HostGrant, Workspace
+from hivegent.workspace import directories
+from tests.helpers import FakeIndex
 
 
 @pytest.fixture()
-def wiped(monkeypatch: pytest.MonkeyPatch) -> list[Workspace]:
+def wiped(monkeypatch: pytest.MonkeyPatch, index: FakeIndex) -> list[Workspace]:
     """The workspaces wiped from here on, in a database that holds no group."""
     wiped: list[Workspace] = []
 
-    async def delete_all(store: Workspace) -> None:
+    async def delete_workspace(store: Workspace, *, s: object) -> None:
+        _ = index, s
         wiped.append(store)
 
     async def no_groups() -> frozenset[str]:
         return frozenset()
 
-    monkeypatch.setattr(workspace, "delete_all", delete_all)
+    monkeypatch.setattr(directories, "delete_workspace", delete_workspace)
     monkeypatch.setattr("hivegent.db.groups.list_group_ids", no_groups)
 
     return wiped

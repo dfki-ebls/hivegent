@@ -1,10 +1,10 @@
 """The images a chat message carries, checked against what the model accepts."""
 
-import asyncio
 from collections.abc import Iterable, Iterator, Sequence
 
+from exar.helpers import run_in_executor, task_group
 from exar.ingest import WorkerCrashed, normalize
-from exar.text import plural
+from exar.text import plural, truncate_middle
 from fastapi import HTTPException
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import (
@@ -16,11 +16,10 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from ....agents.guards import cut_text
 from ....config import model_settings
 from ....db.conversations import prompt_items, prompt_text
 from ....llm_config import LlmConfig, run_max_images
-from ....media import isolated
+from ....media import ISOLATED
 from ....shared.formats import INGESTIBLE_IMAGE_MEDIA_TYPES
 from ....shared.l10n import Localized, format_bytes
 
@@ -111,8 +110,8 @@ async def _accept_attachment(item: UserContent) -> None:
         )
 
     try:
-        item.data, item.media_type = await isolated(
-            normalize, item.data, item.media_type
+        item.data, item.media_type = await run_in_executor(
+            ISOLATED, normalize, item.data, item.media_type
         )
     except (ValueError, WorkerCrashed, TimeoutError) as exc:
         raise HTTPException(status_code=400, detail=_UNREADABLE.current) from exc
@@ -151,17 +150,14 @@ async def accept_attachments(
 def _cut(part: ToolReturnPart, max_chars: int) -> None:
     """Cut the result of *part* to *max_chars*, as a run cuts one."""
     if len(text := part.model_response_str()) > max_chars:
-        part.content = cut_text(text, max_chars)
+        part.content = truncate_middle(text, max_chars)
 
 
 async def _accept_all(items: Iterable[UserContent]) -> None:
     """Admit every item at once, the rest cancelled with the first rejection."""
-    try:
-        async with asyncio.TaskGroup() as group:
-            for item in items:
-                _ = group.create_task(_accept_attachment(item))
-    except* HTTPException as rejected:
-        raise rejected.exceptions[0] from None
+    async with task_group() as group:
+        for item in items:
+            _ = group.start_soon(_accept_attachment, item)
 
 
 async def accept_imported(messages: Sequence[ModelMessage]) -> None:

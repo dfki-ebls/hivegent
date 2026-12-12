@@ -1,11 +1,12 @@
 """Tests for the account and conversation cleanup routes."""
 
+from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
-from exar.typing import Changes, Update
+from exar.typing import Edit, Update
 from fastapi import HTTPException
 
 from hivegent import conversation_files
@@ -142,11 +143,13 @@ async def test_the_user_edits_their_memory_and_an_empty_page_clears_it(
     limit = model_settings.limits.max_memory_chars
     stored = "x" * (limit + 10)
     shorter = "y" * (limit + 5)
-    written: list[Changes[str, str]] = []
+    written: list[Sequence[Edit[str, str]]] = []
     cleared: list[User] = []
 
     class Page:
-        async def write(self, changes: Changes[str, str]) -> Changes[str, str]:
+        async def write(
+            self, changes: Sequence[Edit[str, str]]
+        ) -> Sequence[Edit[str, str]]:
             written.append(changes)
             return changes
 
@@ -164,9 +167,7 @@ async def test_the_user_edits_their_memory_and_an_empty_page_clears_it(
     assert (await account.get_memory(user)).content == stored
     page = MemoryPage(content=shorter)
     assert await account.put_memory(page, user) == page
-    assert [item.value for item in written[0].items if isinstance(item, Update)] == [
-        shorter
-    ]
+    assert [item.value for item in written[0] if isinstance(item, Update)] == [shorter]
 
     with pytest.raises(HTTPException):
         _ = await account.put_memory(MemoryPage(content=stored + "!"), user)

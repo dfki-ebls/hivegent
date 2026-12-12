@@ -4,7 +4,8 @@ Hivegent identifies itself as an AI system in the chat interface and in the firs
 When watermarking is enabled, it marks generated text under the European Commission's [Code of Practice](https://ec.europa.eu/newsroom/dae/redirection/document/129555).
 Longer, unedited text improves detection, but no length guarantees a positive result.
 With fewer than 200 scored tokens, a negative result is inconclusive, and repeated passages may count only once.
-Conversation exports carry a signed statement that they contain AI-generated text.
+Conversation exports carry a signed statement listing the messages Hivegent generated, each with its digest, its position, and the message it replies to, bound to the conversation's id.
+Imported messages are never listed, since Hivegent did not generate them, and an export with no generated message carries no statement.
 
 ## Verify text
 

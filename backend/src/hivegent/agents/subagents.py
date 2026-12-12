@@ -23,12 +23,12 @@ last text, and :class:`BoundedReport` bounds what it reports.
 """
 
 import math
-import time
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from typing import Any, Self, override
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from time import monotonic
+from typing import Any, override
 
-from exar.pydantic_ai import DeclaredEffects, definition_action
+from exar.pydantic_ai import DeclaredEffects, PerRun, definition_action
 from exar.tools import tool_action
 from pydantic_ai import RunContext, SkipToolExecution
 from pydantic_ai.capabilities import (
@@ -190,7 +190,7 @@ _REPORT_NOW = (
 
 
 @dataclass(kw_only=True)
-class ReportDeadline(AbstractCapability[UserDeps]):
+class ReportDeadline(PerRun[UserDeps, float]):
     """Has a subagent report what it found after *steps* model requests or *seconds* of its run, refusing its further calls.
 
     A subagent ends with its findings rather than running on, and rather than
@@ -205,22 +205,15 @@ class ReportDeadline(AbstractCapability[UserDeps]):
     Args:
         steps: How many model requests the run makes before it reports.
         seconds: How long the run works before it reports, ``None`` for no bound.
-        clock: Reads the time *seconds* are counted on.
     """
 
     steps: int
     seconds: float | None = None
-    clock: Callable[[], float] = time.monotonic
-    due: float = field(default=math.inf, init=False)
 
     @override
-    async def for_run(self, ctx: RunContext[UserDeps]) -> Self:
-        run = replace(self)
-
-        if self.seconds is not None:
-            run.due = self.clock() + self.seconds
-
-        return run
+    async def begin(self, ctx: RunContext[UserDeps]) -> float:
+        """When the run is due, on the monotonic clock."""
+        return math.inf if self.seconds is None else monotonic() + self.seconds
 
     @override
     async def before_tool_execute(
@@ -231,7 +224,7 @@ class ReportDeadline(AbstractCapability[UserDeps]):
         tool_def: ToolDefinition,
         args: ValidatedToolArgs,
     ) -> ValidatedToolArgs:
-        if ctx.run_step >= self.steps or self.clock() >= self.due:
+        if ctx.run_step >= self.steps or monotonic() >= self.run:
             raise SkipToolExecution(_REPORT_NOW)
 
         return args
@@ -271,7 +264,6 @@ class Subagent:
         instructions: Its instructions, rendered in the user's language like the main agent's.
         extras: Capabilities beside its tools.
         writes: Whether it is offered only in the ``write`` mode, whose writes ask nothing.
-        clock: Reads the time its report deadline is counted on.
     """
 
     description: str
@@ -279,7 +271,6 @@ class Subagent:
     instructions: Sequence[Localized[str]] = ()
     extras: Sequence[AbstractCapability[UserDeps]] = ()
     writes: bool = False
-    clock: Callable[[], float] = time.monotonic
 
     def offered(self, name: str, deps: UserDeps) -> bool:
         """Whether a turn over *deps* offers it by *name*.
@@ -327,7 +318,6 @@ class Subagent:
         deadline = ReportDeadline(
             steps=settings.subagents.max_steps,
             seconds=None if timeout is None else _REPORT_SHARE * timeout,
-            clock=self.clock,
         )
 
         return SubAgent(

@@ -2,23 +2,34 @@
 
 from collections.abc import Callable, Container, Mapping
 from concurrent.futures import Executor
-from functools import partial
 
 from exar.ingest import MAX_FRAMES, binary_media_type
 from exar.memory.mounts import Mounts
-from exar.tools.files import Grep, Jq, Ls, Read, Ripgrep
-from exar.tools.media import View
-from exar.tools.table import Table
+from exar.tools import BatchData
+from exar.tools.files import (
+    DocumentRange,
+    DocumentSummary,
+    Grep,
+    GrepMatch,
+    Jq,
+    JqResult,
+    Ls,
+    Read,
+    Ripgrep,
+)
+from exar.tools.media import BinaryReadResult, View
+from exar.tools.table import Table, TableResult
+from exar.typing import Tool, ToolResult
 from pydantic_ai import RunContext
 
-from ...cases import CASE_BASES, bindings
+from ...cases import case_host
 from ...config import model_settings
 from ...media import ISOLATED
 from ...retrieval import build_search_tool
 from ...shared.formats import BINARY_SUFFIXES, BinaryContentMode
 from ...shared.l10n import format_bytes
-from ...tools.base import HIDDEN_ENTRIES, ToolFunc, query_hint, refusal_hint
-from ...tools.cases import Limits, similar_cases
+from ...tools.base import HIDDEN_ENTRIES, query_hint, refusal_hint
+from ...tools.cases import similar_cases
 from ...tools.entries import Part, is_description_file, stem_path_from_reference
 from ..common import WINDOW_MAX_CHARS, AgentTools, UserDeps
 from ..guards import max_images
@@ -87,7 +98,7 @@ def shadowed(local: str, matched: Container[str]) -> bool:
     )
 
 
-def list_documents(mounts: Mounts) -> ToolFunc:
+def list_documents(mounts: Mounts) -> Tool[ToolResult[list[DocumentSummary]]]:
     """The tool that lists the documents below *mounts*, which hides `.assets` payloads."""
     return Ls(
         mounts=mounts,
@@ -104,7 +115,7 @@ def read_document(
     max_chars: int = 40_000,
     max_line_chars: int = 2000,
     max_document_chars: int = _MAX_DOCUMENT_CHARS,
-) -> ToolFunc:
+) -> Tool[ToolResult[BatchData[DocumentRange]]]:
     """The tool that reads the documents below *mounts*, pointing a refused binary at `VIEW` and a table or JSON document at its query tool."""
     return Read(
         mounts=mounts,
@@ -126,7 +137,7 @@ def read_binary_document(
     max_frames: int = MAX_FRAMES,
     max_images: int | None = None,
     executor: Executor | None = ISOLATED,
-) -> ToolFunc:
+) -> Tool[ToolResult[BatchData[BinaryReadResult]]]:
     """The tool that shows the images, PDFs, SVGs, and videos below *mounts*, decoded in the isolating *executor*."""
     return View(
         mounts=mounts,
@@ -139,7 +150,7 @@ def read_binary_document(
     ).tool()
 
 
-def grep(mounts: Mounts) -> ToolFunc:
+def grep(mounts: Mounts) -> Tool[ToolResult[list[GrepMatch]]]:
     """The tool that searches the documents below *mounts* with ripgrep, dropping an original whose description matches too."""
     return Grep(
         mounts=mounts,
@@ -153,7 +164,7 @@ def grep(mounts: Mounts) -> ToolFunc:
     ).tool()
 
 
-def jq(mounts: Mounts) -> ToolFunc:
+def jq(mounts: Mounts) -> Tool[ToolResult[BatchData[JqResult]]]:
     """The tool that filters the JSON documents below *mounts* with jq."""
     return Jq(
         mounts=mounts, max_document_chars=_MAX_DOCUMENT_CHARS, hint=refusal_hint
@@ -162,7 +173,7 @@ def jq(mounts: Mounts) -> ToolFunc:
 
 def query_table(
     mounts: Mounts, *, max_cell_chars: int = 200, max_named_columns: int = 10
-) -> ToolFunc:
+) -> Tool[ToolResult[BatchData[TableResult]]]:
     """The tool that queries the tabular documents below *mounts* with SQL."""
     return Table(
         mounts=mounts,
@@ -183,7 +194,7 @@ def query_table(
 # hand.  A tool is registered eagerly or not at all, and a deployment that
 # would rather not pay for one names it in `settings.tools.disabled`.
 # The read tools take the mounts of the run as a function, read when a tool is called.
-type _Builder = Callable[[RunContext[UserDeps]], ToolFunc]
+type _Builder = Callable[[RunContext[UserDeps]], Tool]
 
 _BUILDERS: Mapping[str, _Builder] = {
     "list_documents": lambda ctx: list_documents(ctx.deps.mounts),
@@ -198,10 +209,7 @@ _BUILDERS: Mapping[str, _Builder] = {
     "query_table": lambda ctx: query_table(ctx.deps.mounts),
     "jq": lambda ctx: jq(ctx.deps.mounts),
     "similar_cases": lambda ctx: similar_cases(
-        ctx.deps.search_paths(),
-        limits=Limits(max_bytes=model_settings.limits.max_file_size_bytes),
-        bind=partial(bindings, ctx.deps.llm),
-        cache=CASE_BASES,
+        ctx.deps.search_paths(), case_host(ctx.deps.llm)
     ),
     "grep": lambda ctx: grep(ctx.deps.mounts),
     "search": lambda ctx: build_search_tool(ctx.deps.reach),
@@ -218,12 +226,12 @@ since a program could loop over the links of a planted page.
 """
 
 
-def explore_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
+def explore_tools(ctx: RunContext[UserDeps]) -> list[Tool]:
     """The tools that read what the run's user sees, for one run."""
     return [build(ctx) for build in _BUILDERS.values()]
 
 
-def injected_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
+def injected_tools(ctx: RunContext[UserDeps]) -> list[Tool]:
     """The :data:`INJECTED` explore tools, built alone for one run."""
     return [_BUILDERS[name](ctx) for name in INJECTED]
 

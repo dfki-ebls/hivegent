@@ -10,8 +10,8 @@ mutates is injected and nothing needs to be: a program cannot stop to ask for
 approval, and every function here is a read.
 
 What crosses the boundary is the typed data a tool returns as its
-``ToolReturn.metadata``, as the plain objects it serialises to.  Its type, the
-parameter of the tool's ``ToolReturn[T]`` annotation, is also what pydantic-ai
+``ToolResult.data``, as the plain objects it serialises to.  Its type, the
+parameter of the tool's ``ToolResult[T]`` annotation, is also what pydantic-ai
 publishes as ``return_schema`` and what the rendered stub names, so what a
 program receives and what it was told to expect are one description read
 twice.  The model-facing text stays behind, as its budgets, truncation, and
@@ -53,8 +53,8 @@ lists them so the next attempt can build on them instead of paying for the
 same calls.
 """
 
-import asyncio
 import inspect
+import math
 import reprlib
 import types
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -62,18 +62,20 @@ from dataclasses import InitVar, dataclass, field, replace
 from functools import cache, wraps
 from typing import Any
 
+import anyio
+from exar.errors import Retry
 from exar.helpers import get_name
+from exar.pydantic_ai import toolset
 from exar.text import fenced, truncate_line
-from exar.tools import Retry
-from exar.tools.batch import unpack
+from exar.tools import as_result
+from exar.typing import Tool
 from pydantic import JsonValue, ValidationError
-from pydantic_ai import Tool
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.function_signature import FunctionSignature
 from pydantic_ai.tools import ToolDefinition
 from pydantic_core import SchemaValidator, to_jsonable_python
 
-from .base import CallBudget, ToolFunc, render_arguments
+from .base import CallBudget, render_arguments
 
 __all__ = [
     "HostCall",
@@ -204,7 +206,7 @@ class HostCalls:
     One policy for every function :meth:`bind` hands a program.  A call is
     counted against the program's :attr:`budget` before its first await, so
     fanning out with ``asyncio.gather`` cannot exceed it.  A
-    `exar.tools.Retry` or an invalid argument reaches the
+    `exar.errors.Retry` or an invalid argument reaches the
     program as a ``ValueError`` it may correct, and any other failure as a
     ``RuntimeError`` naming its type alone, since a host error may carry host
     details.  An exception of :data:`_TURN_ENDING_ERRORS` is not the program's
@@ -229,7 +231,7 @@ class HostCalls:
 
     def __post_init__(self, max_wall_seconds: float | None) -> None:
         if max_wall_seconds is not None:
-            self.deadline = asyncio.get_running_loop().time() + max_wall_seconds
+            self.deadline = anyio.current_time() + max_wall_seconds
 
     def bind(self, surface: MontySurface) -> dict[str, _HostFunction]:
         """The functions of *surface* for one program, each held to this policy."""
@@ -243,6 +245,13 @@ class HostCalls:
         if self.ending is not None:
             raise self.ending
 
+    def _failed(self, name: str, arguments: str, error: Exception) -> Exception:
+        """Record the call of *name* with *arguments* as failed with *error*, which it returns."""
+        preview = truncate_line(f"{type(error).__name__}: {error}", _PREVIEW_CHARS)
+        self.finished.append(HostCall(name, arguments, error=preview))
+
+        return error
+
     def _guarded(self, name: str, function: _HostFunction) -> _HostFunction:
         """Wrap *function* to be counted before it runs and recorded once it finished."""
 
@@ -251,10 +260,7 @@ class HostCalls:
             if self.ending is not None:
                 raise RuntimeError("The turn has ended, so no further host call runs.")
 
-            if (
-                self.deadline is not None
-                and asyncio.get_running_loop().time() >= self.deadline
-            ):
+            if self.deadline is not None and anyio.current_time() >= self.deadline:
                 raise _out_of_time()
 
             self.budget.take(
@@ -265,27 +271,31 @@ class HostCalls:
 
             arguments = render_arguments(kwargs, _PREVIEW_CHARS)
 
-            clock = asyncio.timeout_at(self.deadline)
+            clock = anyio.CancelScope(
+                deadline=math.inf if self.deadline is None else self.deadline
+            )
 
             try:
-                async with clock:
+                with clock:
                     result = await function(**kwargs)
+                    self.finished.append(
+                        HostCall(name, arguments, result=_preview(result))
+                    )
+
+                    return result
 
             except _TURN_ENDING_ERRORS as exc:
                 self.ending = self.ending or exc
                 raise
 
             except Exception as exc:
-                error = _out_of_time() if clock.expired() else _program_error(name, exc)
-                preview = truncate_line(
-                    f"{type(error).__name__}: {error}", _PREVIEW_CHARS
+                error = (
+                    _out_of_time() if clock.cancel_called else _program_error(name, exc)
                 )
-                self.finished.append(HostCall(name, arguments, error=preview))
-                raise error from exc
+                raise self._failed(name, arguments, error) from exc
 
-            self.finished.append(HostCall(name, arguments, result=_preview(result)))
-
-            return result
+            # Only the deadline ends the scope without a result.
+            raise self._failed(name, arguments, _out_of_time())
 
         return call
 
@@ -316,7 +326,7 @@ class _Key:
     signature: inspect.Signature
 
     @staticmethod
-    def of(func: ToolFunc) -> _Key:
+    def of(func: Tool) -> _Key:
         return _Key(get_name(func), func.__doc__, inspect.signature(func))
 
 
@@ -332,12 +342,12 @@ _SCHEMAS: dict[_Key, _Schema] = {}
 """The schema of every tool by its key, built once for every run's equal function."""
 
 
-def _schema(key: _Key, func: ToolFunc) -> _Schema:
+def _schema(key: _Key, func: Tool) -> _Schema:
     """The schema of *func*, whose key is *key*."""
     schema = _SCHEMAS.get(key)
 
     if schema is None:
-        tool = Tool(func)
+        tool = toolset([func]).tools[key.name]
         schema = _SCHEMAS[key] = _Schema(tool.tool_def, tool.function_schema.validator)
 
     return schema
@@ -397,7 +407,7 @@ def _render(keys: tuple[_Key, ...], listed: frozenset[str]) -> tuple[str, str]:
     )
 
 
-def _host_function(func: ToolFunc, validator: SchemaValidator) -> _HostFunction:
+def _host_function(func: Tool, validator: SchemaValidator) -> _HostFunction:
     """Wrap a tool as the coroutine the sandbox calls and awaits.
 
     The arguments are validated against the tool's own schema, and the program
@@ -409,12 +419,12 @@ def _host_function(func: ToolFunc, validator: SchemaValidator) -> _HostFunction:
     async def call(**kwargs: Any) -> JsonValue:
         result = await func(**validator.validate_python(kwargs))
 
-        return to_jsonable_python(unpack(result).data)
+        return to_jsonable_python(as_result(result).data)
 
     return call
 
 
-def monty_surface(funcs: Sequence[ToolFunc], listed: frozenset[str]) -> MontySurface:
+def monty_surface(funcs: Sequence[Tool], listed: frozenset[str]) -> MontySurface:
     """Build the host functions and both renderings for the tools *funcs* of one run.
 
     A tool is built once for the whole program rather than per call, since a

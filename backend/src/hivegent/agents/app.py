@@ -19,6 +19,7 @@ from pydantic_ai_harness import (
     DetectLoops,
     LabelCrossModelHistory,
     ToolBudgets,
+    WrapUpAtLimits,
 )
 
 from ..config import model_settings, settings
@@ -27,6 +28,7 @@ from .common import UserDeps
 from .guards import (
     HOST_GATE,
     INCOMPLETE_TOOL_CALLS,
+    LIMIT_NOTES,
     OFFERED_TOOLS,
     PROMPT_IMAGE_LIMIT,
     SPILL_TOOLS,
@@ -34,7 +36,6 @@ from .guards import (
     VISIONLESS_IMAGES,
     ConversationSpill,
     EnglishToolCalls,
-    limit_notes,
 )
 from .tools.web import WEB_TOOLS
 
@@ -61,7 +62,7 @@ guards = [
     EnglishToolCalls(),
     INCOMPLETE_TOOL_CALLS,
     PROMPT_IMAGE_LIMIT,
-    limit_notes(model_settings.llm.tool_output_max_chars),
+    LIMIT_NOTES,
 ]
 
 # Every run over the user's deps, the summary included, sends only the history
@@ -132,8 +133,14 @@ def user_agent[O](
     )
 
 
-chat_agent = user_agent("chat", [str, DeferredToolRequests])
-"""Runs a chat turn, which ends on an answer or on the calls it awaits approval or answers for."""
+chat_agent = user_agent(
+    "chat", [str, DeferredToolRequests], capabilities=[WrapUpAtLimits()]
+)
+"""Runs a chat turn, which ends on an answer or on the calls it awaits approval or answers for.
+
+A turn that reaches a limit of ``turn_usage_limits`` answers with what it has, on a last
+request without tools, instead of raising ``UsageLimitExceeded``.
+"""
 
 title_agent: Agent[None, str] = Agent(
     name="title",

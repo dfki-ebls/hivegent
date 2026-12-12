@@ -26,7 +26,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ..auth import CurrentPrincipal, user_from_claims
 from ..config import settings
-from ..config.limits import RateLimit, RateLimitSettings, UserRateLimits
+from ..config.limits import RateLimit, UserRateLimits
 from ..shared.l10n import Localized
 from ..store import User
 from .maintenance import check_maintenance
@@ -91,14 +91,23 @@ class TokenBuckets:
         return 0.0
 
 
+def _spend(buckets: TokenBuckets, key: str, limit: RateLimit) -> None:
+    """Take a token of *key*'s bucket, or refuse with 429 and ``Retry-After``."""
+    if wait := buckets.take(key, limit, monotonic()):
+        seconds = math.ceil(wait)
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            _too_many(seconds).current,
+            headers={"Retry-After": str(seconds)},
+        )
+
+
 @dataclass(slots=True)
 class Limit:
     """The limit *select* picks, from the Teams bridge's limits for it and a person's for everyone else, spent from one bucket per principal."""
 
     select: Callable[[UserRateLimits], RateLimit]
     buckets: TokenBuckets = field(default_factory=TokenBuckets)
-    limits: Callable[[], RateLimitSettings] = lambda: settings.rate_limits
-    clock: Callable[[], float] = monotonic
 
     def spend(self, user: User) -> None:
         """Spend one of *user*'s tokens.
@@ -106,16 +115,10 @@ class Limit:
         Raises:
             HTTPException: 429 with ``Retry-After`` while the bucket is empty.
         """
-        limits = self.limits()
+        limits = settings.rate_limits
         limit = self.select(limits.teams if user.is_service else limits)
 
-        if wait := self.buckets.take(user.id, limit, self.clock()):
-            seconds = math.ceil(wait)
-            raise HTTPException(
-                status.HTTP_429_TOO_MANY_REQUESTS,
-                _too_many(seconds).current,
-                headers={"Retry-After": str(seconds)},
-            )
+        _spend(self.buckets, user.id, limit)
 
     def dependency(self) -> DependsParam:
         """The route dependency spending a token of the caller's."""
@@ -172,9 +175,10 @@ class McpAdmission:
     admission: Callable[[User], None] = admit
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and (user := await self._user(scope)) is not None:
+        if scope["type"] == "http":
             try:
-                self.admission(user)
+                if (user := await self._user(scope)) is not None:
+                    self.admission(user)
             except StarletteHTTPException as exc:
                 response = await handle_problem(Request(scope), exc)
                 await response(scope, receive, send)

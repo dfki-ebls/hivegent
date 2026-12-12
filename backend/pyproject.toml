@@ -9,6 +9,7 @@ license-files = ["LICENSE", "TERMS"]
 authors = [{ name = "Mirko Lenz", email = "mirko@mirkolenz.com" }]
 dependencies = [
   "alembic>=1,<2",
+  "anyio>=4,<5",
   "cachetools>=8,<9",
   "cbrkit[bpmn,http,pgvector,pydantic-ai,transformers]",
   "chonkie>=1,<2",
@@ -60,7 +61,6 @@ dev = [
   "jsonschema>=4,<5",
   "openpyxl>=3,<4",
   "pytest>=9,<10",
-  "pytest-asyncio>=1,<2",
   "typing-extensions>=4,<5",
 ]
 # The torch build, PyTorch's CPU one by default and PyPI's CUDA one with
@@ -104,8 +104,7 @@ addopts = [
 # fields included, so `force_full_page_ocr` warns although nothing here sets it.
 filterwarnings = ["ignore:`force_full_page_ocr` is deprecated:DeprecationWarning"]
 testpaths = ["src", "tests"]
-asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"
+anyio_mode = "auto"
 
 # Makes this file the ruff config wherever ruff runs from, so `nix fmt` at the
 # repository root sorts `hivegent` as first-party as a run from here does.

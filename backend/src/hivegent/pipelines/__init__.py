@@ -15,40 +15,37 @@ and chunking takes `DEFAULT_CHUNKING`.
 
 import logging
 import re
-import threading
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Executor, Future
-from dataclasses import dataclass, replace
+from concurrent.futures import Executor
+from dataclasses import replace
 from functools import cache, partial
-from pathlib import Path, PurePosixPath
-from typing import Any
+from pathlib import PurePosixPath
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from exar.ingest import (
     Anydoc,
-    AsyncChunker,
-    AsyncParser,
+    AsyncWithFallback,
     Docling,
     Email,
     Host,
     Json,
     Kreuzberg,
+    LazyPool,
     MarkdownChunker,
     MarkItDown,
     Offloaded,
     Pandoc,
-    Parsed,
-    Parser,
     PdfInspector,
     PdfOxide,
     Pdftotext,
     PlainText,
     ProcessPool,
     RecursiveChunker,
+    Registry,
     RemoteOcr,
     SemanticChunker,
     SentenceChunker,
-    SyncComponent,
     TableChunker,
     TokenChunker,
     Whole,
@@ -58,15 +55,18 @@ from exar.ingest import (
     fingerprint,
     garbled,
     limit_worker,
+    match_extension,
     offloaded,
+    prepare,
     release_device_memory,
 )
-from pydantic import BaseModel
+from exar.typing import Chunker, Parsed, Parser, SyncParser
 
 from ..config import model_settings, reveal
 from ..plugins.loader import LoadedPlugin, merge
-from ..shared.formats import LLM_MEDIA_TYPES, match_file_extension
+from ..shared.formats import LLM_MEDIA_TYPES
 from ..shared.l10n import Localized
+from ..shared.models import ApiModel
 from ..shared.pipeline_registry import ChunkerPipeline, ConverterPipeline, Pipeline
 from .formats import (
     ANYDOC_EXTENSIONS,
@@ -125,37 +125,6 @@ _ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 """A pipeline id, kebab-case since it is persisted and shown."""
 
 
-class _Workers(Executor):
-    """The worker processes of a lifespan, a fresh `ProcessPool` of *start* for the first task after a shutdown.
-
-    The pipelines are built once with this executor, while each server lifespan
-    shuts down the pool its tasks started.
-    """
-
-    def __init__(self, start: Callable[[], ProcessPool]) -> None:
-        self._start = start
-        self._pool: ProcessPool | None = None
-        self._lock = threading.Lock()
-
-    def submit[**P, R](
-        self, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
-    ) -> Future[R]:
-        """Schedules a call on the pool of the current lifespan, starting it if there is none."""
-        with self._lock:
-            if self._pool is None:
-                self._pool = self._start()
-
-            return self._pool.submit(fn, *args, **kwargs)
-
-    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
-        """Shuts down the pool of the current lifespan, a no-op if no task started one."""
-        with self._lock:
-            pool, self._pool = self._pool, None
-
-        if pool is not None:
-            pool.shutdown(wait, cancel_futures=cancel_futures)
-
-
 def _pool(processes: int, threads: int, max_tasks: int | None = None) -> ProcessPool:
     """A pool of *processes* of *threads* each, under the limits of the settings."""
     return ProcessPool(
@@ -163,14 +132,17 @@ def _pool(processes: int, threads: int, max_tasks: int | None = None) -> Process
         timeout=model_settings.compute.task_timeout_seconds,
         max_tasks=max_tasks,
         initializer=partial(
-            limit_worker, threads, model_settings.limits.max_image_pixels
+            limit_worker,
+            threads,
+            model_settings.limits.max_image_pixels,
+            model_settings.compute.worker_max_memory_bytes,
         ),
         # Leaves an idle worker only its models on the GPU it shares.
         finalizer=release_device_memory,
     )
 
 
-POOL = _Workers(
+POOL = LazyPool(
     lambda: _pool(
         model_settings.compute.worker_processes,
         model_settings.compute.threads_per_worker,
@@ -182,7 +154,7 @@ POOL = _Workers(
 A task that hangs or crashes takes its worker down, which the next task replaces.
 """
 
-LIGHT_POOL = _Workers(lambda: _pool(model_settings.compute.light_processes, 1))
+LIGHT_POOL = LazyPool(lambda: _pool(model_settings.compute.light_processes, 1))
 """The worker processes of the cheap pipelines, which load no model.
 
 They keep the GIL of the server free, and never queue behind conversions or
@@ -198,7 +170,7 @@ def shutdown_pools(*, wait: bool = True, cancel_futures: bool = False) -> None:
 
 
 def _remote_ocr() -> RemoteOcr | None:
-    """The model of `conversion.ocr.model` at the provider it names, over its socket of `network.unix_sockets` if any."""
+    """The model of `conversion.ocr.model` at the provider it names, over its socket of `network.unix_sockets` if any, else through the operator's proxy."""
     config = model_settings.conversion.ocr.model
 
     if config is None:
@@ -216,6 +188,7 @@ def _remote_ocr() -> RemoteOcr | None:
         api_key=reveal(provider.api_key),
         timeout=model_settings.llm.request_timeout_seconds,
         unix_socket=None if socket is None else str(socket),
+        proxy=model_settings.security.operator_proxy_url,
     )
 
 
@@ -237,7 +210,7 @@ def _registry[R: Pipeline[Any]](
     kind: str,
     built_in: Mapping[str, R],
     contributed: Callable[[LoadedPlugin], Mapping[str, R]],
-) -> Mapping[str, R]:
+) -> Registry[R]:
     """*built_in* merged with every plugin's pipelines of *kind*.
 
     Raises:
@@ -250,12 +223,12 @@ def _registry[R: Pipeline[Any]](
     ):
         raise ValueError(f"The {kind} ids are reserved or malformed: {malformed}")
 
-    return registry
+    return Registry(registry)
 
 
 # The LLM pipelines import the LLM clients on use, which read the full
 # settings that the registries leave out.
-def _vision(options: Mapping[str, Any], host: Host) -> AsyncParser:
+def _vision(options: Mapping[str, Any], host: Host) -> Parser:
     from .vision import VisionParser
 
     return configure(VisionParser, options, host)
@@ -267,22 +240,26 @@ def _decides() -> bool:
     return decision_llm() is not None
 
 
+class _Component[A, R](Protocol):
+    def __call__(self, arg: A, /) -> R: ...
+
+
 def _light[A, R](
-    cls: type[SyncComponent[A, R]], /, **defaults: Any
+    cls: type[_Component[A, R]], /, **defaults: object
 ) -> Callable[[Mapping[str, Any], Host], Offloaded[A, R]]:
-    """Builds the cheap *cls* with *defaults* to run in `LIGHT_POOL`."""
+    """The :func:`offloaded` *cls* of a cheap component, which runs in `LIGHT_POOL`."""
     build = offloaded(cls, **defaults)
 
     return lambda options, host: build(options, replace(host, executor=LIGHT_POOL))
 
 
-def _coref(options: Mapping[str, Any], host: Host) -> AsyncChunker:
+def _coref(options: Mapping[str, Any], host: Host) -> Chunker:
     from .coref import MarkdownCoref
 
     return configure(MarkdownCoref, options, host)
 
 
-def _slumber(options: Mapping[str, Any], host: Host) -> AsyncChunker:
+def _slumber(options: Mapping[str, Any], host: Host) -> Chunker:
     # Imported on use, since chonkie is too heavy for listing the pipelines.
     from .slumber import Slumber
 
@@ -291,10 +268,10 @@ def _slumber(options: Mapping[str, Any], host: Host) -> AsyncChunker:
 
 # AUTO tries the converters declaring `auto_extensions` in this order,
 # so plain text, docling, anydoc, and kreuzberg lead.
-CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
+CONVERTERS: Registry[ConverterPipeline] = _registry(
     "converter",
     {
-        PLAIN_TEXT: ConverterPipeline(
+        PLAIN_TEXT: Pipeline(
             label=Localized(en="Plain Text", de="Reiner Text"),
             description=Localized(
                 en="Text, configuration, data-serialization, and source files as-is",
@@ -303,7 +280,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
             build=offloaded(PlainText),
             auto_extensions=PLAIN_TEXT_EXTENSIONS,
         ),
-        "docling": ConverterPipeline(
+        "docling": Pipeline(
             label=Localized(en="Docling", de="Docling"),
             description=Localized(
                 en="Best for Office documents", de="Ideal für Office-Dokumente"
@@ -313,7 +290,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
             auto_extensions=DOCLING_EXTENSIONS,
             dependencies=("docling", "tesserocr"),
         ),
-        "anydoc": ConverterPipeline(
+        "anydoc": Pipeline(
             label=Localized(en="anydoc", de="anydoc"),
             description=Localized(
                 en="Fast structural converter for Office, OpenDocument, RTF, EPUB, and CSV",
@@ -324,7 +301,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
             auto_extensions=ANYDOC_EXTENSIONS,
             dependencies=("anydoc",),
         ),
-        "kreuzberg": ConverterPipeline(
+        "kreuzberg": Pipeline(
             label=Localized(en="Kreuzberg", de="Kreuzberg"),
             description=Localized(
                 en="Text extraction from 75+ formats with OCR support",
@@ -337,7 +314,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
         ),
         # An explicit choice only, never AUTO's: the Nix builds leave pandoc out,
         # so AUTO would route differently in development and production.
-        "pandoc": ConverterPipeline(
+        "pandoc": Pipeline(
             label=Localized(en="Pandoc", de="Pandoc"),
             description=Localized(
                 en="Universal converter for ODT, RST, RTF, EPUB, LaTeX, Org, DocBook, Typst, and more",
@@ -347,7 +324,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
             extensions=PANDOC_EXTENSIONS,
             executables=("pandoc",),
         ),
-        "markitdown": ConverterPipeline(
+        "markitdown": Pipeline(
             label=Localized(en="MarkItDown", de="MarkItDown"),
             description=Localized(
                 en="Microsoft's converter for Office, PDF, images, and more",
@@ -357,7 +334,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
             extensions=MARKITDOWN_EXTENSIONS,
             dependencies=("markitdown",),
         ),
-        "pdf-inspector": ConverterPipeline(
+        "pdf-inspector": Pipeline(
             label=Localized(en="pdf-inspector", de="pdf-inspector"),
             description=Localized(
                 en="Fast layout-aware PDF to markdown converter, no OCR",
@@ -367,7 +344,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
             extensions=frozenset({".pdf"}),
             dependencies=("pdf_inspector",),
         ),
-        "pdf-oxide": ConverterPipeline(
+        "pdf-oxide": Pipeline(
             label=Localized(en="pdf_oxide", de="pdf_oxide"),
             description=Localized(
                 en="High-performance Rust-based PDF to markdown converter",
@@ -378,7 +355,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
             dependencies=("pdf_oxide",),
         ),
         # Explicit choices only, never AUTO's, which routes these formats elsewhere.
-        "email": ConverterPipeline(
+        "email": Pipeline(
             label=Localized(en="Email", de="E-Mail"),
             description=Localized(
                 en="Emails with their subject, senders, recipients, date, body, and attachment names",
@@ -388,7 +365,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
             extensions=frozenset({".eml"}),
             dependencies=("markdownify",),
         ),
-        "json": ConverterPipeline(
+        "json": Pipeline(
             label=Localized(en="JSON Tables", de="JSON-Tabellen"),
             description=Localized(
                 en="JSON and JSON Lines as tables, a row per object and a column per key",
@@ -397,7 +374,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
             build=_light(Json),
             extensions=frozenset({".json", ".jsonl", ".ndjson"}),
         ),
-        "llm": ConverterPipeline(
+        "llm": Pipeline(
             label=Localized(en="LLM", de="LLM"),
             description=Localized(
                 en="Uses vision model for all files",
@@ -412,7 +389,7 @@ CONVERTERS: Mapping[str, ConverterPipeline] = _registry(
 )
 """Every converter by id."""
 
-CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
+CHUNKERS: Registry[ChunkerPipeline] = _registry(
     "chunker",
     {
         NO_CHUNKING: Pipeline(
@@ -508,7 +485,7 @@ CHUNKERS: Mapping[str, ChunkerPipeline] = _registry(
 """Every chunker by id."""
 
 
-class PipelineInfo(BaseModel):
+class PipelineInfo(ApiModel, frozen=True):
     """An installed pipeline as the admin pages list it, in the request's language."""
 
     id: str
@@ -520,7 +497,7 @@ _AUTO = Localized(en="Auto", de="Automatisch")
 
 
 def _listing(
-    registry: Mapping[str, Pipeline[Any]], auto: Localized[str]
+    registry: Registry[Pipeline[Any]], auto: Localized[str]
 ) -> list[PipelineInfo]:
     """The installed pipelines of *registry*, AUTO first, without importing them."""
     return [
@@ -531,8 +508,7 @@ def _listing(
                 label=registration.label.current,
                 description=registration.description.current,
             )
-            for name, registration in registry.items()
-            if registration.available()
+            for name, registration in registry.available().items()
         ),
     ]
 
@@ -583,12 +559,6 @@ def _unsupported_extension(name: str, extension: str, supported: str) -> Localiz
     )
 
 
-_AUTO_EXTENSIONS: frozenset[str] = frozenset().union(
-    *(reg.auto_extensions for reg in CONVERTERS.values())
-)
-"""Every extension some converter declares for AUTO."""
-
-
 def resolve_auto_pipeline(filename: str) -> str:
     """Resolve AUTO to the first installed converter claiming the file's extension.
 
@@ -597,19 +567,7 @@ def resolve_auto_pipeline(filename: str) -> str:
     preparation then decides from the content whether to index it as plain
     text or create a binary stub.
     """
-    extension = match_file_extension(filename, _AUTO_EXTENSIONS)
-
-    return next(
-        (
-            name
-            for name, reg in CONVERTERS.items()
-            if extension in reg.auto_extensions and reg.available()
-        ),
-        PLAIN_TEXT,
-    )
-
-
-type _Trigger = Callable[[Parsed | Exception], bool]
+    return CONVERTERS.route(filename, PLAIN_TEXT)
 
 
 def _raised(outcome: Parsed | Exception) -> bool:
@@ -621,7 +579,13 @@ def _failed_or_garbled(outcome: Parsed | Exception) -> bool:
 
 
 _RECOVERY: Mapping[
-    str, Sequence[tuple[Callable[[Parser], Parser | None], _Trigger]]
+    str,
+    Sequence[
+        tuple[
+            Callable[[SyncParser], SyncParser | None],
+            Callable[[Parsed | Exception], bool],
+        ]
+    ],
 ] = {
     # Office files docling refuses, crashes on, or times out on, which anydoc reads leniently and in whole.
     **dict.fromkeys(
@@ -640,54 +604,7 @@ which reads only the native text of a PDF, never replaces a conversion
 """
 
 
-@dataclass(frozen=True, slots=True)
-class _Recovering:
-    """*primary* with *fallback* when its outcome *triggers* it, each running as a task of its own.
-
-    `exar.ingest.WithFallback` across worker tasks, so the fallback gets an isolated worker of its own.
-    The primary outcome is kept if the fallback fails too or yields no text, so its error is raised.
-    """
-
-    primary: AsyncParser
-    fallback: AsyncParser
-    triggers: Callable[[Parsed | Exception], bool]
-
-    async def prepare(self) -> None:
-        await self.primary.prepare()
-        await self.fallback.prepare()
-
-    async def __call__(self, source: Path, /) -> Parsed:
-        outcome: Parsed | Exception
-
-        try:
-            outcome = await self.primary(source)
-        except Exception as error:  # noqa: BLE001
-            outcome = error
-
-        if self.triggers(outcome):
-            try:
-                recovered = await self.fallback(source)
-            except Exception as error:
-                if isinstance(outcome, Exception):
-                    raise outcome from error
-            else:
-                if recovered.markdown.strip():
-                    logger.warning(
-                        "Fallback parsed %s where the primary parser %s",
-                        source.name,
-                        "failed" if isinstance(outcome, Exception) else "degraded",
-                        exc_info=outcome if isinstance(outcome, Exception) else None,
-                    )
-
-                    return recovered
-
-        if isinstance(outcome, Exception):
-            raise outcome
-
-        return outcome
-
-
-def _offloaded(parser: Parser, executor: Executor | None) -> AsyncParser:
+def _offloaded(parser: SyncParser, executor: Executor | None) -> Parser:
     """*parser* run in *executor*, appending the macros of the files it reads while `conversion.extract_macros` is on."""
     if model_settings.conversion.extract_macros:
         parser = WithMacros(parser=parser)
@@ -696,8 +613,8 @@ def _offloaded(parser: Parser, executor: Executor | None) -> AsyncParser:
 
 
 def _recovering(
-    primary: Parser, executor: Executor | None, filename: str
-) -> AsyncParser:
+    primary: SyncParser, executor: Executor | None, filename: str
+) -> Parser:
     """*primary* in *executor* with the fallbacks of AUTO for *filename*, each wrapping the ones before."""
     recovering = _offloaded(primary, executor)
 
@@ -705,8 +622,10 @@ def _recovering(
         fallback = build(primary)
 
         if fallback is not None and fallback != primary:
-            recovering = _Recovering(
-                recovering, _offloaded(fallback, executor), triggers
+            recovering = AsyncWithFallback(
+                primary=recovering,
+                fallback=_offloaded(fallback, executor),
+                trigger=triggers,
             )
 
     return recovering
@@ -714,7 +633,7 @@ def _recovering(
 
 def get_converter(
     pipeline: str, filename: str = "", classify_assets: bool = False
-) -> AsyncParser:
+) -> Parser:
     """Build the converter *pipeline* names, resolving AUTO by *filename*.
 
     Args:
@@ -736,7 +655,7 @@ def get_converter(
 
     # Answered from the static metadata, so the backend is never imported for a file it would reject.
     if pipeline != AUTO and (supported := registration.extensions) is not None:
-        extension = match_file_extension(filename, supported)
+        extension = match_extension(filename, supported)
 
         if extension and extension not in supported:
             raise ValueError(
@@ -758,13 +677,13 @@ def get_converter(
     return _recovering(converter.func, converter.executor, filename)
 
 
-def converter_fingerprint(converter: AsyncParser | Parser) -> str | None:
+def converter_fingerprint(converter: Parser | SyncParser) -> str | None:
     """The fingerprint of *converter*, of the one AUTO routed to for one with its fallback, see `exar.ingest.fingerprint`.
 
     None for a converter pydantic cannot dump, such as a plugin's of an arbitrary class.
     """
     try:
-        while isinstance(converter, _Recovering):
+        while isinstance(converter, AsyncWithFallback):
             converter = converter.primary
 
         return fingerprint(converter)
@@ -787,7 +706,7 @@ def chunker_fingerprint(pipeline: str) -> str:
     return fingerprint(get_chunker(pipeline))
 
 
-def get_chunker(pipeline: str) -> AsyncChunker:
+def get_chunker(pipeline: str) -> Chunker:
     """Build the chunker *pipeline* names, AUTO resolving to `DEFAULT_CHUNKING`.
 
     Raises:
@@ -803,15 +722,15 @@ def get_chunker(pipeline: str) -> AsyncChunker:
     return registration.build(model_settings.chunking.pipelines.get(name, {}), HOST)
 
 
-async def _prepare[T: AsyncParser | AsyncChunker](
-    stage: str, registry: Mapping[str, Pipeline[T]], build: Callable[[str], T]
+async def _prepare[T: Parser | Chunker](
+    stage: str, registry: Registry[Pipeline[T]], build: Callable[[str], T]
 ) -> None:
     for name, pipeline in registry.items():
         # A remote pipeline is skipped first, since it imports the LLM clients,
         # which read the full settings.
         if not pipeline.remote and pipeline.available():
             logger.info("Preparing the %s pipeline %s", stage, name)
-            await build(name).prepare()
+            await prepare(build(name))
 
 
 async def prepare_pipelines() -> None:
@@ -827,7 +746,7 @@ async def prepare_pipelines() -> None:
 
 def _check_options(
     stage: str,
-    registry: Mapping[str, Pipeline[Any]],
+    registry: Registry[Pipeline[Any]],
     options: Mapping[str, Mapping[str, Any]],
 ) -> None:
     for name, values in options.items():

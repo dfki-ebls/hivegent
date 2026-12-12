@@ -35,21 +35,18 @@ cache boundary.
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Self
 
-from exar.agents import session
-from exar.helpers import get_name
-from exar.pydantic_ai import Render, RunNote, definition_action
-from exar.pydantic_ai.guards import LenientArguments
-from exar.tools import effect_of
-from pydantic_ai import FunctionToolset
-from pydantic_ai.capabilities import (
-    AbstractCapability,
-    Capability,
-    CombinedCapability,
+from exar.helpers import effect_of, get_name
+from exar.pydantic_ai import (
+    Render,
+    RunNote,
+    call_tool,
+    definition_action,
+    run_context,
 )
-from pydantic_ai.messages import ToolCallPart
-from pydantic_ai.tool_manager import ToolManager
+from exar.typing import ToolResult
+from pydantic_ai.capabilities import AbstractCapability, Capability
 from pydantic_ai.tools import ToolDefinition
 
 from ..config import settings
@@ -67,7 +64,7 @@ from ..prompts import (
     WORKSPACE_PATH_INSTRUCTIONS,
     WRITE_INSTRUCTIONS,
 )
-from ..shared.l10n import DEFAULT_LANGUAGE, Language, Localized, use_language
+from ..shared.l10n import Language, Localized
 from ..types import (
     MODE_VALUES,
     WRITABLE_MODES,
@@ -76,14 +73,14 @@ from ..types import (
 )
 from .app import turn_usage_limits
 from .approval import ApprovalNotes
-from .common import AgentTools, UserDeps, run_context, static_tools
+from .common import AgentTools, UserDeps, static_tools
 from .context import (
     DATE_NOTE,
     DOCUMENT_SCOPE,
     MODE_NOTE,
     PERSONAL_INSTRUCTIONS,
 )
-from .guards import HOST_GATE, SPILL_TOOLS
+from .guards import DIRECT_CALL, SPILL_TOOLS
 from .integrations import is_integration_tool
 from .policy import host_policy, listed
 from .subagents import DELEGATION_TOOLS, SUBAGENTS
@@ -363,7 +360,7 @@ def build_capabilities(
     derived from what their tools declare), so the modes that may write compose
     the same prefix and differ only in the mode note.  Whether a call of the
     remaining ones pauses for the user is the host policy's (``agents/policy.py``):
-    a gateway write is decided per item by the validators in
+    a gateway write is decided per item by the tools in
     ``agents/tools/write.py``, which alone can see the path, and every other
     call by the policy, as an approval :data:`~.guards.HOST_GATE` requires.
 
@@ -524,21 +521,20 @@ def _feature_of(name: str) -> Feature:
 
 async def invoke_agent_tool(
     name: str,
-    args: Mapping[str, Any],
+    args: Mapping[str, object],
     deps: UserDeps,
     *,
     approved: bool = False,
-    metadata: Mapping[str, Any] | None = None,
-) -> Any:
+    metadata: Mapping[str, object] | None = None,
+) -> ToolResult:
     """Validate ``args`` and run the tool *name* with ``deps`` as one agent turn would.
 
-    Builds the tool's feature for a run over *deps*, held through :data:`~.guards.HOST_GATE`
-    to the host policy of the run in an exar run of its own (``UserDeps.run_config``),
-    and calls it through pydantic-ai's own :class:`ToolManager` over a toolset
-    of the tool alone, so its ``prepare`` hook, its schema, its validator, its
-    approval, and its timeout apply exactly as in a run, with errors raised
-    rather than turned into retry prompts.  Held to a turn's usage limits and
-    in the default language like every agent tool call.
+    Builds the tool's feature for a run over *deps* and calls it with
+    `exar.pydantic_ai.call_tool`, held through :data:`~.guards.DIRECT_CALL` to the
+    host policy of the run in an exar run of its own (``UserDeps.run_config``), so its
+    ``prepare`` hook, its schema, its validator, its approval, and its timeout apply
+    exactly as in a run, with errors raised rather than turned into retry prompts.
+    Held to a turn's usage limits and in the default language like every agent tool call.
 
     Args:
         name: The agent tool to invoke.
@@ -549,38 +545,23 @@ async def invoke_agent_tool(
             does, such as the changes it is bound to (``approval.APPROVED_CHANGES``).
 
     Returns:
-        The raw return value, taken apart by
-        ``exar.tools.batch.unpack``.
+        The result of the tool.
 
     Raises:
         KeyError: If no tool named *name* is registered, or the mode or *deps* withhold it.
         pydantic.ValidationError: If ``args`` fail the tool's schema.
-        ModelRetry: If the tool or its validator refuses the arguments, or
-            its ``prepare`` hook withholds it.
+        ModelRetry: If the tool or its validator refuses the arguments.
         ApprovalRequired: If the policy or the write gate asks the user first.
     """
-    feature = _feature_of(name)
-    context = run_context(deps, usage_limits=turn_usage_limits)
-    toolset = feature.tools.build(context)
-    tool = toolset.tools.get(name)
+    ctx = run_context(deps, usage_limits=turn_usage_limits)
 
-    async with session(dict(args), deps.run_config, name=name, record=False):
-        if tool is None or not await HOST_GATE.prepare_tools(context, [tool.tool_def]):
-            raise KeyError(name)
-
-        alone = FunctionToolset[UserDeps](
-            [tool], max_retries=toolset.max_retries, timeout=toolset.timeout
-        )
-        root = CombinedCapability[UserDeps]([LenientArguments(), HOST_GATE])
-
-        with use_language(DEFAULT_LANGUAGE):
-            manager = await ToolManager(alone, root_capability=root).for_run_step(
-                context
-            )
-
-            return await manager.handle_call(
-                ToolCallPart(name, dict(args)),
-                approved=approved,
-                metadata=None if metadata is None else dict(metadata),
-                wrap_validation_errors=False,
-            )
+    return await call_tool(
+        _feature_of(name).tools.build(ctx),
+        name,
+        args,
+        ctx,
+        capability=DIRECT_CALL,
+        approved=approved,
+        metadata=metadata,
+        config=deps.run_config,
+    )

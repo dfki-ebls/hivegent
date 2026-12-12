@@ -1,7 +1,7 @@
 """The operator's external MCP servers, each connected once for the whole process.
 
 Every entry of ``settings.mcp_servers`` is a :class:`CatalogServer` whose
-:class:`~exar.mcp_client.McpClient` keeps one connection entered while the app
+:class:`~exar.pydantic_ai.mcp_client.McpClient` keeps one connection entered while the app
 runs, reconnecting with a growing backoff after a failure.  A run never
 connects itself: it is offered the tools the server last listed, and a call
 while the connection is down fails at once with a short notice, so an outage
@@ -12,7 +12,7 @@ the headers that authenticate the deployment, and the caller a server is told.
 Every tool is named ``<id>_<name>``, and since an id has no underscore and none
 prefixes a built-in tool (:func:`~.capabilities.check_tool_settings`), no two
 tools of a run share a name.  Each declares the effect the host derives its
-offering and approval from (`exar.mcp.annotated_effect`), and its output
+offering and approval from (`exar.pydantic_ai.mcp_client.McpClient.effect_of`), and its output
 passes the guards every tool's does.  A server whose ``groups`` the user is in
 no member of is invisible to them, and one with no ``groups`` is the global
 scope's, the only one a service principal sees.
@@ -25,7 +25,7 @@ from functools import partial
 from typing import Self, override
 
 import httpx2
-from exar.mcp_client import McpClient
+from exar.pydantic_ai.mcp_client import McpClient
 from fastmcp.client.auth import ClientCredentialsOAuthProvider
 from fastmcp.client.transports import StdioTransport
 from fastmcp.mcp_config import infer_transport_type_from_url
@@ -149,9 +149,7 @@ def _stdio_toolset(server_id: str, config: StdioMcpServer) -> MCPToolset[UserDep
 
 
 def _http_toolsets(
-    server_id: str,
-    config: HttpMcpServer,
-    create_client: Callable[..., httpx2.AsyncClient],
+    server_id: str, config: HttpMcpServer
 ) -> tuple[MCPToolset[UserDeps], MCPToolset[UserDeps] | None]:
     """The toolset of a server over Streamable HTTP, and the one a call connects through when it is told who calls.
 
@@ -184,7 +182,7 @@ def _http_toolsets(
     # An operator endpoint, so the direct client confined to it, its issuer,
     # and the endpoints the issuer's metadata names, which carries the
     # headers to the server alone.
-    client = create_client(
+    client = create_trusted_http_client(
         url,
         *(() if oauth is None else (oauth.issuer,)),
         timeout=httpx2.Timeout(config.timeout_seconds, read=None),
@@ -244,13 +242,8 @@ class CatalogServer:
     client: McpClient[UserDeps]
 
     @classmethod
-    def build(
-        cls,
-        server_id: str,
-        config: McpServer,
-        create_client: Callable[..., httpx2.AsyncClient] = create_trusted_http_client,
-    ) -> Self:
-        """The server *config* describes, not yet connected, its HTTP client made by *create_client*.
+    def build(cls, server_id: str, config: McpServer) -> Self:
+        """The server *config* describes, not yet connected.
 
         Raises:
             ValueError: For an SSE endpoint, since only Streamable HTTP is spoken.
@@ -262,7 +255,7 @@ class CatalogServer:
                 _client(server_id, config, _stdio_toolset(server_id, config)),
             )
 
-        toolset, caller = _http_toolsets(server_id, config, create_client)
+        toolset, caller = _http_toolsets(server_id, config)
 
         return cls(server_id, config, _client(server_id, config, toolset, caller))
 

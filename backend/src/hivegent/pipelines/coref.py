@@ -3,7 +3,8 @@
 from dataclasses import dataclass
 from typing import Annotated
 
-from exar.ingest import Chunk, CorefMerge, MarkdownChunker, Offloaded
+from exar.ingest import CorefMerge, MarkdownChunker, Offloaded, prepare
+from exar.typing import Chunk
 from pydantic import Field
 
 from ..llm import judge_from_config
@@ -36,7 +37,7 @@ class MarkdownCoref:
 
     async def prepare(self) -> None:
         """Prepares the chunker, since the decision model runs elsewhere."""
-        await self._chunker.prepare()
+        await prepare(self._chunker)
 
     async def __call__(self, text: str, /) -> list[Chunk]:
         llm = decision_llm()

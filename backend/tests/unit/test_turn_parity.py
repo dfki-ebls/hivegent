@@ -8,7 +8,6 @@ AI SDK and checks that the swap changes nothing on screen.  The fixtures are
 regenerated with ``UPDATE_FIXTURES=1``.
 """
 
-import asyncio
 import base64
 import json
 import os
@@ -18,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from pydantic_ai import FunctionToolset, RunContext
 from pydantic_ai.capabilities import Capability
@@ -68,7 +68,7 @@ class _Tree:
     use_prefix: Callable[[RunPrefix], None]
     run_prefix: RunPrefix
     exists: bool = False
-    second_streamed: asyncio.Event = field(default_factory=asyncio.Event)
+    second_streamed: anyio.Event = field(default_factory=anyio.Event)
     """Set once the client received the result of the second lookup."""
 
     def prefix(self, script: Script, **changes: Any) -> RunPrefix:
@@ -154,7 +154,7 @@ def _streams_second_lookup(chunk: dict[str, Any]) -> bool:
     return chunk["type"] == "tool-output-available" and chunk["toolCallId"] == "c2"
 
 
-def _toolset(second_streamed: asyncio.Event) -> FunctionToolset[UserDeps]:
+def _toolset(second_streamed: anyio.Event) -> FunctionToolset[UserDeps]:
     """Tools a script calls: one that answers, one that asks for approval, one that fails."""
     tools = FunctionToolset[UserDeps]()
 
@@ -452,7 +452,7 @@ async def test_a_compacted_turn_ends_as_it_reloads(tree: _Tree) -> None:
 async def test_a_stopped_turn_ends_as_it_reloads(tree: _Tree) -> None:
     async def hanging(_messages: Sequence[ModelMessage]) -> Stream:
         yield "Partial"
-        await asyncio.Event().wait()
+        await anyio.sleep_forever()
         yield "never"
 
     await tree.submit(tree.prefix(hanging), "stopped", "Go.", stop_after=4)

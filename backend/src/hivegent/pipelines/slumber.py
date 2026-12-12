@@ -1,13 +1,14 @@
 """LLM-guided chunking with chonkie, the app's since it calls the aux model."""
 
-import asyncio
 from dataclasses import dataclass
 from typing import Annotated, Any
 
 from chonkie import SlumberChunker
 from chonkie.genie import BaseGenie
-from exar.ingest import Chunk, annotate
+from exar.helpers import run_sync, to_thread
+from exar.ingest import annotate
 from exar.ingest.chunkers import overlap
+from exar.typing import Chunk
 from pydantic import BaseModel, Field
 
 from ..config import model_settings
@@ -17,17 +18,16 @@ from ..llm_config import LlmConfig, aux_llm
 __all__ = ["Slumber"]
 
 
-class _LoopGenie(BaseGenie):
-    """Genie that asks *config* through :func:`~hivegent.llm.complete` on *loop*, as every other aux call does.
+class _Genie(BaseGenie):
+    """Genie that asks *config* through :func:`~hivegent.llm.complete`, as every other aux call does.
 
-    The chunker calls the genie from a worker thread, so each sync method hands
-    its request back to *loop*.
+    The chunker calls the sync methods from a worker thread of `exar.helpers.to_thread`,
+    so `exar.helpers.run_sync` hands each request back to the event loop of its caller.
     """
 
-    def __init__(self, config: LlmConfig, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(self, config: LlmConfig) -> None:
         super().__init__()
         self._config = config
-        self._loop = loop
 
     async def agenerate(self, prompt: str) -> str:
         """Generate a plain text completion."""
@@ -53,15 +53,11 @@ class _LoopGenie(BaseGenie):
 
     def generate(self, prompt: str) -> str:
         """Generate a plain text completion."""
-        return asyncio.run_coroutine_threadsafe(
-            self.agenerate(prompt), self._loop
-        ).result()
+        return run_sync(self.agenerate(prompt))
 
     def generate_json(self, prompt: str, schema: type[BaseModel]) -> dict[str, Any]:
         """Generate a completion parsed into *schema*."""
-        return asyncio.run_coroutine_threadsafe(
-            self.agenerate_json(prompt, schema), self._loop
-        ).result()
+        return run_sync(self.agenerate_json(prompt, schema))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -82,13 +78,22 @@ class Slumber:
     candidate_size: Annotated[int, Field(ge=64, le=32768)] = 512
     min_characters: int = 24
 
-    def _chunk(self, genie: BaseGenie, text: str) -> list[Chunk]:
-        chunks = SlumberChunker(
-            genie=genie,
+    async def prepare(self) -> None:
+        """Loads nothing, since the aux model runs elsewhere and the tokenizer is chonkie's own."""
+
+    async def __call__(self, text: str, /) -> list[Chunk]:
+        llm = aux_llm()
+
+        if llm is None:
+            raise ValueError("Slumber chunking needs the llm.aux model")
+
+        chunker = SlumberChunker(
+            genie=_Genie(llm),
             chunk_size=self.size,
             candidate_size=self.candidate_size,
             min_characters_per_chunk=self.min_characters,
-        ).chunk(text)
+        )
+        chunks = await to_thread(chunker.chunk, text)
 
         own = [
             Chunk(
@@ -101,16 +106,3 @@ class Slumber:
         ]
 
         return annotate(text, overlap(text, own, size=self.overlap))
-
-    async def prepare(self) -> None:
-        """Loads nothing, since the aux model runs elsewhere and the tokenizer is chonkie's own."""
-
-    async def __call__(self, text: str, /) -> list[Chunk]:
-        llm = aux_llm()
-
-        if llm is None:
-            raise ValueError("Slumber chunking needs the llm.aux model")
-
-        genie = _LoopGenie(config=llm, loop=asyncio.get_running_loop())
-
-        return await asyncio.to_thread(self._chunk, genie, text)

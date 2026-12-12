@@ -8,13 +8,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from exar.ingest import Media, Parsed, prompt_parts, visual
+from exar.helpers import run_in_executor
+from exar.ingest import Media, prompt_parts, visual
+from exar.typing import Parsed
 from pydantic_ai import BinaryContent
 
 from ..config import model_settings
 from ..llm import complete
 from ..llm_config import LlmConfig, aux_llm
-from ..media import isolated
+from ..media import ISOLATED
 from ..shared.formats import LLM_MEDIA_TYPES
 
 __all__ = ["CAPTION_TIMEOUT", "Vision", "VisionParser"]
@@ -94,7 +96,9 @@ class VisionParser:
 
         # A document is forwarded as is, an image as a model reads it.
         if media_type.startswith("image/"):
-            parts = prompt_parts(await isolated(visual, data, media_type))
+            parts = prompt_parts(
+                await run_in_executor(ISOLATED, visual, data, media_type)
+            )
 
         markdown = await vision([self.prompt, *parts])
 

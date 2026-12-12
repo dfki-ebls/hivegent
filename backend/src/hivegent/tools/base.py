@@ -2,19 +2,19 @@
 
 Tools are plain typed async functions, built by factories that close over their configuration,
 with the conventions of `exar.tools`: an `effect` declares what a call changes,
-`exar.tools.Retry` refuses input the model can fix, and a list argument is served item by item.
-A tool returns a pydantic-ai `ToolReturn` (`tool_return`), whose `return_value` is the text the model reads
-and whose `metadata` is the typed data programs and the client receive.
-The type parameter of `ToolReturn[T]` names the type of that data,
+`exar.errors.Retry` refuses input the model can fix, and a list argument is served item by item.
+A tool returns a plain value or an `exar.typing.ToolResult`, whose `text` is what the model reads
+and whose `data` is the typed data programs and the client receive.
+The type parameter of `ToolResult[T]` names the type of that data,
 which pydantic-ai publishes as the return schema the sandbox declares to programs.
 """
 
 import reprlib
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, ClassVar, Protocol, Self
+from typing import ClassVar, Protocol, Self
 
 from cbrkit.io import COMPANION_SUFFIXES
 from exar.memory.mounts import (
@@ -40,7 +40,6 @@ from .entries import (
 
 __all__ = [
     "HIDDEN_ENTRIES",
-    "WORKSPACE_SCOPE_HINT",
     "CallBudget",
     "CommitPolicy",
     "Direct",
@@ -48,7 +47,6 @@ __all__ = [
     "PathFilter",
     "Reviewed",
     "SearchPath",
-    "ToolFunc",
     "entry_visible",
     "match_scope",
     "mounts_of",
@@ -106,20 +104,6 @@ class PathFilter(Protocol):
     def globs(self, root: Path) -> tuple[str, ...]:
         """The paths it hides below *root* as the ``exclude`` globs of a :class:`~exar.memory.mounts.Mount`."""
         ...
-
-
-WORKSPACE_SCOPE_HINT = (
-    "Lead with a scope prefix to restrict the operation to that one scope; "
-    "without a prefix it spans every scope you can access."
-)
-"""Shared guidance for filter arguments (a subdirectory or glob) that may lead
-with a scope prefix to target a single search root.
-
-Its counterpart -- copy a document's full path verbatim, prefix included -- is
-stated once per surface instead of once per argument: ``WORKSPACE_PATH_INSTRUCTIONS``
-carries it for an agent run, the FastMCP app instructions for the MCP one.  Eight
-arguments repeating it cost more on every request than the one sentence saves.
-"""
 
 
 class _ReservesAssets:
@@ -432,9 +416,6 @@ def query_hint(mount: Mount, local: str) -> str:
 
     return f"{phrase}, on '{mount.render(original)}'" if phrase else ""
 
-
-type ToolFunc = Callable[..., Awaitable[Any]]
-"""A tool, a plain typed async function named and described by itself."""
 
 _ARGUMENT_REPR = reprlib.Repr(maxlevel=2, maxstring=200)
 """Renders one argument value cut short, never the whole of a large one."""

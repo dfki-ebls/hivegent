@@ -1,12 +1,13 @@
 """Inventory and tree-building helpers for document stores."""
 
-import asyncio
 import os
 import stat
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+import anyio
+import anyio.to_thread
 from cbrkit.io import FOLDER_SUFFIXES, is_casebase
 
 from ...db.documents import list_document_paths
@@ -210,8 +211,9 @@ async def build_tree_response(store: Workspace) -> DirectoryTreeResponse:
     for its full duration.  Nothing in it is thread-affine: the walk is pure
     filesystem reads.
     """
-    return await asyncio.to_thread(
+    return await anyio.to_thread.run_sync(
         _build_tree,
         store.workspace_dir(),
         await list_document_paths(store),
+        abandon_on_cancel=True,
     )

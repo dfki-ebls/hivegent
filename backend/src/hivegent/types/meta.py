@@ -2,11 +2,12 @@
 
 from typing import Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from ..config import model_settings
 from ..config.llm import REASONING_EFFORTS
 from ..llm_config import ReasoningEffort, model_max_images
+from ..shared.models import ApiModel
 from ..store import (
     GlobalScope,
     GroupScope,
@@ -34,7 +35,7 @@ __all__ = [
 ]
 
 
-class WorkspaceInfo(BaseModel):
+class WorkspaceInfo(ApiModel, frozen=True):
     """One workspace a principal sees, with the grant it holds on it.
 
     ``scope`` is the prefix every path and request uses (``~``, ``@<id>``,
@@ -77,7 +78,7 @@ class WorkspaceInfo(BaseModel):
         return [info(store) for store in user.workspaces()]
 
 
-class UserResponse(BaseModel):
+class UserResponse(ApiModel, frozen=True):
     """Serializable user information for API responses.
 
     Admin status is intentionally not on the wire.  The client derives
@@ -110,7 +111,7 @@ class UserResponse(BaseModel):
         )
 
 
-class TransparencyConfig(BaseModel):
+class TransparencyConfig(ApiModel, frozen=True):
     """Public AI-generated text marking and detection configuration."""
 
     enabled: bool = Field(description="Whether watermark detection is available")
@@ -122,7 +123,7 @@ class TransparencyConfig(BaseModel):
     )
 
 
-class TransparencyDetectionRequest(BaseModel):
+class TransparencyDetectionRequest(ApiModel, frozen=True):
     """Free-form text submitted for watermark verification."""
 
     text: str = Field(
@@ -132,7 +133,7 @@ class TransparencyDetectionRequest(BaseModel):
     )
 
 
-class TransparencyDetectionResponse(BaseModel):
+class TransparencyDetectionResponse(ApiModel, frozen=True):
     """Watermark verification result and its signed report."""
 
     status: Literal["detected", "not_detected", "inconclusive"]
@@ -141,7 +142,7 @@ class TransparencyDetectionResponse(BaseModel):
     signed_report: str = Field(description="Compact, Ed25519-signed JWT report")
 
 
-class TransparencyJwk(BaseModel):
+class TransparencyJwk(ApiModel, frozen=True):
     """Public Ed25519 key for detection reports and export provenance."""
 
     kty: Literal["OKP"] = "OKP"
@@ -152,13 +153,13 @@ class TransparencyJwk(BaseModel):
     alg: Literal["Ed25519"] = "Ed25519"
 
 
-class TransparencyJwks(BaseModel):
+class TransparencyJwks(ApiModel, frozen=True):
     """JSON Web Key Set for detection report and export provenance verification."""
 
     keys: list[TransparencyJwk]
 
 
-class ModelInfo(BaseModel):
+class ModelInfo(ApiModel, frozen=True):
     """A chat model of the catalog as the composer offers it."""
 
     id: str = Field(description="Catalog id a chat request names the model by")
@@ -191,7 +192,7 @@ class ModelInfo(BaseModel):
         ]
 
 
-class SettingsResponse(BaseModel):
+class SettingsResponse(ApiModel, frozen=True):
     """What the server offers the user, with their own context."""
 
     models: list[ModelInfo] = Field(description="The chat models a request may name")
@@ -214,14 +215,14 @@ class SettingsResponse(BaseModel):
     debug: bool = Field(description="Whether the debugging consoles serve the user")
 
 
-class OidcPublicConfig(BaseModel):
+class OidcPublicConfig(ApiModel, frozen=True):
     """Public OIDC parameters the SPA needs to start a login flow."""
 
     issuer_uri: str = Field(description="OIDC issuer the SPA authenticates against")
     client_id: str = Field(description="Public OIDC client id the SPA registers as")
 
 
-class FrontendConfigResponse(BaseModel):
+class FrontendConfigResponse(ApiModel, frozen=True):
     """Runtime configuration the browser SPA fetches at startup.
 
     Served unauthenticated and carrying only public values, this is the

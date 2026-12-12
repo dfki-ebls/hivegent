@@ -31,7 +31,6 @@ requested or due as a task of its own, one per source, whose progress it
 keeps in memory and announces to the admins.
 """
 
-import asyncio
 import logging
 import time
 from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
@@ -41,9 +40,14 @@ from datetime import timedelta
 from pathlib import Path, PurePosixPath
 from typing import NoReturn
 
-from exar.helpers import bounded_as_completed
+import anyio
+import anyio.to_thread
+from anyio.abc import TaskGroup
+from exar.helpers import gather, task_group
+from exar.text import nfc
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..aio import both
 from ..config import sanitize_document_path, settings
 from ..db import documents as db_documents
 from ..db import sources as db_sources
@@ -51,8 +55,7 @@ from ..files import remove_path
 from ..jobs import ADMINS, SourceChanged, manager
 from ..shared.connectors import Delta, RemoteItem
 from ..shared.l10n import Localized
-from ..shared.tasks import background, cancel_and_drain
-from ..shared.text import failure_text, normalize_unicode
+from ..shared.text import failure_text
 from ..store import HostGrant, SourceScope, Workspace
 from ..tools.changes import Delete, Move
 from ..tools.entries import (
@@ -88,11 +91,11 @@ _TICK_SECONDS = 60.0
 _ANNOUNCE_SECONDS = 5.0
 """How often a running sync at most tells the admins how far it got, each of whom lists the sources again."""
 
-_wake = asyncio.Event()
-"""Set to let the loop look at once, for a request."""
+_wake_send, _wake_receive = anyio.create_memory_object_stream[None](1)
+"""A request to let the loop look at once."""
 
-_tasks: dict[str, asyncio.Task[None]] = {}
-"""The running syncs by their source."""
+_syncing: set[str] = set()
+"""The sources whose sync runs."""
 
 SWEEP_FLOOR = 10
 """How many missing files a sync deletes whatever the share of the mirror, so a small mirror shrinks."""
@@ -409,9 +412,9 @@ def _spell(delta: Delta) -> _Spelled:
 
     for item in sorted(
         delta.items,
-        key=lambda item: (normalize_unicode(item.path) != item.path, item.path),
+        key=lambda item: (nfc(item.path) != item.path, item.path),
     ):
-        path = normalize_unicode(item.path)
+        path = nfc(item.path)
 
         if path in kept:
             collided.append(item.path)
@@ -422,7 +425,7 @@ def _spell(delta: Delta) -> _Spelled:
         replace(
             delta,
             items=[replace(item, path=path) for path, item in kept.items()],
-            removed=[normalize_unicode(token) for token in delta.removed],
+            removed=[nfc(token) for token in delta.removed],
         ),
         {item.id: item for item in kept.values()},
         tuple(collided),
@@ -450,7 +453,9 @@ async def _fetch(
     """The upload of *item*'s content, read as the source names it in *remote*, ``None`` when it cannot be read."""
     try:
         # The stat comes first, so a write landing meanwhile refuses the upload.
-        basis = await asyncio.to_thread(ContentStat.from_path, store.path / item.path)
+        basis = await anyio.to_thread.run_sync(
+            ContentStat.from_path, store.path / item.path
+        )
         content = await source.connector.read(remote)
     except Exception:
         logger.warning(
@@ -554,7 +559,7 @@ async def _apply(
     gone = list(plan.deletes)
     moves: list[Item] = []
     moved: list[RemoteItem] = []
-    present = await asyncio.to_thread(
+    present = await anyio.to_thread.run_sync(
         _present,
         store.path,
         {item.path for item in gone}
@@ -606,6 +611,15 @@ async def _apply(
 
             return True
 
+    async def count(item: RemoteItem) -> None:
+        if await land(item):
+            report.downloaded += 1
+        else:
+            report.failed += 1
+
+        progress.done += 1
+        progress.announce()
+
     await _commit(
         deletes,
         recorder(
@@ -617,17 +631,7 @@ async def _apply(
 
     # Each file lands on its own, so a slow or failing one holds up none of the
     # others, while the document slots of the jobs bound the downloads.
-    async with bounded_as_completed(
-        downloads, land, limit=settings.jobs.max_concurrency
-    ) as results:
-        async for landed in results:
-            if landed:
-                report.downloaded += 1
-            else:
-                report.failed += 1
-
-            progress.done += 1
-            progress.announce()
+    _ = await gather(count, downloads, limit=settings.jobs.max_concurrency)
 
     return report
 
@@ -640,7 +644,9 @@ async def _drift(store: Workspace, known: Sequence[RemoteItem]) -> set[str]:
     rows = await db_documents.get_entry_states(store)
     indexed = {path for path, state in rows.items() if state.content_digest is not None}
 
-    return await asyncio.to_thread(_drifted, store, known, indexed)
+    return await anyio.to_thread.run_sync(
+        _drifted, store, known, indexed, abandon_on_cancel=True
+    )
 
 
 async def sync_source(
@@ -662,7 +668,7 @@ async def sync_source(
     progress = _progress[source.id] = Progress()
 
     try:
-        known, held = await asyncio.gather(
+        known, held = await both(
             db_sources.load_items(source.id), db_sources.load_held(source.id)
         )
         stale = await _drift(store, known)
@@ -723,7 +729,10 @@ async def sync_source(
 async def request_sync(source: MirroredSource, *, confirm: bool = False) -> None:
     """Ask for a sync of *source* now, *confirm* deleting what its brake held."""
     await db_sources.request_sync(source.id, confirm=confirm)
-    _wake.set()
+
+    with suppress(anyio.WouldBlock):
+        _wake_send.send_nowait(None)
+
     manager.publish(ADMINS, SourceChanged())
 
 
@@ -734,18 +743,19 @@ async def _run(source: MirroredSource, due: db_sources.Due) -> None:
     except Exception:
         logger.warning("Syncing source %s failed", source.id, exc_info=True)
     finally:
-        _ = _tasks.pop(source.id, None)
+        _syncing.discard(source.id)
         manager.publish(ADMINS, SourceChanged())
 
 
-async def _schedule() -> NoReturn:
-    """Start a sync of every source that is due and not syncing, now and then every tick or request."""
+async def _schedule(group: TaskGroup) -> NoReturn:
+    """Start a sync of every source that is due and not syncing in *group*, now and then every tick or request."""
     while True:
-        _wake.clear()
+        with suppress(anyio.WouldBlock):
+            _wake_receive.receive_nowait()
 
         try:
             for source in catalog.SOURCES.values():
-                if source.id in _tasks:
+                if source.id in _syncing:
                     continue
 
                 due = await db_sources.due(
@@ -754,12 +764,13 @@ async def _schedule() -> NoReturn:
                 )
 
                 if due is not None:
-                    _tasks[source.id] = asyncio.create_task(_run(source, due))
+                    _syncing.add(source.id)
+                    _ = group.start_soon(_run, source, due)
         except Exception:
             logger.warning("Scheduling the source syncs failed", exc_info=True)
 
-        with suppress(TimeoutError):
-            await asyncio.wait_for(_wake.wait(), _TICK_SECONDS)
+        with anyio.move_on_after(_TICK_SECONDS):
+            await _wake_receive.receive()
 
 
 def _prune_mirrors(keep: Collection[str]) -> None:
@@ -796,7 +807,7 @@ async def prune_sources(*, keep_held: bool = True) -> None:
             ", ".join(kept),
         )
 
-    await asyncio.to_thread(_prune_mirrors, {*catalog.SOURCES, *kept})
+    await anyio.to_thread.run_sync(_prune_mirrors, {*catalog.SOURCES, *kept})
 
 
 @asynccontextmanager
@@ -806,11 +817,10 @@ async def sources_lifespan() -> AsyncGenerator[None]:
         yield
         return
 
-    async with CLIENTS:
+    async with CLIENTS, task_group() as group:
+        _ = group.start_soon(_schedule, group)
+
         try:
-            async with background(asyncio.create_task(_schedule())):
-                yield
+            yield
         finally:
-            _ = await asyncio.gather(
-                *(cancel_and_drain(task) for task in tuple(_tasks.values()))
-            )
+            group.cancel()

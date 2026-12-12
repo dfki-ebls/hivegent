@@ -277,7 +277,9 @@ async def test_a_server_told_who_calls_is_named_the_caller_alone() -> None:
     assert auth.headers == {"x-key": "k", "X-Hivegent-User": "alice"}
 
 
-async def test_oauth_reaches_the_endpoints_its_issuer_names() -> None:
+async def test_oauth_reaches_the_endpoints_its_issuer_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The issuer's own metadata, and no other, opens its token endpoint's origin."""
     opened: list[httpx2.AsyncClient] = []
 
@@ -285,9 +287,10 @@ async def test_oauth_reaches_the_endpoints_its_issuer_names() -> None:
         opened.append(client := create_trusted_http_client(*urls, **kwargs))
         return client
 
+    monkeypatch.setattr(catalog, "create_trusted_http_client", recording)
     oauth = {"client_id": "hivegent", "client_secret": "s", "issuer": "https://id.test"}
     config = {"url": "https://crm.test/mcp", "oauth": oauth}
-    server = CatalogServer.build("crm", _config(config), recording)
+    server = CatalogServer.build("crm", _config(config))
     (check,) = opened[0].event_hooks["request"]
     token = httpx2.Request("POST", "https://tokens.test/token")
 

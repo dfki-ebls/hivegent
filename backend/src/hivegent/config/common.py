@@ -11,7 +11,7 @@ from pydantic import (
     StringConstraints,
 )
 
-from ..security import OperatorUrl, UnsafeUrlError, origin
+from ..security import OperatorUrl, UnsafeUrlError, is_loopback, origin
 
 __all__ = [
     "ADMIN_ROLE",
@@ -75,11 +75,7 @@ type HttpOperatorUrl = Annotated[OperatorUrl, AfterValidator(_operator_url)]
 
 
 def _secure_url(url: OperatorUrl) -> OperatorUrl:
-    parsed = HttpUrl(url)
-    host = parsed.host or ""
-    loopback = host in {"127.0.0.1", "[::1]"} or host.rsplit(".", 1)[-1] == "localhost"
-
-    if parsed.scheme != "https" and not loopback:
+    if HttpUrl(url).scheme != "https" and not is_loopback(url, subdomains=True):
         raise ValueError("An http URL is only allowed for a loopback host")
 
     return url

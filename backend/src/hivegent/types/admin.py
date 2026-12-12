@@ -4,7 +4,9 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from exar.typing import Effect
-from pydantic import BaseModel, Field
+from pydantic import Field
+
+from ..shared.models import ApiModel
 
 __all__ = [
     "AdminGroupInfo",
@@ -21,7 +23,7 @@ __all__ = [
 ]
 
 
-class AdminUserInfo(BaseModel):
+class AdminUserInfo(ApiModel, frozen=True):
     """A user who stored something, Hivegent being no identity store that lists every account."""
 
     id: str = Field(description="User identifier")
@@ -29,27 +31,27 @@ class AdminUserInfo(BaseModel):
     conversation_count: int = Field(description="Conversations the user owns")
 
 
-class AdminGroupInfo(BaseModel):
+class AdminGroupInfo(ApiModel, frozen=True):
     """A group whose workspace or library was used, membership living in the token alone."""
 
     id: str = Field(description="Group identifier")
     document_count: int = Field(description="Entries in the group's workspace")
 
 
-class AdminOverviewResponse(BaseModel):
+class AdminOverviewResponse(ApiModel, frozen=True):
     """Response for the admin overview endpoint."""
 
     users: list[AdminUserInfo] = Field(description="Users with local data")
     groups: list[AdminGroupInfo] = Field(description="Groups with local data")
 
 
-class AdminReconcileResponse(BaseModel):
+class AdminReconcileResponse(ApiModel, frozen=True):
     """Response for reconciling every workspace with its files."""
 
     message: str = Field(description="Human-readable status message")
 
 
-class McpIntegration(BaseModel):
+class McpIntegration(ApiModel, frozen=True):
     """A configured external MCP server as the admin listing shows it, without secrets.
 
     ``tools`` maps each tool the server offers, by its name there, to its
@@ -66,7 +68,7 @@ class McpIntegration(BaseModel):
     tools: dict[str, Effect]
 
 
-class DataIntegration(BaseModel):
+class DataIntegration(ApiModel, frozen=True):
     """A configured SQL database or OpenAPI API as the admin listing shows it, without secrets.
 
     ``host`` is empty for a database without one, and ``tools`` maps each
@@ -85,7 +87,7 @@ type Integration = Annotated[
 ]
 
 
-class SourceStatus(BaseModel):
+class SourceStatus(ApiModel, frozen=True):
     """A configured external source as the admin listing shows it, without secrets.
 
     ``synced_at`` is when its last sync ended, ``error`` why it failed or
@@ -110,14 +112,14 @@ class SourceStatus(BaseModel):
     items: int
 
 
-class PluginFeatureInfo(BaseModel):
+class PluginFeatureInfo(ApiModel, frozen=True):
     """A feature a plugin contributes, each tool by name with its effect."""
 
     id: str
     tools: dict[str, Effect]
 
 
-class PluginInfo(BaseModel):
+class PluginInfo(ApiModel, frozen=True):
     """An enabled plugin and every id it contributes, as the admin listing shows it."""
 
     name: str
@@ -127,7 +129,7 @@ class PluginInfo(BaseModel):
     skills: list[str]
 
 
-class AdminMaintenanceState(BaseModel):
+class AdminMaintenanceState(ApiModel, frozen=True):
     """State of the global maintenance flag (request body and response).
 
     Persisted in the ``ApplicationSettings`` singleton and cached on

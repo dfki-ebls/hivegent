@@ -14,7 +14,9 @@ A negative result counts as conclusive only with at least 200 scored tokens, and
 A single watermark layer is what the Code considers sufficient for free-form text, since such text carries no metadata, and very short text is exempt from it (Sub-measure 1.1.2).
 
 Conversation exports carry a `provenance` field, a JWT signed with the report key that states the content is AI-generated (Code, Sub-measure 1.1.1).
-It covers the SHA-256 digest of the `backend` half without `provenance`, serialized as JSON with sorted keys, no whitespace, and unescaped unicode.
+Its claims are `ai_generated`, the `conversation` id, and `generated`, the `id`, `sha256`, `position`, and `parent` of each message the deployment generated.
+The `sha256` is the digest of the message's JSON in the exported file, serialized with sorted keys, no whitespace, and unescaped unicode, and `parent` holds the `id` and `sha256` of the message before it, `null` for the first.
+A message that was imported is never listed, and an export that generated none carries no `provenance`.
 Its JWS `typ` is `ai-provenance+jwt`, while detection reports use `JWT`, so neither passes for the other.
 Documents Hivegent writes into the workspace carry no metadata layer yet.
 This gap is open and is reviewed together with the detector interoperability work due by 2 February 2027.

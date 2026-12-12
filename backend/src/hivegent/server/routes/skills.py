@@ -7,9 +7,11 @@ the skill's reference, never through ``GET /documents``.  The global skills
 come from the operator, so no route changes them.
 """
 
-import asyncio
 from pathlib import Path
 
+import anyio
+import anyio.to_thread
+from exar.helpers import gather
 from fastapi import APIRouter, HTTPException, UploadFile, status
 from fastapi.responses import Response
 
@@ -74,7 +76,9 @@ def _listed(entry: ListedSkill) -> SkillInfo:
 @router.get("/skills")
 async def list_skills(user: CurrentUser) -> list[SkillInfo]:
     """Every skill the user sees: the global ones, each group's, and their own, in that order."""
-    return [_listed(entry) for entry in await asyncio.to_thread(visible_skills, user)]
+    return [
+        _listed(entry) for entry in await anyio.to_thread.run_sync(visible_skills, user)
+    ]
 
 
 def _skill_document(user: User, ref: str) -> Path | None:
@@ -132,11 +136,9 @@ async def put_skill(
     )
     skill = installed.skill
     scripts = sorted(installed.scripts.items())
-    checks = await asyncio.gather(
-        *(
-            check_skill_script(source, f"{skill.path}/{path}")
-            for path, source in scripts
-        )
+    checks = await gather(
+        lambda script: check_skill_script(script[1], f"{skill.path}/{script[0]}"),
+        scripts,
     )
 
     return SkillInstalledResponse(

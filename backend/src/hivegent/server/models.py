@@ -3,8 +3,9 @@
 from collections.abc import Callable
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
+from ..shared.models import ApiModel
 from ..tools.changes import CreateDir, Delete, DeleteKind, Move
 
 __all__ = [
@@ -26,7 +27,7 @@ MAX_CHANGE_OPERATIONS = 10_000
 """Most operations or paths one bulk request carries, as many as a collection may import."""
 
 
-class RechunkRequest(BaseModel):
+class RechunkRequest(ApiModel, frozen=True):
     """Request to rechunk documents with the operator's chunking pipeline."""
 
     files: list[str] = Field(
@@ -36,11 +37,11 @@ class RechunkRequest(BaseModel):
     )
 
 
-class ReconvertRequest(RechunkRequest):
+class ReconvertRequest(RechunkRequest, frozen=True):
     """Request to reconvert documents from their originals."""
 
 
-class DocumentLineCountsRequest(BaseModel):
+class DocumentLineCountsRequest(ApiModel, frozen=True):
     """Request a batch of document line counts by workspace path."""
 
     files: list[str] = Field(
@@ -49,7 +50,7 @@ class DocumentLineCountsRequest(BaseModel):
     )
 
 
-class MoveDestination(BaseModel):
+class MoveDestination(ApiModel, frozen=True):
     """Where a moved document or directory ends up."""
 
     destination: str = Field(
@@ -57,13 +58,13 @@ class MoveDestination(BaseModel):
     )
 
 
-class MovePaths(MoveDestination):
+class MovePaths(MoveDestination, frozen=True):
     """A document or directory and where it ends up."""
 
     source: str = Field(description="Canonical path of the document or directory")
 
 
-class MoveOperation(MovePaths):
+class MoveOperation(MovePaths, frozen=True):
     """Move or rename a document or directory, into another workspace too."""
 
     kind: Literal["move"]
@@ -73,13 +74,13 @@ class MoveOperation(MovePaths):
         return Move(at(self.source), at(self.destination))
 
 
-class WorkspacePath(BaseModel):
+class WorkspacePath(ApiModel, frozen=True):
     """One canonical workspace path."""
 
     path: str = Field(description="Canonical path of the document or directory")
 
 
-class DeleteOperation(WorkspacePath):
+class DeleteOperation(WorkspacePath, frozen=True):
     """Delete a document with everything derived from it, or a whole directory."""
 
     kind: Literal["delete"]
@@ -92,7 +93,7 @@ class DeleteOperation(WorkspacePath):
         return Delete(at(self.path), expect=self.expect)
 
 
-class CreateDirOperation(WorkspacePath):
+class CreateDirOperation(WorkspacePath, frozen=True):
     """Create an empty directory."""
 
     kind: Literal["mkdir"]
@@ -108,7 +109,7 @@ type ChangeOperation = Annotated[
 """One item of a :class:`ChangesRequest`."""
 
 
-class ChangesRequest(BaseModel):
+class ChangesRequest(ApiModel, frozen=True):
     """Workspace changes that apply as one changeset, all of them or none."""
 
     operations: list[ChangeOperation] = Field(

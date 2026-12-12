@@ -4,8 +4,10 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from exar.ingest import Chunk
-from pydantic import BaseModel, Field
+from exar.typing import Chunk
+from pydantic import Field
+
+from .shared.models import ApiModel
 
 __all__ = [
     "ChunkData",
@@ -17,7 +19,7 @@ __all__ = [
 ]
 
 
-class ChunkData(BaseModel):
+class ChunkData(ApiModel, frozen=True):
     """A single chunk used by chunkers and persisted chunk metadata."""
 
     text: str = Field(description="The chunk text content")
@@ -37,7 +39,7 @@ class ChunkData(BaseModel):
 
     @classmethod
     def of(cls, chunk: Chunk, index: int | None = None) -> ChunkData:
-        """The data of a chunk an `exar.ingest.Chunker` made."""
+        """The data of a chunk an `exar.typing.Chunker` made."""
         return cls(
             text=chunk.text,
             token_count=chunk.tokens,
@@ -72,7 +74,7 @@ type EntryGeneratedBy = Literal["user", "converter", "vision", "stub"]
 """How the markdown representation of an entry was produced."""
 
 
-class EntryMetadata(BaseModel):
+class EntryMetadata(ApiModel, frozen=True):
     """Filesystem metadata for a logical stem entry."""
 
     entry_kind: EntryKind = Field(
@@ -108,7 +110,7 @@ class EntryMetadata(BaseModel):
     )
 
 
-class DocumentMetadata(EntryMetadata):
+class DocumentMetadata(EntryMetadata, frozen=True):
     """Metadata for a processed logical entry."""
 
     id: UUID = Field(description="The document's row id")

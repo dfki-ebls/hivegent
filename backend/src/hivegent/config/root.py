@@ -22,7 +22,7 @@ from .limits import RateLimitSettings
 from .llm import SubagentSettings
 from .models import CONFIG_FILE_ENV_VAR, ENV_PREFIX, ModelSettings
 from .observability import DebugSettings, LogfireSettings, TransparencySettings
-from .security import AuthSettings, ClaimSettings, SecuritySettings
+from .security import AuthSettings, ClaimSettings
 from .tools import (
     ConversationSettings,
     SandboxSettings,
@@ -58,7 +58,6 @@ class Settings(ModelSettings):
     sources: dict[CatalogId, SourceSettings] = {}
     claims: ClaimSettings = ClaimSettings()
     auth: AuthSettings = AuthSettings()
-    security: SecuritySettings = SecuritySettings()
     tools: ToolsSettings = ToolsSettings()
     sandbox: SandboxSettings = SandboxSettings()
     conversations: ConversationSettings = ConversationSettings()

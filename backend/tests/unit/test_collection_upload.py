@@ -16,7 +16,7 @@ from hivegent.metadata import EntryOrigin
 from hivegent.shared.zips import extended_timestamp
 from hivegent.store import Workspace
 from hivegent.tools.entries import Part
-from hivegent.types import CollectionCompleteEvent, CollectionProgressEvent
+from hivegent.types import CollectionCompleteEvent
 from hivegent.workspace import collections
 
 
@@ -36,18 +36,24 @@ def _make_zip(directory: Path, files: dict[str, bytes]) -> Path:
     return archive
 
 
+@dataclass(slots=True)
+class Progress:
+    """The counts a collection import reports."""
+
+    currents: list[int] = field(default_factory=list[int])
+
+    def set_stage(self, stage: str) -> None:
+        _ = stage
+
+    def set_progress(self, current: int, total: int) -> None:
+        _ = total
+        self.currents.append(current)
+
+
 async def _run(
-    store: Workspace, archive: Path, landing: Landing
+    store: Workspace, archive: Path, progress: Progress | None = None
 ) -> CollectionCompleteEvent:
-    complete: CollectionCompleteEvent | None = None
-
-    async for event in collections.process_collection(store, archive, upload=landing):
-        if isinstance(event, CollectionCompleteEvent):
-            complete = event
-
-    assert complete is not None
-
-    return complete
+    return await collections.process_collection(store, archive, progress or Progress())
 
 
 def _failures(complete: CollectionCompleteEvent) -> dict[str, str]:
@@ -97,9 +103,10 @@ class Landing:
 
 
 @pytest.fixture()
-def landing(user_store: Workspace) -> Landing:
+def landing(user_store: Workspace, monkeypatch: pytest.MonkeyPatch) -> Landing:
     kept = Landing(user_store.workspace_dir())
     kept.directory.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(collections, "upload", kept)
 
     return kept
 
@@ -110,7 +117,7 @@ async def test_cbrkit_companions_stay_out(
     sidecar, cache = (Part("cars", kind, ".csv").path for kind in ("sidecar", "cache"))
     archive = _make_zip(tmp_path, {"cars.csv": b"a\n1\n", sidecar: b"{}", cache: b""})
 
-    complete = await _run(user_store, archive, landing)
+    complete = await _run(user_store, archive)
 
     assert (landing.paths, complete.failed_files) == (["cars.csv"], [])
 
@@ -129,7 +136,7 @@ async def test_os_junk_is_skipped_and_a_top_level_directory_is_kept(
         },
     )
 
-    complete = await _run(user_store, archive, landing)
+    complete = await _run(user_store, archive)
 
     assert landing.paths == ["docs/a.md"]
     assert complete.failed_files == [] and complete.markdown_files == 1
@@ -141,15 +148,10 @@ async def test_progress_seeds_zero_before_the_first_conversion(
     """The tray has a live counter before the first, potentially minutes-long, conversion."""
     archive = _make_zip(tmp_path, {"A.md": b"# a", "B.md": b"# b"})
 
-    currents = [
-        event.current
-        async for event in collections.process_collection(
-            user_store, archive, upload=landing
-        )
-        if isinstance(event, CollectionProgressEvent)
-    ]
+    progress = Progress()
+    _ = await _run(user_store, archive, progress)
 
-    assert currents == [0, 1, 2]
+    assert progress.currents == [0, 1, 2]
 
 
 async def test_companion_original_is_dropped_when_its_owning_markdown_fails(
@@ -159,7 +161,7 @@ async def test_companion_original_is_dropped_when_its_owning_markdown_fails(
     landing.fails = True
     archive = _make_zip(tmp_path, {"M.md": b"# body", "M.pdf": b"%PDF-1.4"})
 
-    complete = await _run(user_store, archive, landing)
+    complete = await _run(user_store, archive)
 
     assert _failures(complete) == {
         "M.md": collections._REASON_CONVERSION.en,
@@ -191,7 +193,7 @@ async def test_a_stem_has_one_original_which_a_markdown_adopts(
 ) -> None:
     archive = _make_zip(tmp_path, {name: b"x" for name in members})
 
-    complete = await _run(user_store, archive, landing)
+    complete = await _run(user_store, archive)
 
     assert _failures(complete) == dict.fromkeys(
         failed, collections._REASON_NAME_CONFLICT.en
@@ -222,6 +224,6 @@ async def test_member_date_reaches_the_upload(
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr(info, b"# body")
 
-    _ = await _run(user_store, archive, landing)
+    _ = await _run(user_store, archive)
 
     assert landing.dates == [datetime(2020, 5, 17, 12, 30, tzinfo=UTC)]

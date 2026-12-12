@@ -14,18 +14,19 @@ from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import Annotated
 
+from exar.errors import Retry
 from exar.memory.mounts import entry_stat
 from exar.text import plural
-from exar.tools import Retry, effect
-from exar.tools.batch import batch_field, tool_return
+from exar.tools import effect
+from exar.tools.batch import batch_field
 from exar.tools.common import near_miss_hint
+from exar.typing import Tool
 from pydantic import Field
-from pydantic_ai import ToolReturn
+from pydantic_ai import RunContext
 
 from ..shared.formats import BINARY_WRITE_REASON, DELIMITERS, writes_as_text
 from .base import (
     SearchPath,
-    ToolFunc,
     resolve_accessible_file,
     resolve_file_or_retry,
     workspace_root_hint,
@@ -177,7 +178,7 @@ Injected by the surface that has something to say rather than baked in, the way
 it has nothing to say about, which is most of them.
 """
 
-Commit = Callable[[Changeset[str]], Awaitable[str]]
+type Commit[D] = Callable[[RunContext[D], Changeset[str]], Awaitable[str]]
 """Apply a changeset spelled in canonical paths, returning what it did.
 
 Injected by the surface, which routes each path back to the root that claimed
@@ -389,12 +390,12 @@ def delete_changeset(
     return Changeset(tuple(operations))
 
 
-def edit_document(
+def edit_document[D](
     paths: tuple[SearchPath, ...],
     *,
-    commit: Commit,
+    commit: Commit[D],
     hint: MutationHint | None = None,
-) -> ToolFunc:
+) -> Tool[str]:
     """The tool that edits a document below *paths* by replacing exact strings with new strings.
 
     Resolves and access-checks the path, then hands the edit to *commit*,
@@ -403,10 +404,11 @@ def edit_document(
 
     @effect("write")
     async def edit_document(
+        ctx: RunContext[D],
         file_path: DocumentTargetPathArg,
         edits: DocumentEditsArg,
         expected_hash: ExpectedHashArg = None,
-    ) -> ToolReturn[str]:
+    ) -> str:
         """Replace exact strings in a document, one or many in a single write.
 
         The edits apply in order, each to the text the previous one left, and
@@ -425,19 +427,19 @@ def edit_document(
         changeset = edit_changeset(paths, file_path, edits, expected_hash)
 
         with mutation_errors(Retry):
-            data = await commit(changeset)
+            data = await commit(ctx, changeset)
 
-        return tool_return(_hinted(hint, data, changeset.locations[0]))
+        return _hinted(hint, data, changeset.locations[0])
 
     return edit_document
 
 
-def write_document(
+def write_document[D](
     paths: tuple[SearchPath, ...],
     *,
-    commit: Commit,
+    commit: Commit[D],
     hint: MutationHint | None = None,
-) -> ToolFunc:
+) -> Tool[str]:
     """The tool that writes content to a document below *paths* using the requested write mode.
 
     Resolves and access-checks the path, then hands the write to *commit*,
@@ -446,11 +448,12 @@ def write_document(
 
     @effect("write")
     async def write_document(
+        ctx: RunContext[D],
         file_path: DocumentTargetPathArg,
         content: DocumentContentArg,
         mode: WriteModeArg = "replace",
         expected_hash: ExpectedHashArg = None,
-    ) -> ToolReturn[str]:
+    ) -> str:
         """Write content to a document.
 
         Pass ``expected_hash`` from a prior read to reject the write if the
@@ -467,14 +470,14 @@ def write_document(
         changeset = write_changeset(paths, file_path, content, mode, expected_hash)
 
         with mutation_errors(Retry):
-            data = await commit(changeset)
+            data = await commit(ctx, changeset)
 
-        return tool_return(_hinted(hint, data, changeset.locations[0]))
+        return _hinted(hint, data, changeset.locations[0])
 
     return write_document
 
 
-def move_documents(paths: tuple[SearchPath, ...], *, commit: Commit) -> ToolFunc:
+def move_documents[D](paths: tuple[SearchPath, ...], *, commit: Commit[D]) -> Tool[str]:
     """The tool that moves or renames documents and directories below *paths*, all together or not at all.
 
     Both ends of every move are resolved against the writable span, so a
@@ -483,7 +486,7 @@ def move_documents(paths: tuple[SearchPath, ...], *, commit: Commit) -> ToolFunc
     """
 
     @effect("write")
-    async def move_documents(moves: DocumentMovesArg) -> ToolReturn[str]:
+    async def move_documents(ctx: RunContext[D], moves: DocumentMovesArg) -> str:
         """Move documents or directories, renaming them when the name differs.
 
         This is how documents are renamed or re-filed: an entry keeps its
@@ -499,16 +502,16 @@ def move_documents(paths: tuple[SearchPath, ...], *, commit: Commit) -> ToolFunc
         changeset = move_changeset(paths, moves)
 
         with mutation_errors(Retry):
-            return tool_return(await commit(changeset))
+            return await commit(ctx, changeset)
 
     return move_documents
 
 
-def delete_documents(roots: tuple[SearchPath, ...], *, commit: Commit) -> ToolFunc:
+def delete_documents[D](roots: tuple[SearchPath, ...], *, commit: Commit[D]) -> Tool[str]:
     """The tool that deletes documents below *roots* with everything derived from them, all or none."""
 
     @effect("write")
-    async def delete_documents(paths: DeletePathsArg) -> ToolReturn[str]:
+    async def delete_documents(ctx: RunContext[D], paths: DeletePathsArg) -> str:
         """Delete documents and everything belonging to them.
 
         The searchable markdown, the original it was projected from, its
@@ -521,6 +524,6 @@ def delete_documents(roots: tuple[SearchPath, ...], *, commit: Commit) -> ToolFu
         changeset = delete_changeset(roots, paths)
 
         with mutation_errors(Retry):
-            return tool_return(await commit(changeset))
+            return await commit(ctx, changeset)
 
     return delete_documents

@@ -6,16 +6,16 @@ the whole deployment's, is no HTTP route at all, it runs on the host through
 ``hivegent reset``, and no admin acts as another user.
 """
 
-import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from types import MappingProxyType
 from typing import Literal
 
-from exar.helpers import get_name
+from exar.helpers import effect_of, get_name
 from exar.text import plural
-from exar.tools import effect_of
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from ...agents.integrations import INTEGRATIONS
+from ...aio import both
 from ...auth import require_admin
 from ...db import sources as db_sources
 from ...db.application_settings import write_maintenance_enabled
@@ -82,9 +82,7 @@ def overview(
 @router.get("/overview")
 async def get_overview() -> AdminOverviewResponse:
     """List the users and groups that stored something, with what they hold."""
-    return overview(
-        *await asyncio.gather(list_users_with_counts(), list_groups_with_counts())
-    )
+    return overview(*await both(list_users_with_counts(), list_groups_with_counts()))
 
 
 # ─── Maintenance mode ─────────────────────────────────────────────────
@@ -123,10 +121,12 @@ async def list_integrations() -> list[Integration]:
 
 type PipelineStage = Literal["conversion", "chunking"]
 
-_STAGES: dict[PipelineStage, Callable[[], list[PipelineInfo]]] = {
-    "conversion": conversion_pipelines,
-    "chunking": chunking_pipelines,
-}
+_STAGES: Mapping[PipelineStage, Callable[[], list[PipelineInfo]]] = MappingProxyType(
+    {
+        "conversion": conversion_pipelines,
+        "chunking": chunking_pipelines,
+    }
+)
 
 
 @router.get("/pipelines/{stage}")

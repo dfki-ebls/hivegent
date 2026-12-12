@@ -1,6 +1,5 @@
 """Routes running a chat turn and following or stopping it."""
 
-import asyncio
 import logging
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -31,6 +30,7 @@ from ....agents import (
     retain_awaited_changes,
     turn_usage_limits,
 )
+from ....aio import background, both
 from ....auth import (
     CurrentPrincipal,
     refuse_expired,
@@ -274,8 +274,8 @@ async def _stream(
             yield chunk
 
 
-_wakers: dict[OwnedConversation, asyncio.Task[None]] = {}
-"""The wake-ups waiting for their conversation's slot, one per conversation."""
+_wakers: set[OwnedConversation] = set()
+"""The conversations whose wake-up waits for their slot, one each."""
 
 
 def _wake(conversation: OwnedConversation, user: User) -> None:
@@ -283,8 +283,9 @@ def _wake(conversation: OwnedConversation, user: User) -> None:
     if conversation in _wakers:
         return
 
-    waker = _wakers[conversation] = asyncio.create_task(_wake_up(conversation, user))
-    waker.add_done_callback(lambda _: _wakers.pop(conversation, None))
+    # Added once started, which refuses at shutdown, and before the task runs, which discards it.
+    _ = background.start(_wake_up(conversation, user))
+    _wakers.add(conversation)
 
 
 async def _wake_up(conversation: OwnedConversation, user: User) -> None:
@@ -295,8 +296,11 @@ async def _wake_up(conversation: OwnedConversation, user: User) -> None:
     of on their feed.  It gives way to a
     request of the user, whose turn then reads the reports it did not.
     """
-    while (run := runs.get(conversation)) is not None:
-        await run.wait()
+    try:
+        while (run := runs.get(conversation)) is not None:
+            await run.wait()
+    finally:
+        _wakers.discard(conversation)
 
     if delegations.pending(conversation):
         config = ChatRequest(id=conversation.key, messages=[])
@@ -388,13 +392,14 @@ async def _prepare_turn(
     awaits approvals or answers, which it would abandon, so the turn that
     answers them reads the reports.
     """
-    # Spent before any work, a continuation once the stored turn tells whether it answers anything.
+    # Spent before any work, a continuation once the stored turn tells whether
+    # it answers anything, still ahead of the run's preparation.
     resumes = _resumes(config, adapter)
 
     if not resumes and not woken:
         CHAT.spend(user)
 
-    loaded, preferences = await asyncio.gather(
+    loaded, preferences = await both(
         load_conversation(conversation), user_preferences(user)
     )
 
@@ -408,6 +413,25 @@ async def _prepare_turn(
             loaded.messages, loaded.deferred_tool_requests, config, prompt, woken=woken
         )
     )
+
+    # The client's decisions and answers count only for the calls the stored
+    # conversation still awaits, each with the kind of result it was deferred
+    # for, which a compaction leaves pending and an absent conversation has none of.
+    try:
+        deferred = None if woken or config.compact else adapter.resume(pending)
+    except StaleAnswers as exc:
+        raise HTTPException(
+            status_code=409, detail=_CONVERSATION_CHANGED.current
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail=_INVALID_CHAT_REQUEST.current
+        ) from exc
+
+    # Only answers to calls the turn awaits continue it, anything else runs a new one.
+    if resumes:
+        (CHAT if deferred is None else RESUME).spend(user)
+
     # The documents of the question the turn answers, the new one's or the one a
     # regenerate, a resumed turn, or a compaction answers again.
     run_prefix = await build_run_prefix(
@@ -441,7 +465,6 @@ async def _prepare_turn(
     if woken and pending is not None:
         raise HTTPException(status_code=409, detail=_AWAITS_ANSWERS.current)
 
-    # Ahead of the approvals and answers below, which a compaction leaves pending.
     if config.compact:
         return Prepared(
             compact_history(
@@ -450,23 +473,6 @@ async def _prepare_turn(
             kept,
             lambda: saved.snapshot,
         )
-
-    # The client's decisions and answers count only for the calls the stored
-    # conversation still awaits, each with the kind of result it was deferred for.
-    try:
-        deferred = None if woken else adapter.resume(pending, kept)
-    except StaleAnswers as exc:
-        raise HTTPException(
-            status_code=409, detail=_CONVERSATION_CHANGED.current
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=422, detail=_INVALID_CHAT_REQUEST.current
-        ) from exc
-
-    # Only answers to calls the turn awaits continue it, anything else runs a new one.
-    if resumes:
-        (CHAT if deferred is None else RESUME).spend(user)
 
     open_tmp(conversation)
 

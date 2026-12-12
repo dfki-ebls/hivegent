@@ -27,6 +27,7 @@ from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 from typing import ClassVar, Literal, Self
 
 from exar.memory.mounts import canonical, render, strip
@@ -213,7 +214,9 @@ type WorkspaceScope = Scope | SourceScope
 """What keys a workspace: its owner's scope, or the source it mirrors."""
 
 
-_IDENTIFIED = {cls.kind: cls for cls in (GroupScope, UserScope, SourceScope)}
+_IDENTIFIED: Mapping[str, type[GroupScope | UserScope | SourceScope]] = (
+    MappingProxyType({cls.kind: cls for cls in (GroupScope, UserScope, SourceScope)})
+)
 
 
 def audience(groups: Collection[str]) -> tuple[Scope, ...]:

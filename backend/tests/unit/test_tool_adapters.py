@@ -4,11 +4,13 @@ from dataclasses import asdict
 from typing import Annotated
 
 import pytest
+from exar.pydantic_ai import ToolOptions, from_return
 from exar.pydantic_ai.guards import LenientArguments
 from exar.tools import effect
-from exar.tools.batch import batch_field, tool_return, unpack
+from exar.tools.batch import batch_field
+from exar.typing import Tool, ToolResult
 from pydantic_ai import ApprovalRequired, FunctionToolset, RunContext
-from pydantic_ai.messages import ToolCallPart, ToolReturn
+from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tool_manager import ToolManager
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.ui.vercel_ai.response_types import BaseChunk
@@ -18,16 +20,15 @@ from hivegent.agents.guards import HOST_GATE
 from hivegent.agents.output import ToolOutputChunk, with_data_chunk
 from hivegent.agents.policy import HOST_FLAGS, ToolFlags
 from hivegent.store import User
-from hivegent.tools.base import ToolFunc
 from tests.helpers import in_run
 
 
 @effect("read")
 async def echo(
     queries: Annotated[list[str], batch_field("Queries.")],
-) -> ToolReturn[list[str]]:
+) -> ToolResult[list[str]]:
     """Echo the queries."""
-    return tool_return(queries, ",".join(queries))
+    return ToolResult(data=queries, text=",".join(queries))
 
 
 @effect("write")
@@ -48,8 +49,8 @@ def _offer_nothing(
     return None
 
 
-def _tools(ctx: RunContext[UserDeps]) -> list[ToolFunc | Hooked]:
-    return [echo, save, Hooked(look, prepare=_offer_nothing)]
+def _tools(ctx: RunContext[UserDeps]) -> list[Tool | Hooked]:
+    return [echo, save, Hooked(look, ToolOptions(prepare=_offer_nothing))]
 
 
 def _context() -> RunContext[UserDeps]:
@@ -122,7 +123,7 @@ async def test_a_bare_item_is_taken_as_a_one_item_list() -> None:
 
     result = await manager.handle_call(ToolCallPart("echo", {"queries": '"a"'}))
 
-    assert unpack(result).data == ["a"]
+    assert from_return(result).data == ["a"]
     assert (
         toolset.tools["echo"].function_schema.json_schema["properties"]["queries"][
             "type"
@@ -134,7 +135,7 @@ async def test_a_bare_item_is_taken_as_a_one_item_list() -> None:
 def test_the_data_rides_as_a_chunk_named_by_its_call() -> None:
     # The frontend correlates the data part with its tool part by id,
     # since the AI SDK appends data parts out of positional order.
-    out = with_data_chunk(tool_return({"rows": [1, None]}, "x"), "call-xyz")
+    out = with_data_chunk(ToolResult(data={"rows": [1, None]}, text="x"), "call-xyz")
     chunk = out.metadata
 
     assert isinstance(chunk, ToolOutputChunk)
@@ -143,7 +144,7 @@ def test_the_data_rides_as_a_chunk_named_by_its_call() -> None:
     assert chunk.encode(5) == BaseChunk.encode(chunk, 5)
     assert out.return_value == "x"
 
-    plain = with_data_chunk(tool_return("plain"), "call-1")
+    plain = with_data_chunk(ToolResult(data="plain", text="plain"), "call-1")
 
     assert plain.metadata is None
     assert plain.return_value == "plain"

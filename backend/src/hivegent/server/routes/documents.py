@@ -9,7 +9,6 @@ path, and ``POST /changes`` carries its paths in the body.
 group membership (reads) or write access.
 """
 
-import asyncio
 import logging
 import shutil
 import tempfile
@@ -20,6 +19,9 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated
 from uuid import UUID
 
+import anyio
+import anyio.to_thread
+from exar.helpers import gather
 from exar.memory.mounts import strip
 from exar.text import plural
 from fastapi import APIRouter, Form, Header, HTTPException, UploadFile, status
@@ -41,8 +43,6 @@ from ...tools.entries import entry_exists, is_case_base_file
 from ...types import (
     AssetEntry,
     AssetListResponse,
-    CollectionCompleteEvent,
-    CollectionProgressEvent,
     DirectoryTreeResponse,
     DocumentChunksResponse,
     DocumentLineCountsResponse,
@@ -186,7 +186,7 @@ async def _spooled(
         return Path(tmp.name)
 
     try:
-        spool = await asyncio.to_thread(_write)
+        spool = await anyio.to_thread.run_sync(_write)
 
         try:
             yield spool
@@ -308,7 +308,7 @@ async def replace_original(
     ) as spool:
 
         async def work(ctx: JobContext) -> None:
-            content = await asyncio.to_thread(spool.read_bytes)
+            content = await anyio.to_thread.run_sync(spool.read_bytes)
             await workspace.replace_original(
                 store,
                 safe,
@@ -355,7 +355,7 @@ async def upload_document(
     store, safe = resolve_workspace_path(user, filepath, write=True)
     create_only = if_none_match == "*"
 
-    if create_only and await asyncio.to_thread(entry_exists, store.path, safe):
+    if create_only and await anyio.to_thread.run_sync(entry_exists, store.path, safe):
         raise HTTPException(
             status.HTTP_412_PRECONDITION_FAILED, already_exists(filepath).current
         )
@@ -368,7 +368,7 @@ async def upload_document(
     ) as spool:
 
         async def work(ctx: JobContext) -> None:
-            content = await asyncio.to_thread(spool.read_bytes)
+            content = await anyio.to_thread.run_sync(spool.read_bytes)
             await workspace.upload(
                 store,
                 safe,
@@ -416,30 +416,26 @@ async def upload_collection(
         # Enforce every collection limit here, before the job is queued, so a
         # too-large, too-many-files, or malformed archive is rejected synchronously
         # with a clear reason instead of failing the job much later.
-        await asyncio.to_thread(workspace.validate_collection_archive, spool)
+        await anyio.to_thread.run_sync(workspace.validate_collection_archive, spool)
 
         async def work(ctx: JobContext) -> None:
             # The ZIP is read straight from the spool file, so a large archive is
             # never loaded into memory whole.
-            async for event in workspace.process_collection(
-                store, spool, dest_dir=dest
-            ):
-                if isinstance(event, CollectionProgressEvent):
-                    ctx.set_progress(event.current, event.total)
-                elif isinstance(event, CollectionCompleteEvent):
-                    ctx.set_stage(event.message)
-                    # The complete event is terminal, so this ends the loop.  A
-                    # per-file failure is not fatal to the batch, but the job must
-                    # not settle as a clean success: fail it with the per-reason
-                    # breakdown so the tray shows why, while succeeded files stay
-                    # committed.
-                    if event.failed_files:
-                        raise RuntimeError(
-                            _not_imported(
-                                len(event.failed_files),
-                                summarize_failed_files(event.failed_files),
-                            ).current
-                        )
+            complete = await workspace.process_collection(
+                store, spool, ctx, dest_dir=dest
+            )
+            ctx.set_stage(complete.message)
+
+            # A per-file failure is not fatal to the batch, but the job must not
+            # settle as a clean success: fail it with the per-reason breakdown so
+            # the tray shows why, while succeeded files stay committed.
+            if complete.failed_files:
+                raise RuntimeError(
+                    _not_imported(
+                        len(complete.failed_files),
+                        summarize_failed_files(complete.failed_files),
+                    ).current
+                )
 
         return manager.submit(
             kind=DocumentJobKind.COLLECTION,
@@ -528,11 +524,8 @@ async def get_document_line_counts(
             continue
         grouped.setdefault(store, {})[safe] = original
 
-    counted = await asyncio.gather(
-        *(
-            get_line_counts(store, list(safe_to_original))
-            for store, safe_to_original in grouped.items()
-        )
+    counted = await gather(
+        lambda group: get_line_counts(group[0], list(group[1])), grouped.items()
     )
     line_counts = {
         safe_to_original[safe]: count
@@ -569,7 +562,7 @@ async def list_document_assets(
 ) -> AssetListResponse:
     """List assets for a document."""
     store, safe = resolve_workspace_path(user, filepath)
-    return await asyncio.to_thread(list_assets, store, safe)
+    return await anyio.to_thread.run_sync(list_assets, store, safe)
 
 
 @router.patch("/documents/assets/{filepath:path}")
@@ -748,7 +741,7 @@ async def create_directory(
     """
     store, safe = resolve_workspace_path(user, path, write=True)
 
-    if await asyncio.to_thread(Location(Root.of(store), safe).full_path.is_dir):
+    if await anyio.to_thread.run_sync(Location(Root.of(store), safe).full_path.is_dir):
         return WorkspaceChanged(())
 
     return await _apply(user, [CreateDirOperation(kind="mkdir", path=path)])

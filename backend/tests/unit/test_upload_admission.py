@@ -1,10 +1,10 @@
 """Unit tests for the room an upload reserves before its job exists."""
 
-import asyncio
 from contextlib import AbstractAsyncContextManager
 from io import BytesIO
 from pathlib import Path
 
+import anyio
 import pytest
 from fastapi import HTTPException, UploadFile
 
@@ -17,10 +17,10 @@ from hivegent.store import User
 async def test_an_upload_in_flight_holds_its_room_until_its_block_ends() -> None:
     manager = JobManager(max_owner_jobs=1)
     user = User("u1")
-    entered, leave = asyncio.Event(), asyncio.Event()
+    entered, leave = anyio.Event(), anyio.Event()
 
     def spooled() -> AbstractAsyncContextManager[Path]:
-        return documents._spooled(  # pyright: ignore[reportPrivateUsage]
+        return documents._spooled(
             UploadFile(BytesIO(b"x"), size=1),
             user,
             limit=10,
@@ -33,16 +33,16 @@ async def test_an_upload_in_flight_holds_its_room_until_its_block_ends() -> None
             entered.set()
             await leave.wait()
 
-    task = asyncio.create_task(first())
-    await entered.wait()
+    async with anyio.create_task_group() as group:
+        _ = group.start_soon(first)
+        await entered.wait()
 
-    with pytest.raises(HTTPException) as refused:
-        async with spooled():
-            pass
+        with pytest.raises(HTTPException) as refused:
+            async with spooled():
+                pass
 
-    assert refused.value.status_code == 429
+        assert refused.value.status_code == 429
 
-    leave.set()
-    await task
+        leave.set()
 
     assert manager.admits(user.id, 0)

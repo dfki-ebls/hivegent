@@ -1,14 +1,12 @@
-"""Hashing and normalizing the text of workspace paths and documents."""
+"""Hashing the text of workspace documents."""
 
 import hashlib
-import unicodedata
 
 from exar.text import truncate_line
 
 __all__ = [
     "content_hash",
     "failure_text",
-    "normalize_unicode",
     "sha256",
 ]
 
@@ -43,17 +41,3 @@ def failure_text(exc: BaseException) -> str:
     'ValueError: bad'
     """
     return truncate_line(f"{type(exc).__name__}: {exc}", 200)
-
-
-def normalize_unicode(value: str) -> str:
-    """Return the path *value* in Unicode NFC, the canonical spelling for every path.
-
-    NFC since it is lossless, unlike NFKC, and never applied to file content,
-    whose digests and ``expected_hash`` tokens it would invalidate.
-
-    >>> normalize_unicode("SÜVOA.md")
-    'SÜVOA.md'
-    >>> normalize_unicode("ﬁle.md")
-    'ﬁle.md'
-    """
-    return unicodedata.normalize("NFC", value)

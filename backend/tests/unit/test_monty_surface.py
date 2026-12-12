@@ -7,16 +7,18 @@ which is the serialised ``data`` channel and not the Python objects behind it.
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field, make_dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Annotated
 
+import anyio
 import pytest
-from exar.tools import Retry, effect, tool_action
-from exar.tools.batch import tool_return
+from exar.errors import Retry
+from exar.helpers import gather
+from exar.tools import effect, tool_action
+from exar.typing import Tool, ToolResult
 from pydantic import BaseModel, Field, JsonValue
-from pydantic_ai import ToolReturn
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models import Model
@@ -37,13 +39,13 @@ from hivegent.agents.tools.python import (
     sandbox_surface,
 )
 from hivegent.store import User
-from hivegent.tools.base import CallBudget, ToolFunc
+from hivegent.tools.base import CallBudget
 from hivegent.tools.monty import (
     HostCalls,
     MontySurface,
     monty_surface,
 )
-from hivegent.tools.python import run_python
+from hivegent.tools.python import PythonResult, run_python
 from hivegent.tools.workspace_os import MOUNT_STUB
 from tests.conftest import Configure
 from tests.helpers import LIMITS, catalog, run_context
@@ -76,7 +78,7 @@ class Wrapped:
 
 
 @effect("read")
-async def search(query: QueryArg, limit: LimitArg = 5) -> ToolReturn[list[Hit]]:
+async def search(query: QueryArg, limit: LimitArg = 5) -> ToolResult[list[Hit]]:
     """Find matching records.
 
     A second paragraph the stub keeps for a tool the model may not call.
@@ -84,16 +86,20 @@ async def search(query: QueryArg, limit: LimitArg = 5) -> ToolReturn[list[Hit]]:
     if not query:
         raise Retry("give me a query")
 
-    return tool_return([Hit(filename="a.md", score=0.5)][:limit])
+    hits = [Hit(filename="a.md", score=0.5)][:limit]
+
+    return ToolResult(data=hits, text=f"{len(hits)} hits")
 
 
 @effect("read")
-async def wrap() -> ToolReturn[Wrapped]:
+async def wrap() -> ToolResult[Wrapped]:
     """Return a nested record."""
-    return tool_return(Wrapped(rows=(("a", "b"),), nested=(Nested("x"),)))
+    return ToolResult(
+        data=Wrapped(rows=(("a", "b"),), nested=(Nested("x"),)), text="wrapped"
+    )
 
 
-def _surface(*funcs: ToolFunc) -> MontySurface:
+def _surface(*funcs: Tool) -> MontySurface:
     """The surface of *funcs*, none of which the model holds."""
     return monty_surface(funcs, frozenset())
 
@@ -106,14 +112,19 @@ def deps(data_dir: Path) -> UserDeps:
     return UserDeps(user=User("u"), mode="interactive")
 
 
-type PythonFactory = Callable[..., ToolFunc]
+type PythonFactory = Callable[..., Tool[ToolResult[PythonResult]]]
 """`run_python` with the pool and limits of the test bound."""
 
 
 @pytest.fixture()
 async def python() -> AsyncIterator[PythonFactory]:
     async with AsyncMonty(min_processes=1) as pool:
-        yield partial(run_python, pool=lambda: pool, changeset_limits=LIMITS)
+        yield partial(
+            run_python,
+            pool=lambda: pool,
+            changeset_limits=LIMITS,
+            folder_max_chars=LIMITS.max_chars,
+        )
 
 
 @dataclass(slots=True)
@@ -204,10 +215,10 @@ class TestInsideTheSandbox:
         would then have had to read back before it could compute anything.
         """
         result = await python(surface=_surface(search))(
-            "hits = await search(query='inv')\n[h['filename'] for h in hits]"
+            "hits = await search(query='inv')\n[h['filename'] for h in hits]",
         )
 
-        assert result.metadata.result == "['a.md']"
+        assert result.data.result == "['a.md']"
 
     async def test_host_calls_are_capped_and_recorded(
         self, python: PythonFactory
@@ -221,14 +232,16 @@ except RuntimeError as exc:
     refused = str(exc)
 refused
 """
-        result = await python(surface=_surface(search), max_host_calls=2)(program)
+        result = await python(surface=_surface(search), max_host_calls=2)(
+            program
+        )
 
-        assert "limit of 2 host function calls" in str(result.metadata.result)
-        assert [call.arguments for call in result.metadata.calls] == [
+        assert "limit of 2 host function calls" in str(result.data.result)
+        assert [call.arguments for call in result.data.calls] == [
             "query='a'",
             "query='b'",
         ]
-        assert result.metadata.calls[0].result == "[{'filename': 'a.md', 'score': 0.5}]"
+        assert result.data.calls[0].result == "[{'filename': 'a.md', 'score': 0.5}]"
 
     async def test_a_call_past_the_time_limit_is_cut_off_for_the_program_to_finish(
         self, python: PythonFactory, loop_clock: LoopClock
@@ -236,10 +249,10 @@ refused
         limit = 60.0
 
         @effect("read")
-        async def hang() -> ToolReturn[str]:
+        async def hang() -> ToolResult[str]:
             """Never return, as a call that outlasts the program's time does."""
             loop_clock.offset = 2 * limit
-            await asyncio.Event().wait()
+            await anyio.sleep_forever()
 
             raise AssertionError("the deadline cuts this call off")
 
@@ -259,8 +272,8 @@ results
             program
         )
 
-        assert str(result.metadata.result).count("reached its time limit") == 2
-        assert [call.arguments for call in result.metadata.calls] == [""]
+        assert str(result.data.result).count("reached its time limit") == 2
+        assert [call.arguments for call in result.data.calls] == [""]
 
     async def test_a_failure_lists_the_calls_that_finished(
         self, python: PythonFactory
@@ -268,7 +281,9 @@ results
         with pytest.raises(
             Retry, match=r"1 host call finished(.|\n)*search\(query='a'\) -> \["
         ):
-            await python(surface=_surface(search))("await search(query='a')\n1 / 0")
+            await python(surface=_surface(search))(
+                "await search(query='a')\n1 / 0"
+            )
 
     async def test_type_checking_rejects_a_misread_field_before_the_run(
         self, python: PythonFactory
@@ -276,7 +291,9 @@ results
         checked = python(surface=_surface(search), type_check=True)
 
         with pytest.raises(Retry, match="filenam"):
-            await checked("hits = await search(query='inv')\nhits[0]['filenam']")
+            await checked(
+                "hits = await search(query='inv')\nhits[0]['filenam']"
+            )
 
 
 def test_the_injectable_set_is_taken_from_the_tools_the_model_holds() -> None:
@@ -318,6 +335,21 @@ class TestPlacement:
         assert "query_table" not in withheld.stubs
         assert "search" in withheld.functions
 
+    def test_an_injected_tool_keeps_its_flags(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A program is handed a people-only tool only where the tool list would show it."""
+        from hivegent.agents.tools import python
+
+        monkeypatch.setattr(
+            python, "explore_toolset", replace(explore_toolset, people_only=True)
+        )
+        person = UserDeps(User("u"), "read")
+        service = UserDeps(User("u", kind="service"), "read")
+
+        assert "search" in sandbox_surface(run_context(person)).functions
+        assert "search" not in sandbox_surface(run_context(service)).functions
+
     def test_a_tool_the_sandbox_cannot_take_fails_the_boot(
         self, configure: Configure
     ) -> None:
@@ -356,14 +388,21 @@ def test_a_run_given_no_tool_opens_no_api_block(
     assert sandbox_instructions(context) == ""
 
 
+class Other:
+    """A namespace for a record sharing its name with :class:`Wrapped`."""
+
+    @dataclass(frozen=True, slots=True)
+    class Wrapped:
+        beta: int
+
+
 def test_two_records_sharing_a_name_are_disambiguated() -> None:
     """A renderer keyed on the bare class name declares the second tool with the first one's fields."""
-    other = make_dataclass("Wrapped", [("beta", int)], frozen=True, slots=True)
 
     @effect("read")
-    async def clash() -> ToolReturn[other]:  # pyright: ignore[reportInvalidTypeForm]  # ty: ignore[invalid-type-form]
+    async def clash() -> ToolResult[Other.Wrapped]:
         """Return the other record."""
-        return tool_return(other(1))
+        return ToolResult(data=Other.Wrapped(1), text="other")
 
     stubs = _surface(wrap, clash).stubs
 
@@ -401,11 +440,11 @@ class TestDecisions:
         )
         context = run_context(deps)
         result = await python(surface=sandbox_surface(context))(
-            "await judge(question='Is it sunny?', text='The sun is out.')"
+            "await judge(question='Is it sunny?', text='The sun is out.')",
         )
 
         assert "Use `judge` to answer" in sandbox_instructions(context)
-        assert result.metadata.result == "0.75"
+        assert result.data.result == "0.75"
         assert deps.completions.calls == 1
 
     async def test_decide_picks_one_of_the_options(
@@ -434,7 +473,7 @@ except ValueError as exc:
 
         assert "Use `decide` to label" in sandbox_instructions(context)
         assert (
-            result.metadata.result
+            result.data.result
             == "['bug', 'options must be distinct, pass each option once.']"
         )
 
@@ -483,7 +522,7 @@ except ValueError as exc:
 """
         result = await python(surface=sandbox_surface(context))(program)
 
-        assert result.metadata.result == (
+        assert result.data.result == (
             "['sunny', 'complete, judge, and decide may be called 1 times per turn "
             "together and this turn has used them all. Finish without them.']"
         )
@@ -514,7 +553,7 @@ except RuntimeError:
         self, deps: UserDeps, chosen: Chosen
     ) -> None:
         started: list[list[ModelMessage]] = []
-        both_started = asyncio.Event()
+        both_started = anyio.Event()
 
         async def respond(
             messages: list[ModelMessage], _info: AgentInfo
@@ -537,10 +576,13 @@ except RuntimeError:
             HostCalls(CallBudget(10)).bind(surface)["complete"] for surface in surfaces
         ]
 
-        results = await asyncio.gather(
-            *(functions[index % 2](prompt="weather?") for index in range(4)),
-            return_exceptions=True,
-        )
+        async def ask(index: int) -> JsonValue | ValueError:
+            try:
+                return await functions[index % 2](prompt="weather?")
+            except ValueError as exc:
+                return exc
+
+        results = await gather(ask, range(4))
 
         assert results[:2] == ["sunny", "sunny"]
         assert all(isinstance(result, ValueError) for result in results[2:])

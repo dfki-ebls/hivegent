@@ -1,15 +1,15 @@
 """The structured channel of tool results, as the client receives and the harness reads it.
 
-A tool returns a ``ToolReturn`` whose ``metadata`` is its typed data
-(:func:`~hivegent.tools.base.tool_return`), a plain value being a ``ToolReturn`` without it (``exar.tools.batch.unpack``).  The output spill wraps that data in a
-:class:`ToolOutputChunk` stamped with the call's id (:func:`with_data_chunk`),
+A tool returns an `exar.typing.ToolResult` whose ``data`` is its typed data,
+which `exar.pydantic_ai.toolset` turns into a ``ToolReturn`` whose ``metadata`` it is (``as_return``).
+The output spill wraps that data in a :class:`ToolOutputChunk` stamped with the call's id (:func:`with_data_chunk`),
 which is what the Vercel stream sends and the conversation stores.
 """
 
 from dataclasses import replace
 from typing import Any, override
 
-from exar.tools.batch import as_return
+from exar.pydantic_ai import as_return
 from pydantic import PrivateAttr
 from pydantic_ai.messages import ToolReturn
 from pydantic_ai.ui.vercel_ai.response_types import DataChunk

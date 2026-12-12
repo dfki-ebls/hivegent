@@ -1,5 +1,8 @@
 """The formats each built-in converter reads, declared for routing without importing it."""
 
+from collections.abc import Mapping
+from types import MappingProxyType
+
 from ..shared.formats import ZIP_CONTAINER_EXTENSIONS
 
 __all__ = [
@@ -18,41 +21,43 @@ __all__ = [
 # auto-detect, since the cost of an override is zero while a wrong guess
 # causes a runtime error.
 # https://pandoc.org/MANUAL.html#general-options (--from)
-PANDOC_FORMAT_OVERRIDES: dict[str, str] = {
-    ".txt": "markdown",
-    ".html": "html",
-    ".xml": "html",
-    ".csv": "csv",
-    ".adoc": "asciidoc",
-    ".odt": "odt",
-    ".rst": "rst",
-    ".rtf": "rtf",
-    ".epub": "epub",
-    ".tex": "latex",
-    ".docbook": "docbook",
-    ".bib": "bibtex",
-    ".ris": "ris",
-    ".tsv": "tsv",
-    ".fb2": "fb2",
-    ".opml": "opml",
-    ".org": "org",
-    ".ipynb": "ipynb",
-    ".creole": "creole",
-    ".djot": "djot",
-    ".dokuwiki": "dokuwiki",
-    ".jats": "jats",
-    ".jira": "jira",
-    ".man": "man",
-    ".mediawiki": "mediawiki",
-    ".muse": "muse",
-    ".pod": "pod",
-    ".t2t": "t2t",
-    ".textile": "textile",
-    ".tikiwiki": "tikiwiki",
-    ".twiki": "twiki",
-    ".vimwiki": "vimwiki",
-    ".typst": "typst",
-}
+PANDOC_FORMAT_OVERRIDES: Mapping[str, str] = MappingProxyType(
+    {
+        ".txt": "markdown",
+        ".html": "html",
+        ".xml": "html",
+        ".csv": "csv",
+        ".adoc": "asciidoc",
+        ".odt": "odt",
+        ".rst": "rst",
+        ".rtf": "rtf",
+        ".epub": "epub",
+        ".tex": "latex",
+        ".docbook": "docbook",
+        ".bib": "bibtex",
+        ".ris": "ris",
+        ".tsv": "tsv",
+        ".fb2": "fb2",
+        ".opml": "opml",
+        ".org": "org",
+        ".ipynb": "ipynb",
+        ".creole": "creole",
+        ".djot": "djot",
+        ".dokuwiki": "dokuwiki",
+        ".jats": "jats",
+        ".jira": "jira",
+        ".man": "man",
+        ".mediawiki": "mediawiki",
+        ".muse": "muse",
+        ".pod": "pod",
+        ".t2t": "t2t",
+        ".textile": "textile",
+        ".tikiwiki": "tikiwiki",
+        ".twiki": "twiki",
+        ".vimwiki": "vimwiki",
+        ".typst": "typst",
+    }
+)
 
 PANDOC_EXTENSIONS = frozenset(PANDOC_FORMAT_OVERRIDES) | ZIP_CONTAINER_EXTENSIONS
 PLAIN_TEXT_EXTENSIONS = frozenset({".json", ".text", ".txt", ".xml"})

@@ -40,19 +40,22 @@ Der Build scheitert, wenn ein Plugin ein Paket braucht, das dem Backend fehlt, o
 
 ### Container-Image
 
-Das Image wird mit Nix gebaut und enthält kein `pip`, ein Plugin kommt daher über eine eigene Variante hinzu, etwa in einem Flake mit Hivegent als Input:
+Das Backend-Image wird mit Nix gebaut und enthält weder `pip` noch eine Shell, ein Plugin kommt daher über eine eigene Variante mit ersetztem Backend-Paket hinzu, etwa in einem Flake mit Hivegent als Input:
 
 ```nix
-docker =
+image-backend =
   let
-    inherit (hivegent.packages.x86_64-linux) backend docker;
+    inherit (hivegent.packages.x86_64-linux) backend image-backend;
   in
-  docker.override {
-    backend = backend.override { plugins = [ ./hivegent-lookup ]; };
-  };
+  image-backend.override (old: {
+    contents = [
+      (backend.override { plugins = [ ./hivegent-lookup ]; })
+    ] ++ lib.remove backend old.contents;
+  });
 ```
 
-Bauen Sie es mit `nix build`, laden Sie es mit `./result | docker load` und aktivieren Sie das Plugin wie oben in `config.toml`.
+Bauen Sie es mit `nix build` und laden Sie es mit `./result | docker load`, wodurch es als Tag die Version von Hivegent erhält, starten Sie den Stapel also mit `HIVEGENT_TAG` auf dieser Version, was die übrigen Images mit demselben Tag lädt.
+Aktivieren Sie das Plugin wie oben in `config.toml` oder in `settings` Ihrer eigenen Stack-Module.
 
 ## Ein Plugin schreiben
 
@@ -80,7 +83,8 @@ Dieses schlägt Begriffe in einer REST-API nach, deren URL der Betreiber festleg
 ```python
 """A read-only lookup in a REST API as a Hivegent plugin."""
 
-from exar.tools import Retry, effect
+from exar.errors import Retry
+from exar.tools import effect
 from pydantic import BaseModel, HttpUrl, SecretStr
 
 from hivegent.plugins.api import Feature, Host, Localized, Plugin
@@ -133,13 +137,13 @@ def plugin(host: Host) -> Plugin:
 - `host.config(Model)` prüft die Optionen des Betreibers mit Ihrem Pydantic-Modell, unbekannte Schlüssel werden abgelehnt, und ein Geheimnis gehört in ein Feld vom Typ `SecretStr`.
 - `host.http_client()` ist der gemeinsame Web-Client des Servers, bei jedem Aufruf neu abgefragt.
   Er erreicht über den Egress-Proxy nur die öffentlichen Hosts, die `security.web_urls` erlaubt, wie `web_fetch`, also erlaubt der Betreiber dort den Endpunkt des Plugins.
-- Ein Tool ist eine typisierte asynchrone Funktion, und jedes Tool gibt mit `effect` seine Wirkung an: `read` ändert nichts, `write` ändert Daten in Hivegent und `execute` führt eine Aktion außerhalb von Hivegent aus.
+- Ein Tool ist eine typisierte Funktion, ein `exar.typing.Tool`, asynchron oder synchron, wobei eine synchrone in einem eigenen Thread läuft, und jedes Tool gibt mit `effect` seine Wirkung an: `read` ändert nichts, `write` ändert Daten in Hivegent und `execute` führt eine Aktion außerhalb von Hivegent aus.
   Code auszuführen ist für sich kein `execute`, das eingebaute `run_python` ist ein `read`, da seine Wirkungen im `/tmp` der Unterhaltung bleiben.
   Lesende Tools stehen in jedem Modus bereit, die anderen nur im Schreib- und im interaktiven Modus, und sie fragen vor jedem Aufruf nach.
   Der MCP-Endpunkt bietet dieselben Tools nach denselben Regeln an und fragt dort den Nutzer des MCP-Clients.
 - Feature-Kennungen, Tool-Namen, Kennungen von Konvertern, Chunkern und Connectors sowie Skill-Namen müssen unter denen von Hivegent und aller aktivierten Plugins eindeutig sein, wählen Sie also unverwechselbare.
 - Lösen Sie `Retry` für eine Ablehnung aus, die das Modell beheben kann, die Nachricht erreicht es.
-- `Plugin` nimmt auch `converters` und `chunkers` nach Kennung an, je eine `ConverterPipeline` oder `Pipeline` mit Bezeichnung, Beschreibung und einer `build`-Funktion wie `exar.ingest.offloaded(MyParser)` für einen synchronen Parser oder Chunker von exar.
+- `Plugin` nimmt auch `converters` und `chunkers` nach Kennung an, je eine `Pipeline` mit Bezeichnung, Beschreibung und einer `build`-Funktion wie `exar.ingest.offloaded(MyParser)` für einen synchronen Parser oder Chunker von exar.
   Ihre Optionen kommen aus `conversion.pipelines.<id>` und `chunking.pipelines.<id>`, die `configure` gegen die Felder der Komponente prüft, zusammen mit den Angaben des `exar.ingest.Host`, für die sie ein Feld hat, etwa `threads` oder `device`.
 - `skills` nennt schreibgeschützte Verzeichnisse globaler Skills auf der Festplatte als `Path`-Objekte, deren Ordner je eine `SKILL.md` enthalten, etwa `Path(__file__).parent / "skills"`, geprüft beim Laden des Plugins.
   Ein gleichnamiger globaler Skill aus dem `skills.dir` des Betreibers hat Vorrang.
@@ -147,7 +151,7 @@ def plugin(host: Host) -> Plugin:
 ### Kompatibilität
 
 `hivegent.plugins.api` ist die Plugin-API und enthält nur die eigenen Typen von Hivegent.
-Ein Plugin importiert exar und cbrkit direkt, etwa `effect` und `Retry` aus `exar.tools` oder `Parsed`, `offloaded` und `configure` aus `exar.ingest`, und führt sie ohne Versionsbereich unter seinen Abhängigkeiten, sodass es mit den Versionen läuft, die Hivegent mitbringt.
+Ein Plugin importiert exar und cbrkit direkt, etwa `effect` aus `exar.tools`, `Retry` aus `exar.errors` oder `Parsed`, `offloaded` und `configure` aus `exar.ingest`, und führt sie ohne Versionsbereich unter seinen Abhängigkeiten, sodass es mit den Versionen läuft, die Hivegent mitbringt.
 Ein Update von exar oder cbrkit in Hivegent, das diese Namen ändert, kann ein Plugin daher ebenfalls brechen.
 Hivegent erhöht die Hauptversion seiner Distribution `hivegent-backend`, sobald die API bricht.
 Ein Plugin gibt deshalb eine Abhängigkeit auf `hivegent-backend` mit einem Bereich der Hauptversion an, wie `>=0,<1` oben, damit uv und pip es nicht neben einem inkompatiblen Hivegent installieren.

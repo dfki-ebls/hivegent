@@ -21,6 +21,9 @@ class LimitsSettings(Section):
     bound, so large scans and images embedded in PDFs, Office documents, or
     web pages decode successfully; the value still guards against truly
     degenerate inputs.
+    Pillow's semantics apply, so it warns above the limit and refuses above
+    twice the limit, which makes the effective hard cap 800 million pixels
+    with the default.
 
     ``max_attachment_bytes`` bounds one image attached to a chat turn.  It
     sits well below ``max_file_size_bytes`` because an attachment rides in
@@ -34,7 +37,7 @@ class LimitsSettings(Section):
     max_file_size_bytes: int = 50 * 1024 * 1024  # 50 MB
     max_collection_size_bytes: int = 512 * 1024 * 1024  # 512 MB
     max_collection_files: int = 10_000
-    max_image_pixels: int = 1_000_000_000  # ~3 GB uncompressed
+    max_image_pixels: int = 400_000_000  # ~1.6 GB as RGBA
     max_attachment_bytes: int = 10 * 1024 * 1024  # 10 MB
     max_memory_chars: int = 20_000
 

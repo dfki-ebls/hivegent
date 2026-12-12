@@ -7,6 +7,7 @@ identity table lives in that table's own module (:mod:`.users`,
 
 from typing import Any
 
+from sqlalchemy import CursorResult, Result
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,8 +20,9 @@ __all__ = [
 ]
 
 
-def affected_rows(result: Any) -> int:
-    return int(getattr(result, "rowcount", 0) or 0)
+def affected_rows(result: Result[Any]) -> int:
+    """The number of rows a DML statement matched, ``0`` for a result that is no cursor's."""
+    return result.rowcount if isinstance(result, CursorResult) else 0
 
 
 async def ensure_row(s: AsyncSession, model: type[Base], /, **values: Any) -> None:

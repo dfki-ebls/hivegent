@@ -12,14 +12,13 @@ import logfire
 from cbrkit.indexable import Dense, Hybrid, Search, Sparse
 from exar.text import LineClip, hint_suffix, number_lines
 from exar.tools import MAX_BATCH_ITEMS, effect
-from exar.tools.batch import batch_field, tool_return
+from exar.tools.batch import batch_field
 from exar.tools.common import FullLinesArg, line_clip
 from exar.tools.files import BLOCK_SEP
-from exar.typing import Hit, Memory
-from pydantic import BaseModel, Field
-from pydantic_ai import ToolReturn
+from exar.typing import Hit, Memory, Tool, ToolResult
+from pydantic import Field
 
-from .base import ToolFunc
+from ..shared.models import ApiModel
 
 __all__ = [
     "SEARCHES",
@@ -41,7 +40,7 @@ SEARCHES: Mapping[SearchType, Search] = {
 """The cbrkit search of every search type."""
 
 
-class RetrievedChunk(BaseModel):
+class RetrievedChunk(ApiModel, frozen=True):
     """A chunk retrieved from search, ranked by its position in the results.
 
     It carries no score: a hybrid score is normalised per query and several
@@ -117,7 +116,7 @@ def search[V](
     memory: Callable[[SearchType], Awaitable[Memory[UUID, V]]],
     result_mapper: Callable[[Sequence[Hit[UUID, V]]], Awaitable[list[RetrievedChunk]]],
     max_line_chars: int = 2000,
-) -> ToolFunc:
+) -> Tool[ToolResult[list[RetrievedChunk]]]:
     """The tool that searches a memory of chunks with several queries at once.
 
     Args:
@@ -139,7 +138,7 @@ def search[V](
         max_results: SearchMaxResultsArg = 10,
         search_type: SearchTypeArg = "hybrid",
         full_lines: FullLinesArg = False,
-    ) -> ToolReturn[list[RetrievedChunk]]:
+    ) -> ToolResult[list[RetrievedChunk]]:
         """Search indexed chunks using dense, sparse, or hybrid retrieval.
 
         Start here to find content, since it scales to large collections,
@@ -162,12 +161,13 @@ def search[V](
         final = await result_mapper(hits)
 
         if not final:
-            return tool_return(final, "(no results)")
+            return ToolResult(data=final, text="(no results)")
 
         clip = line_clip(max_line_chars, full_lines)
 
-        return tool_return(
-            final, _format_results(final, clip) + hint_suffix(clip.hints())
+        return ToolResult(
+            data=final,
+            text=_format_results(final, clip) + hint_suffix(clip.hints()),
         )
 
     return search

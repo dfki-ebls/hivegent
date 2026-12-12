@@ -17,12 +17,12 @@ from ...tools.entries import (
 from ..operations import Item, Location, Root, Upload, changed_root, policy_of
 
 
-def _depth(path: str | PurePath) -> int:
+def depth(path: str | PurePath) -> int:
     return len(PurePosixPath(path).parts)
 
 
 @dataclass(slots=True, frozen=True)
-class _Unit:
+class Unit:
     """What one item moves, deletes, or lands: an entry, or a whole tree.
 
     A tree is a directory, or a file of a root without a store, which has no entry.
@@ -65,7 +65,7 @@ class _Unit:
 
 
 @dataclass(slots=True, frozen=True)
-class _TextEffect:
+class TextEffect:
     """A text document's new content, derived from the content it replaces."""
 
     target: Location
@@ -97,7 +97,7 @@ class _TextEffect:
 
 
 @dataclass(slots=True, frozen=True)
-class _UploadEffect:
+class UploadEffect:
     """An upload's bytes landing as an entry at *target*."""
 
     upload: Upload
@@ -110,39 +110,39 @@ class _UploadEffect:
     """What lies at its files before the changeset, so a change made meanwhile shows."""
     replacing: bool
     """Whether it replaces an entry in place, whose stale asset rows then go."""
-    superseded: _Unit | None
+    superseded: Unit | None
     """The entry it overwrites by deleting it first, since that has files the upload has not."""
 
 
 @dataclass(slots=True, frozen=True)
-class _Vacate:
+class Vacate:
     """A unit that leaves its place, landing at *destination* or deleted."""
 
-    unit: _Unit
-    destination: _Unit | None
+    unit: Unit
+    destination: Unit | None
 
 
 @dataclass(slots=True, frozen=True)
-class _MakeDir:
+class MakeDir:
     target: Location
 
 
-type _Effect = _TextEffect | _UploadEffect | _Vacate | _MakeDir
+type _Effect = TextEffect | UploadEffect | Vacate | MakeDir
 
 
-def _vacate_of(effect: _Effect) -> _Vacate | None:
+def vacate_of(effect: _Effect) -> Vacate | None:
     """What an item vacates: a move's or a delete's unit, or the entry an upload supersedes."""
     match effect:
-        case _Vacate():
+        case Vacate():
             return effect
-        case _UploadEffect(superseded=_Unit() as unit):
-            return _Vacate(unit, None)
+        case UploadEffect(superseded=Unit() as unit):
+            return Vacate(unit, None)
         case _:
             return None
 
 
 @dataclass(slots=True, frozen=True)
-class _Resolved:
+class Resolved:
     """One validated item: its resolved form, what it does, and its report."""
 
     operation: Item

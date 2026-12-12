@@ -12,15 +12,16 @@ from collections.abc import Mapping, Sequence
 from http import HTTPStatus
 from typing import Any
 
-from exar.tools import Retry
+from exar.errors import Retry
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import Field, ValidationError
 from pydantic.json_schema import models_json_schema
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
 from ..shared.l10n import Localized
+from ..shared.models import ApiModel
 from ..store import AccessDenied
 from ..tools.changes import ChangeRefused
 
@@ -46,7 +47,7 @@ def _invalid_data(title: str) -> Localized[str]:
     return Localized(en=f"Invalid data for {title}", de=f"Ungültige Daten für {title}")
 
 
-class ProblemError(BaseModel):
+class ProblemError(ApiModel, frozen=True):
     """One invalid member of a rejected request."""
 
     detail: str = Field(description="What is wrong with the member")
@@ -59,7 +60,7 @@ class ProblemError(BaseModel):
     )
 
 
-class Problem(BaseModel):
+class Problem(ApiModel, frozen=True):
     """An RFC 9457 problem detail, the body of every error response."""
 
     type: str = Field(

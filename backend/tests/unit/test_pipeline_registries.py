@@ -8,7 +8,8 @@ from importlib.util import find_spec
 from typing import Any
 
 import pytest
-from exar.ingest import Chunk, Offloaded, RecursiveChunker
+from exar.ingest import Offloaded, RecursiveChunker, Registry
+from exar.typing import Chunk
 from pydantic import SecretStr
 
 from hivegent import pipelines
@@ -76,7 +77,7 @@ def test_the_boot_refuses_an_unavailable_pipeline_it_configures(
     missing = replace(
         pipelines.CHUNKERS["recursive"], dependencies=("hivegent_missing",)
     )
-    monkeypatch.setattr(pipelines, "CHUNKERS", {"recursive": missing})
+    monkeypatch.setattr(pipelines, "CHUNKERS", Registry({"recursive": missing}))
     configure(chunking={"pipelines": {"recursive": {}}})
 
     with pytest.raises(ValueError, match="not available"):
@@ -105,18 +106,22 @@ async def test_fetching_prepares_each_local_installed_pipeline_with_its_options(
         pipelines.CHUNKERS["recursive"],
         build=lambda options, host: _Recorded(options, prepared),
     )
-    monkeypatch.setattr(pipelines, "CONVERTERS", {})
+    monkeypatch.setattr(pipelines, "CONVERTERS", Registry())
     monkeypatch.setattr(
         pipelines,
         "CHUNKERS",
-        {
-            "local": local,
-            "missing": replace(local, dependencies=("hivegent_missing",)),
-            # Its condition would import the LLM clients, so it is never asked.
-            "remote": replace(
-                local, remote=True, requires=lambda: pytest.fail("asked a remote one")
-            ),
-        },
+        Registry(
+            {
+                "local": local,
+                "missing": replace(local, dependencies=("hivegent_missing",)),
+                # Its condition would import the LLM clients, so it is never asked.
+                "remote": replace(
+                    local,
+                    remote=True,
+                    requires=lambda: pytest.fail("asked a remote one"),
+                ),
+            }
+        ),
     )
     configure(chunking={"pipelines": {"local": {"size": 512}}})
 
@@ -164,7 +169,7 @@ def test_docling_extensions_are_upstream_formats() -> None:
 
     from hivegent.pipelines.formats import DOCLING_EXTENSIONS
 
-    # Casefolded, as match_file_extension lowercases and upstream spells some in mixed case (".Rmd").
+    # Casefolded, as match_extension lowercases and upstream spells some in mixed case (".Rmd").
     upstream = {
         f".{extension}".casefold()
         for extensions in FormatToExtensions.values()

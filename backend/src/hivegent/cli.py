@@ -4,12 +4,13 @@ It acts on the configured data directory and database directly, with the
 privileges of the host it runs on, and never over HTTP.
 """
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
+import anyio
+import anyio.to_thread
 import typer
 
 from .config import sanitize_user_id
@@ -59,16 +60,17 @@ def fetch() -> None:
     no data, and it reads only the model settings, so it runs without access
     to either and without the secrets of the rest, as the NixOS module does.
     """
+    from .aio import both
     from .local_models import prepare_local_models
     from .pipelines import prepare_pipelines, shutdown_pools
 
     async def run() -> None:
         try:
-            _ = await asyncio.gather(prepare_pipelines(), prepare_local_models())
+            _ = await both(prepare_pipelines(), prepare_local_models())
         finally:
             shutdown_pools()
 
-    asyncio.run(run())
+    anyio.run(run)
 
 
 async def _nothing() -> None:
@@ -82,7 +84,7 @@ def _on_host[T](run: Callable[[], Awaitable[T]], *, exclusive: bool = True) -> T
     the data as a start does (:func:`~hivegent.preparation.prepare_data`).
     """
     from .db import engine_lifespan
-    from .db.engine import ServerRunning, no_server_running
+    from .db.engine import ServerRunning, exclusive_storage
     from .preparation import prepare_data
     from .tools.changes import ChangeRefused
 
@@ -91,13 +93,13 @@ def _on_host[T](run: Callable[[], Awaitable[T]], *, exclusive: bool = True) -> T
             if not exclusive:
                 return await run()
 
-            async with no_server_running():
+            async with exclusive_storage():
                 await prepare_data()
 
                 return await run()
 
     try:
-        return asyncio.run(hosted())
+        return anyio.run(hosted)
     except (ServerRunning, ValueError, FileExistsError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
@@ -156,7 +158,7 @@ async def _export(owner: str, output: Path, *, force: bool) -> None:
         FileExistsError: For an existing *output* without *force*.
         ValueError: For an unknown user.
     """
-    from cbrkit.io import atomic_write
+    from exar.helpers import atomic_write
 
     from .db.users import user_exists
     from .server.export import ExportPart, build_export
@@ -171,7 +173,7 @@ async def _export(owner: str, output: Path, *, force: bool) -> None:
         raise ValueError(f"Unknown user: {owner!r}")
 
     with await build_export(user, frozenset(ExportPart)) as spool:
-        await asyncio.to_thread(
+        await anyio.to_thread.run_sync(
             atomic_write, output, iter(lambda: spool.read(1 << 20), b"")
         )
 
@@ -275,7 +277,7 @@ async def _reset(target: ResetTarget, owner: str | None) -> None:
     await delete_all_workspaces()
     # Their mirrors' rows went, so every source syncs afresh into an empty mirror.
     _ = await prune_sources((), keep_held=False)
-    await asyncio.to_thread(remove_path, settings.data_dir / "sources")
+    await anyio.to_thread.run_sync(remove_path, settings.data_dir / "sources")
 
     if target is not ResetTarget.WORKSPACE:
         await reset_conversation_files()
@@ -367,7 +369,7 @@ def _run(factory: str, host: str, port: int, reload: bool) -> None:
         # format instead of uvicorn's own.
         log_config=None,
         timeout_keep_alive=300,
-        # Must stay below the systemd/dinit stop timeout so uvicorn force-closes
+        # Must stay below the stop timeout of systemd and Compose so uvicorn force-closes
         # and runs lifespan teardown before the supervisor resorts to SIGKILL.
         timeout_graceful_shutdown=30,
     )

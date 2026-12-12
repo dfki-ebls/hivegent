@@ -4,7 +4,8 @@ Hivegent kennzeichnet sich in der Chat-Oberfläche und in der ersten Antwort jed
 Wenn die Wasserzeichenfunktion aktiviert ist, markiert Hivegent erzeugte Texte gemäß dem [Verhaltenskodex der Europäischen Kommission](https://ec.europa.eu/newsroom/dae/redirection/document/129555).
 Längere, unveränderte Texte verbessern die Erkennung, aber keine Länge garantiert ein positives Ergebnis.
 Bei weniger als 200 ausgewerteten Tokens ist ein negatives Ergebnis nicht aussagekräftig, und Wiederholungen zählen unter Umständen nur einmal.
-Exportierte Unterhaltungen enthalten eine signierte Angabe, dass sie KI-generierte Texte enthalten.
+Exportierte Unterhaltungen enthalten eine signierte Angabe, die die von Hivegent erzeugten Nachrichten mit ihrem Digest, ihrer Position und der Nachricht, auf die sie antworten, auflistet und an die Kennung der Unterhaltung bindet.
+Importierte Nachrichten werden nie aufgelistet, da Hivegent sie nicht selbst erzeugt hat, und ein Export ohne erzeugte Nachricht enthält keine Angabe.
 
 ## Text prüfen
 

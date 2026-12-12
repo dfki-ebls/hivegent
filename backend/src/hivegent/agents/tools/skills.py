@@ -22,15 +22,19 @@ invocation is left out of the catalog and refused by ``load_skill``, and one
 that is not user-invocable is never invoked by a prompt.
 """
 
-import asyncio
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 
+import anyio
+import anyio.to_thread
+from exar.helpers import gather
 from exar.pydantic_ai import Read, ToolNote, latest_read
 from exar.tools import effect
+from exar.typing import Tool
 from pydantic import Field
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.messages import (
@@ -51,7 +55,6 @@ from ...db.conversations import (
 from ...shared.skills import SKILL_FILE
 from ...skills import Skill, catalog, resolve_skill, scope_author
 from ...store import User
-from ...tools.base import ToolFunc
 from ...tools.python import is_python_script
 from ..common import AgentTools, UserDeps
 from .python import check_skill_script
@@ -136,7 +139,9 @@ async def _describe(skill: Skill, file: str) -> str:
     canonical = f"{skill.path}/{file}"
 
     try:
-        source = await asyncio.to_thread((skill.folder / file).read_text, "utf-8")
+        source = await anyio.to_thread.run_sync(
+            (skill.folder / file).read_text, "utf-8"
+        )
     except (OSError, UnicodeDecodeError) as exc:
         return f"- {file}: unreadable, {exc}"
 
@@ -167,10 +172,8 @@ async def _render_skill(skill: Skill, arguments: str | None = None) -> str:
         # A function, so a backslash in the arguments is no group reference.
         body = _ARGUMENTS.sub(lambda _: arguments, body)
 
-    files = await asyncio.to_thread(_files, skill.folder)
-    lines = list(
-        await asyncio.gather(*(_describe(skill, file) for file in files[:_MAX_FILES]))
-    )
+    files = await anyio.to_thread.run_sync(_files, skill.folder)
+    lines = await gather(partial(_describe, skill), files[:_MAX_FILES])
 
     if len(files) > _MAX_FILES:
         lines.append(f"- and {len(files) - _MAX_FILES} more files")
@@ -224,7 +227,7 @@ async def load_skill(ctx: RunContext[UserDeps], name: SkillNameArg = None) -> st
 
     Load a skill whose description matches the task before working on it.
     """
-    skills = await asyncio.to_thread(_loadable, ctx.deps.user)
+    skills = await anyio.to_thread.run_sync(_loadable, ctx.deps.user)
 
     if name is None:
         return render_catalog(skills)
@@ -238,10 +241,10 @@ async def read_skill_file(
 ) -> str:
     """Read a text file of a skill, one its instructions refer to."""
     # The files of a skill only the user may invoke are open once it loaded.
-    skills = await asyncio.to_thread(catalog, ctx.deps.user)
+    skills = await anyio.to_thread.run_sync(catalog, ctx.deps.user)
     loaded = _resolved(skills, _loaded(post_compaction_window(ctx.messages)))
     skill = _named([s for s in skills if s.model_invocable or s.ref in loaded], name)
-    path = await asyncio.to_thread(skill.file, file)
+    path = await anyio.to_thread.run_sync(skill.file, file)
 
     if path is None:
         raise ModelRetry(
@@ -249,12 +252,12 @@ async def read_skill_file(
         )
 
     try:
-        return await asyncio.to_thread(path.read_text, "utf-8")
+        return await anyio.to_thread.run_sync(path.read_text, "utf-8")
     except UnicodeDecodeError:
         raise ModelRetry(f"{skill.path}/{file} is no text file.") from None
 
 
-def skills_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
+def skills_tools(ctx: RunContext[UserDeps]) -> list[Tool]:
     """The tools that load skills and read their files, the same for every run."""
     return [load_skill, read_skill_file]
 
@@ -355,7 +358,7 @@ async def _skills_reads(
     The invoked skill is reported whether or not the window loaded it, since
     its arguments may differ, and the note skips it where they do not.
     """
-    skills = await asyncio.to_thread(catalog, ctx.deps.user)
+    skills = await anyio.to_thread.run_sync(catalog, ctx.deps.user)
     listing = render_catalog([skill for skill in skills if skill.model_invocable])
     shown = latest_read(window, load_skill.__name__)
     previous = post_compaction_window(ctx.messages[: len(ctx.messages) - len(window)])

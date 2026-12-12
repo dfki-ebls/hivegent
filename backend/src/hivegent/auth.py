@@ -1,6 +1,5 @@
 """OIDC authentication and JWT validation."""
 
-import asyncio
 import logging
 import time
 from collections.abc import (
@@ -20,7 +19,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
+import anyio
 import httpx2
+from exar.helpers import task_group
 from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastmcp.server.auth.oidc_proxy import OIDCConfiguration
@@ -43,7 +44,6 @@ from .db.groups import list_group_ids
 from .http_client import get_trusted_http_client
 from .security import OperatorUrl, UnsafeUrlError, origin
 from .shared.l10n import Localized
-from .shared.tasks import cancel_and_drain
 from .store import AccessDenied, User
 
 __all__ = [
@@ -86,7 +86,7 @@ class Clock:
     async def until(self, at: float) -> None:
         """Return once the UNIX time *at* passed."""
         while (remaining := at - self.now()) > 0:
-            await asyncio.sleep(remaining)
+            await anyio.sleep(remaining)
 
 
 clock = Clock()
@@ -255,7 +255,7 @@ class _SingleFlightCache[T]:
         self._value: T | None = None
         self._fetched: float = 0
         self._attempted: float = 0
-        self._lock = asyncio.Lock()
+        self._lock = anyio.Lock()
 
     def _usable(self, now: float) -> T | None:
         """The cached value while it is younger than the maximum age."""
@@ -313,7 +313,7 @@ class _Keys:
     """The issuer's key set and the algorithms its tokens may be signed with."""
 
     key_set: KeySet
-    algorithms: list[str]
+    algorithms: Sequence[str]
     issuer: str
     """The discovery document's exact issuer, which every token's ``iss`` must equal."""
 
@@ -342,19 +342,9 @@ class JWKSFetcher:
     serves the cached keys instead of failing authenticated requests.
     Key-rotation safety is preserved by the kid-miss force-refresh path in
     :func:`authenticate`.
-
-    Args:
-        issuer: The configured issuer, ``None`` while there is none.
-        client: The client reaching an operator URL.
     """
 
-    def __init__(
-        self,
-        issuer: Callable[[], OperatorUrl | None] = lambda: settings.auth.issuer,
-        client: Callable[[OperatorUrl], httpx2.AsyncClient] = get_trusted_http_client,
-    ) -> None:
-        self._issuer = issuer
-        self._client = client
+    def __init__(self) -> None:
         self._keys = _SingleFlightCache[_Keys]("JWKS")
 
     async def _fetch(self) -> _Keys:
@@ -364,12 +354,12 @@ class JWKSFetcher:
             HTTPException: 503 on transport failure, 500 on a malformed or
                 foreign document or key set.
         """
-        issuer = self._issuer()
+        issuer = settings.auth.issuer
 
         if issuer is None:
             raise _misconfigured("OIDC issuer not configured")
 
-        http = self._client(issuer)
+        http = get_trusted_http_client(issuer)
         config = await fetch_oidc_configuration(issuer, http)
 
         try:
@@ -904,7 +894,7 @@ class Lease:
         """Return once the lease lapsed, never while it has no expiry."""
         while (at := self.expires_at) is None or not _lapsed(at):
             if at is None:
-                await asyncio.get_running_loop().create_future()
+                await anyio.sleep_forever()
             else:
                 await clock.until(at)
 
@@ -955,31 +945,34 @@ async def until_expiry[T](
 
         return
 
-    expiry = asyncio.ensure_future(clock.until(expires_at))
+    # Read in this task, so the read has settled whenever the stream ends.
+    while (read := await _next_before(events, expires_at)) is not None:
+        yield read[0]
 
-    try:
-        while True:
-            pending = asyncio.ensure_future(anext(events))
 
-            try:
-                _ = await asyncio.wait(
-                    {pending, expiry}, return_when=asyncio.FIRST_COMPLETED
-                )
-            finally:
-                # Settled before leaving, since closing *events* fails while a read runs.
-                await cancel_and_drain(pending)
+async def _next_before[T](events: AsyncIterator[T], at: float) -> tuple[T] | None:
+    """The next of *events*, None once they ended or the UNIX time *at* passed first."""
+    # A buffered read returns before the watcher below ever runs.
+    if _lapsed(at):
+        return None
 
-            if expiry.done() or pending.cancelled():
-                return
+    async with task_group() as group:
+        _ = group.start_soon(_cancel_at, group.cancel_scope, at)
 
-            try:
-                event = pending.result()
-            except StopAsyncIteration:
-                return
+        try:
+            return (await anext(events),)
+        except StopAsyncIteration:
+            return None
+        finally:
+            group.cancel()
 
-            yield event
-    finally:
-        _ = expiry.cancel()
+    return None
+
+
+async def _cancel_at(scope: anyio.CancelScope, at: float) -> None:
+    """Cancel *scope* once the UNIX time *at* passed."""
+    await clock.until(at)
+    scope.cancel()
 
 
 type CurrentPrincipal = Annotated[User, Depends(get_current_principal)]

@@ -8,10 +8,11 @@ asset.  So a description is size-capped, indexed, and announced as every
 other change, and refused once its asset is gone.
 """
 
-import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 
+import anyio
+import anyio.to_thread
 from exar.ingest import contexts as occurrences
 from exar.text import decode
 
@@ -25,7 +26,7 @@ from ..tools.changes import ChangeRefused, Changeset, Delete, Write
 from ..tools.entries import Part, asset_ref_for, stem_path_from_reference
 from ..types import AssetEntry
 from .changeset import apply_changeset, plan_changeset
-from .describe import _build_image_description
+from .describe import build_image_description
 from .operations import Location, Root
 
 __all__ = [
@@ -171,9 +172,9 @@ async def generate_asset_description(
     asset = _resolve_asset(store, safe, asset_name)
     location = Location(Root.of(store), asset.description_path)
     await plan_changeset(Changeset((Write(location, ""),)), host=True)
-    content, contexts = await asyncio.to_thread(_vision_input, asset, safe)
+    content, contexts = await anyio.to_thread.run_sync(_vision_input, asset, safe)
     media_type = guess_image_media_type(asset.name) or ""
-    description = await _build_image_description(
+    description = await build_image_description(
         asset.name, content, media_type, contexts
     )
 

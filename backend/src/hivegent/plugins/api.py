@@ -9,10 +9,10 @@ that Hivegent or another plugin already takes.
 Everything here is Hivegent's own, from the self-contained ``tools`` package
 and ``shared``, so a plugin depends on no app internals.
 A plugin imports exar and cbrkit directly, at the versions Hivegent ships.
-A tool is a plain typed async function that declares its effect with
-``exar.tools.effect`` and raises ``exar.tools.Retry`` for input the model can fix.
+A tool is an ``exar.typing.Tool``, a plain typed function that declares its effect with
+``exar.tools.effect`` and raises ``exar.errors.Retry`` for input the model can fix.
 A converter or chunker is a ``Pipeline``, an exar parser or chunker built by
-``exar.ingest.offloaded`` or any async callable of the same signature.
+``exar.ingest.offloaded`` or any callable of the same signature, synchronous or asynchronous.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -21,12 +21,12 @@ from pathlib import Path
 from typing import Protocol
 
 import httpx2
+from exar.typing import Tool
 from pydantic import BaseModel
 
 from ..shared.connectors import Connector, Delta, RemoteItem
 from ..shared.l10n import Localized
 from ..shared.pipeline_registry import ChunkerPipeline, ConverterPipeline, Pipeline
-from ..tools.base import ToolFunc
 
 __all__ = [
     "ChunkerPipeline",
@@ -42,7 +42,6 @@ __all__ = [
     "PluginFactory",
     "RemoteItem",
     "SourceHost",
-    "ToolFunc",
 ]
 
 
@@ -85,7 +84,7 @@ class Feature:
     """
 
     id: str
-    tools: Sequence[ToolFunc]
+    tools: Sequence[Tool]
     instructions: Localized[str] | None = None
     """Kept in the cached prefix while the feature is offered."""
 

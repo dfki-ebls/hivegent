@@ -2,6 +2,7 @@
 
 import pytest
 from fastapi import FastAPI
+from fastapi.params import Depends
 from fastapi.routing import APIRoute
 
 from hivegent.auth import get_current_principal, get_current_user
@@ -51,13 +52,21 @@ def test_only_the_listed_routes_are_public() -> None:
     public_paths = {r.path for r in public_router.routes if isinstance(r, APIRoute)}
     assert public_paths == PUBLIC_PATHS
 
-    api_dependencies = {depends.dependency for depends in api_router.dependencies}
+    api_dependencies = {
+        depends.dependency
+        for depends in api_router.dependencies
+        if isinstance(depends, Depends)
+    }
     assert get_current_principal in api_dependencies
 
 
 def test_a_service_principal_reaches_only_running_and_following_a_turn() -> None:
     """Every router sits behind ``get_current_user`` but the one holding the turn routes."""
-    people = {depends.dependency for depends in people_router.dependencies}
+    people = {
+        depends.dependency
+        for depends in people_router.dependencies
+        if isinstance(depends, Depends)
+    }
     assert get_current_user in people
 
     assert [

@@ -1,10 +1,11 @@
 """The agent's tools served over MCP, from a client's side of the connection."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from exar.mcp import Confirmations, server
+from exar.policy import allow_all
 from exar.tools import effect
 from fastmcp import Client, FastMCP
 from fastmcp.client.elicitation import ElicitRequestParams
@@ -13,13 +14,12 @@ from fastmcp.server.auth import AccessToken
 from mcp.types import ContentBlock, TextContent
 from pydantic_ai import ModelRetry
 
-from hivegent.agents import capabilities
-from hivegent.agents.approval import APPROVED_CHANGES, changes_digest
-from hivegent.agents.capabilities import Feature
+from hivegent.agents import UserDeps, capabilities
+from hivegent.agents.capabilities import invoke_agent_tool
 from hivegent.mcp import adapter
 from hivegent.plugins import api
 from hivegent.store import User
-from hivegent.tools.changes import Changeset
+from hivegent.tools.changes import Changeset, WriteApproval
 from hivegent.workspace import Gateway
 from tests.conftest import Configure
 
@@ -35,10 +35,8 @@ def user(data_dir: Path) -> User:
     return user
 
 
-def _served(
-    user: User, features: Iterable[Feature] = adapter.SERVED_FEATURES
-) -> FastMCP:
-    """The tools of *features*, every call made as *user*."""
+def _served(user: User) -> FastMCP:
+    """The served tools, every call made as *user*."""
 
     async def caller(_token: AccessToken | None) -> User:
         return user
@@ -46,19 +44,32 @@ def _served(
     confirmations = Confirmations(key=b"test")
 
     return server(
-        adapter.agent_tools(caller, confirmations, features),
+        adapter.agent_tools(caller, confirmations),
         name="probe",
-        policy=adapter.POLICY,
+        policy=allow_all,
         confirmations=confirmations,
     )
 
 
 @pytest.fixture()
-def applied(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+def approvals() -> list[WriteApproval | None]:
+    """The approval of every changeset the gateway committed."""
+    return []
+
+
+@pytest.fixture()
+def applied(
+    monkeypatch: pytest.MonkeyPatch, approvals: list[WriteApproval | None]
+) -> list[str]:
     """The locations of every changeset the gateway committed, which commits none for real."""
     locations: list[str] = []
 
-    async def commit(_gateway: Gateway, changeset: Changeset[str]) -> str:
+    async def commit(
+        _gateway: Gateway,
+        changeset: Changeset[str],
+        approval: WriteApproval | None = None,
+    ) -> str:
+        approvals.append(approval)
         locations.extend(changeset.locations)
 
         return "written"
@@ -93,7 +104,7 @@ async def test_a_read_tool_runs_as_the_agent_s_and_tmp_is_out_of_reach(
 
 
 async def test_a_write_asks_then_applies_on_the_confirmed_retry(
-    user: User, applied: list[str]
+    user: User, applied: list[str], approvals: list[WriteApproval | None]
 ) -> None:
     asked: list[str] = []
 
@@ -114,6 +125,9 @@ async def test_a_write_asks_then_applies_on_the_confirmed_retry(
 
     assert applied == ["~/report.md"]
     assert "- create ~/report.md" in asked[1] and "+hello" in asked[1]
+    (approval,) = approvals
+    assert approval is not None
+    assert f"Fingerprint: {approval.fingerprint}" in asked[1]
     assert _text(result.content) == "written"
 
 
@@ -134,28 +148,31 @@ async def test_a_withheld_or_sandbox_only_tool_is_not_listed(
 
     if setting == "disabled":
         with pytest.raises(KeyError):
-            await adapter.invoke_agent_tool(tool, {"pattern": "x"}, adapter._deps(user))
+            await invoke_agent_tool(
+                tool,
+                {"pattern": "x"},
+                await UserDeps(user=user, mode="interactive").with_roots(),
+            )
 
 
-async def test_an_approval_holds_only_for_the_changes_it_was_given_for(
+async def test_a_write_refuses_to_run_without_a_bound_approval(
     user: User, applied: list[str]
 ) -> None:
     args = {"file_path": "~/report.md", "content": "hello"}
 
-    with pytest.raises(ModelRetry, match="no longer the ones the user approved"):
-        await adapter.invoke_agent_tool(
+    with pytest.raises(ModelRetry, match="fresh review"):
+        await invoke_agent_tool(
             "write_document",
             args,
-            adapter._deps(user),
+            await UserDeps(user=user, mode="interactive").with_roots(),
             approved=True,
-            metadata={APPROVED_CHANGES: changes_digest(None)},
         )
 
     assert applied == []
 
 
 async def test_a_plugin_tool_is_served_with_the_hints_of_its_effect(
-    user: User,
+    user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @effect("execute")
     async def lookup_send(term: str) -> str:
@@ -165,7 +182,8 @@ async def test_a_plugin_tool_is_served_with_the_hints_of_its_effect(
     feature = capabilities._plugin_feature(
         "lookup", api.Feature(id="lookup", tools=[lookup_send])
     )
-    app = _served(user, (feature,))
+    monkeypatch.setattr(adapter, "SERVED_FEATURES", (feature,))
+    app = _served(user)
 
     (tool,) = await app.list_tools()
 

@@ -14,11 +14,8 @@ pydantic-ai exposes to the run as ``RunContext.tool_call_metadata``, and
 of the stored result, so the model reads it on the continuation and on every
 later turn that replays the history.
 
-Every caller binds an approval to the changeset the user was shown, the chat
-by the metadata its paused call stored and MCP by the summary it confirmed:
-it hands the call the :func:`changes_digest` of that summary under
-:data:`APPROVED_CHANGES`, and the write gate refuses a call whose changes have
-since become different ones (:func:`approved_changes`), so the model asks again.
+Chat and MCP carry the workspace approval back in trusted tool call metadata.
+The commit consumes it and compares its fingerprint under the workspace locks.
 
 Not ``ToolReturn.content``: pydantic-ai sends that as a separate
 ``UserPromptPart``, which would be stored as a user turn nobody typed and
@@ -27,13 +24,14 @@ the `ToolOutputLimits` of pydantic-ai-harness bounded it, which
 :meth:`ApprovalNotes.get_ordering` declares.
 """
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from time import time
 from typing import Any, NoReturn
+from uuid import uuid4
 
-from exar.memory import digest
 from exar.pydantic_ai.guards import with_note
+from pydantic import TypeAdapter, ValidationError
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.exceptions import ApprovalRequired
 from pydantic_ai.messages import ToolCallPart
@@ -41,16 +39,16 @@ from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai_harness import ToolOutputLimits
 from pydantic_core import to_jsonable_python
 
-from ..tools.changes import ChangesetSummary
+from ..tools.changes import ChangesetSummary, WriteApproval
 
 __all__ = [
     "APPROVAL_NOTE",
     "APPROVED_CHANGES",
     "ApprovalNotes",
+    "approval_metadata",
     "approval_note_text",
     "approved_changes",
     "ask",
-    "changes_digest",
 ]
 
 APPROVAL_NOTE = "approval_note"
@@ -58,32 +56,43 @@ APPROVAL_NOTE = "approval_note"
 
 
 APPROVED_CHANGES = "approved_changes"
-"""The key of the :func:`changes_digest` of the changeset the user approved, in the metadata of an approved call."""
+"""The workspace approval in the metadata of an approved call."""
+
+_APPROVAL = TypeAdapter(WriteApproval)
+_APPROVAL_SECONDS = 24 * 60 * 60
 
 
-def changes_digest(summary: ChangesetSummary | Mapping[str, Any] | None) -> str:
-    """The digest of the changeset *summary* a user approves, ``None`` digested too.
+def approval_metadata(metadata: object) -> dict[str, object]:
+    """Carry the workspace approval from the original question into its reply."""
+    if isinstance(metadata, Mapping) and APPROVED_CHANGES in metadata:
+        return {APPROVED_CHANGES: metadata[APPROVED_CHANGES]}
 
-    The summary as a call asked with it or as its JSON came back from storage,
-    whose keys may be reordered, digests alike.
-
-    >>> changes_digest({"a": 1, "b": [2]}) == changes_digest({"b": [2], "a": 1})
-    True
-    """
-    return digest(json.dumps(to_jsonable_python(summary), sort_keys=True))
+    return {}
 
 
-def approved_changes(ctx: RunContext[Any]) -> str | None:
-    """The digest of the changes the approval of the call of *ctx* is bound to, ``None`` for an unbound one."""
+def approved_changes[D](ctx: RunContext[D]) -> WriteApproval | None:
+    """Read the workspace approval carried by this approved tool call."""
     metadata = ctx.tool_call_metadata
-    digest = metadata.get(APPROVED_CHANGES) if isinstance(metadata, dict) else None
 
-    return digest if isinstance(digest, str) else None
+    if not ctx.tool_call_approved or not isinstance(metadata, Mapping):
+        return None
+
+    try:
+        approval = _APPROVAL.validate_python(metadata.get(APPROVED_CHANGES))
+    except ValidationError:
+        return None
+
+    return approval if approval.expires_at > time() else None
 
 
-def ask(summary: ChangesetSummary | None = None) -> NoReturn:
+def ask(summary: ChangesetSummary) -> NoReturn:
     """Wait for the user's answer, showing the changeset *summary* where there is one."""
-    raise ApprovalRequired(None if summary is None else to_jsonable_python(summary))
+    approval = WriteApproval(
+        uuid4(), int(time()) + _APPROVAL_SECONDS, summary.fingerprint
+    )
+    raise ApprovalRequired(
+        {**to_jsonable_python(summary), APPROVED_CHANGES: to_jsonable_python(approval)}
+    )
 
 
 def approval_note_text(note: str) -> str:

@@ -3,15 +3,15 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from ..metadata import DocumentMetadata
+from ..shared.models import ApiModel
 
 __all__ = [
     "AssetEntry",
     "AssetListResponse",
     "CollectionCompleteEvent",
-    "CollectionProgressEvent",
     "DirectoryEntry",
     "DirectoryTreeResponse",
     "DocumentChunksResponse",
@@ -24,7 +24,7 @@ __all__ = [
 ]
 
 
-class AssetEntry(BaseModel):
+class AssetEntry(ApiModel, frozen=True):
     """Information about a single file in a document's assets directory."""
 
     name: str = Field(description="Path relative to the assets directory")
@@ -44,27 +44,27 @@ class AssetEntry(BaseModel):
     )
 
 
-class AssetListResponse(BaseModel):
+class AssetListResponse(ApiModel, frozen=True):
     """Response for listing a document's assets."""
 
     assets: list[AssetEntry] = Field(description="Asset files in the directory")
     assets_dir: str = Field(description="Workspace-relative assets directory path")
 
 
-class UpdateAssetDescriptionRequest(BaseModel):
+class UpdateAssetDescriptionRequest(ApiModel, frozen=True):
     """Request to update an asset's companion .md description."""
 
     asset_name: str = Field(description="Path of the asset within its assets directory")
     content: str = Field(description="New content for the .md description file")
 
 
-class GenerateAssetDescriptionRequest(BaseModel):
+class GenerateAssetDescriptionRequest(ApiModel, frozen=True):
     """Request to generate an asset's companion .md description with the vision model."""
 
     asset_name: str = Field(description="Path of the asset within its assets directory")
 
 
-class DocumentLineCountsResponse(BaseModel):
+class DocumentLineCountsResponse(ApiModel, frozen=True):
     """Batch document line counts, keyed by the requested workspace path."""
 
     line_counts: dict[str, int] = Field(
@@ -72,7 +72,7 @@ class DocumentLineCountsResponse(BaseModel):
     )
 
 
-class WriteDocumentRequest(BaseModel):
+class WriteDocumentRequest(ApiModel, frozen=True):
     """Request to write a text document, replacing it or creating it fresh."""
 
     content: str = Field(description="New full content for the document")
@@ -82,7 +82,7 @@ class WriteDocumentRequest(BaseModel):
     )
 
 
-class DirectoryEntry(BaseModel):
+class DirectoryEntry(ApiModel, frozen=True):
     """A logical file or directory entry in the document tree."""
 
     type: Literal["file", "directory"]
@@ -119,7 +119,7 @@ class DirectoryEntry(BaseModel):
     )
 
 
-class DocumentChunksResponse(DocumentMetadata):
+class DocumentChunksResponse(DocumentMetadata, frozen=True):
     """A processed entry with whether its original may be a case base."""
 
     case_base_candidate: bool = Field(
@@ -128,7 +128,7 @@ class DocumentChunksResponse(DocumentMetadata):
     )
 
 
-class DirectoryTreeResponse(BaseModel):
+class DirectoryTreeResponse(ApiModel, frozen=True):
     """Response for the directory tree endpoint."""
 
     root: DirectoryEntry
@@ -136,22 +136,15 @@ class DirectoryTreeResponse(BaseModel):
     total_directories: int = Field(description="Total number of directories")
 
 
-class FailedFile(BaseModel):
+class FailedFile(ApiModel, frozen=True):
     """A collection member that was skipped or failed, with a short reason."""
 
     path: str = Field(description="Workspace-relative path of the file")
     reason: str = Field(description="Why the file was not imported")
 
 
-class CollectionProgressEvent(BaseModel):
-    """Progress event yielded per file while a collection job runs."""
-
-    current: int = Field(description="Number of files processed so far")
-    total: int = Field(description="Total number of files to process")
-
-
-class CollectionCompleteEvent(BaseModel):
-    """Terminal event summarizing a finished collection import."""
+class CollectionCompleteEvent(ApiModel, frozen=True):
+    """The summary of a finished collection import."""
 
     markdown_files: int = Field(description="Number of markdown files uploaded")
     converted_attachments: int = Field(
@@ -164,7 +157,7 @@ class CollectionCompleteEvent(BaseModel):
     message: str = Field(description="Status message")
 
 
-class TmpClearedResponse(BaseModel):
+class TmpClearedResponse(ApiModel, frozen=True):
     """Result of clearing the ``/tmp`` folders of the caller's conversations."""
 
     files_removed: int = Field(description="Number of temporary files deleted")

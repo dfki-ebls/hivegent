@@ -12,7 +12,6 @@ and a folder deeper than `max_depth` fail the listing.
 A file is read up to `max_file_size_bytes`, refused beyond it.
 """
 
-import asyncio
 import logging
 import os
 from dataclasses import dataclass
@@ -20,6 +19,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
+import anyio
+import anyio.to_thread
 from pydantic import AfterValidator
 
 from ..plugins.api import SourceHost
@@ -37,7 +38,7 @@ def _absolute(path: Path) -> Path:
     return path
 
 
-class LocalOptions(ConnectorOptions):
+class LocalOptions(ConnectorOptions, frozen=True):
     """The options of a local source."""
 
     path: Annotated[Path, AfterValidator(_absolute)]
@@ -111,7 +112,7 @@ class Local:
             OSError: If the root cannot be listed.
             ValueError: If the root is no mount point it must be, or a folder lies deeper than `max_depth`.
         """
-        return await asyncio.to_thread(self._walk)
+        return await anyio.to_thread.run_sync(self._walk, abandon_on_cancel=True)
 
     async def read(self, item: RemoteItem, /) -> bytes:
         """The content of a file, read up to `max_file_size_bytes`.
@@ -120,8 +121,8 @@ class Local:
             OSError: If the file is missing, a symlink, below one, or no regular file.
             ValueError: If the file exceeds `max_file_size_bytes`.
         """
-        return await asyncio.to_thread(
-            self.options.read_file, self.options.path, item.path
+        return await anyio.to_thread.run_sync(
+            self.options.read_file, self.options.path, item.path, abandon_on_cancel=True
         )
 
 

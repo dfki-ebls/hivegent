@@ -9,10 +9,11 @@ so the caller writes no sidecar rather than one that only repeats the file name.
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 
+from exar.helpers import run_in_executor
 from exar.ingest import MAX_DIMENSION, MAX_FRAMES, caption, sample_video, visual
 
 from ..llm_config import aux_llm
-from ..media import isolated, source_on_disk
+from ..media import ISOLATED
 from ..pipelines.vision import Vision
 
 __all__: list[str] = []
@@ -56,7 +57,7 @@ async def _describe(
     return f"{description}\n" if description else None
 
 
-async def _build_image_description(
+async def build_image_description(
     filepath: str,
     content: bytes,
     media_type: str,
@@ -75,7 +76,8 @@ async def _build_image_description(
             return ""
 
         budget = _frame_budget(vision)
-        shown = await isolated(
+        shown = await run_in_executor(
+            ISOLATED,
             visual,
             content,
             media_type,
@@ -90,24 +92,24 @@ async def _build_image_description(
     return await _describe(filepath, "Image", describe)
 
 
-async def _build_video_description(
+async def build_video_description(
     filepath: str,
     content: bytes,
     contexts: Sequence[str],
 ) -> str | None:
     """Generate markdown describing a video from sampled frames, ``None`` without one.
 
-    The decoder reads a temp copy, written only once a model is there to see its frames.
+    The decoder reads the bytes from memory, only once a model is there to see its frames.
     """
 
     async def describe(vision: Vision) -> str:
-        with source_on_disk(filepath, content) as full_path:
-            sample = await isolated(
-                sample_video,
-                full_path,
-                max_frames=_frame_budget(vision),
-                max_dimension=MAX_DIMENSION,
-            )
+        sample = await run_in_executor(
+            ISOLATED,
+            sample_video,
+            content,
+            max_frames=_frame_budget(vision),
+            max_dimension=MAX_DIMENSION,
+        )
 
         return await caption(vision, sample, contexts)
 

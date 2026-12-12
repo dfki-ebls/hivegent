@@ -15,28 +15,19 @@ from collections.abc import (
 )
 from dataclasses import replace
 from typing import assert_never
-from uuid import uuid4
 
+from exar.helpers import new_id
 from exar.pydantic_ai.compaction import is_compaction
 from pydantic import TypeAdapter
 from pydantic_ai.messages import (
-    CapabilityLoadDeltaPart,
-    CapabilityPart,
     CompactionPart,
-    InstructionBaselinePart,
-    InstructionDeltaPart,
     ModelMessage,
     ModelRequest,
     ModelRequestPart,
     ModelResponse,
-    ModelSettingsDeltaPart,
-    RetryFeedbackPart,
-    RetryPromptPart,  # pyright: ignore[reportDeprecated]  # ty: ignore[deprecated]
-    SpeechPart,
-    SystemPromptPart,
-    ToolAvailabilityDeltaPart,
-    ToolReturnPart,
+    ToolCallPart,
     UserPromptPart,
+    sanitize_messages,
 )
 from pydantic_ai.tools import DeferredToolRequests
 from pydantic_ai.ui.vercel_ai import VercelAIEventStream
@@ -58,6 +49,7 @@ from starlette.responses import StreamingResponse
 
 from ...agents.output import DATA_CHUNK_TYPE
 from ...db.conversations import is_hidden, is_prompt, is_user_request
+from ...db.conversations.messages import MESSAGE_METADATA_KEY
 from ..turns import (
     IMPORTED_CALL_CLOSED,
     close_orphan_tool_calls,
@@ -70,7 +62,7 @@ from .adapter import (
     SDK_VERSION,
     TASK_REPORT_CHUNK_TYPE,
     ChatAdapter,
-    _awaiting_approval,
+    awaiting_approval,
     task_reports,
 )
 
@@ -125,7 +117,7 @@ def _attach_approvals(
 
 
 # What a call that streamed as available input carries.
-_STREAMED_CALL_FIELDS: set[str] = {
+_STREAMED_CALL_FIELDS = {
     "type",
     "tool_name",
     "tool_call_id",
@@ -208,36 +200,35 @@ def _is_shown(part: ModelRequestPart) -> bool:
     A subagent's report or question delivered as a prompt is addressed to the
     model, not typed by the user, so a report shows in the reply that reads it
     (:func:`_segments`) rather than as a prompt.
-    Retry feedback, the deltas, and capability parts are run state addressed
-    to the model, and the adapter would dump each as a message of its own
-    between two responses of one turn, which then no longer folds into the
-    message it streamed as.  The
-    deltas dump as data parts :data:`CLIENT_DATA_TYPES` withholds too, and are
-    listed so that a part kind a pydantic-ai update adds fails type checking
-    until it is decided.
+    Every other part, retry feedback, the deltas, and capability parts, is run
+    state addressed to the model, and the adapter would dump each as a message
+    of its own between two responses of one turn, which then no longer folds
+    into the message it streamed as.  The deltas dump as data parts
+    :data:`CLIENT_DATA_TYPES` withholds too, and are listed so that a part kind a
+    pydantic-ai update adds fails type checking until it is decided.
     """
-    match part:
-        case UserPromptPart():
-            return is_prompt(part)
+    match part.part_kind:
+        case "user-prompt":
+            return isinstance(part, UserPromptPart) and is_prompt(part)
 
-        case SystemPromptPart() | ToolReturnPart() | CompactionPart():
+        case "system-prompt" | "tool-return" | "compaction":
             return True
 
         case (
-            RetryFeedbackPart()
-            | RetryPromptPart()  # pyright: ignore[reportDeprecated]  # ty: ignore[deprecated]
-            | ToolAvailabilityDeltaPart()
-            | CapabilityLoadDeltaPart()
-            | ModelSettingsDeltaPart()
-            | InstructionDeltaPart()
-            | InstructionBaselinePart()
-            | CapabilityPart()
-            | SpeechPart()
+            "retry-prompt"
+            | "retry-feedback"
+            | "tool-availability-delta"
+            | "capability-load-delta"
+            | "model-settings-delta"
+            | "instruction-delta"
+            | "instruction-baseline"
+            | "capability"
+            | "speech"
         ):
             return False
 
         case _:
-            assert_never(part)
+            assert_never(part.part_kind)
 
 
 def _shown(message: ModelMessage) -> ModelMessage:
@@ -340,7 +331,7 @@ def dump_transcript(
         transcript[-1].parts.extend(reports)
 
     _attach_approvals(transcript, recorded_decisions(messages))
-    _reopen_calls(transcript, _awaiting_approval(pending))
+    _reopen_calls(transcript, awaiting_approval(pending))
 
     return transcript
 
@@ -351,8 +342,9 @@ def load_archived(messages: Sequence[UIMessage]) -> list[ModelMessage]:
     Each message keeps the UI message id it was loaded from, and the steps of a
     reply after its first, which load without one, take the reply's.  A summary loads
     into the request after it, so it is split off as the request a summary is
-    stored as.  A call the transcript still awaited has no paused run to
-    resume, so it is closed.
+    stored as. A call the transcript still awaited is closed on import.
+    The messages are sanitized as a client's are, so a tool result carries no
+    file URL a provider would fetch with the server's access.
     """
     loaded: list[ModelMessage] = []
 
@@ -377,7 +369,7 @@ def load_archived(messages: Sequence[UIMessage]) -> list[ModelMessage]:
         if rest := [p for p in message.parts if not isinstance(p, CompactionPart)]:
             loaded.append(replace(message, parts=rest))
 
-    closed = close_orphan_tool_calls(loaded, IMPORTED_CALL_CLOSED, "failed")
+    closed = _sanitized(close_orphan_tool_calls(loaded, IMPORTED_CALL_CLOSED, "failed"))
     reply: str | None = None
 
     for message in closed:
@@ -386,10 +378,44 @@ def load_archived(messages: Sequence[UIMessage]) -> list[ModelMessage]:
         elif (loaded_id := ui_id(message)) is not None:
             reply = loaded_id
         else:
-            reply = reply or str(uuid4())
+            reply = reply or new_id()
             stamp([message], reply)
 
     return closed
+
+
+def _sanitized(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """*messages* as pydantic-ai's sanitizing leaves them, each under its UI message id.
+
+    A message is sanitized alone, without the id, which sanitizing would warn about
+    and strip with the rest of the reserved metadata.  Every call is answered by
+    now, so none is dropped as unresolved.
+    """
+    answered = {
+        part.tool_call_id
+        for message in messages
+        for part in message.parts
+        if isinstance(part, ToolCallPart)
+    }
+    sanitized: list[ModelMessage] = []
+
+    for message in messages:
+        metadata = {
+            key: value
+            for key, value in (message.metadata or {}).items()
+            if key != MESSAGE_METADATA_KEY
+        }
+        kept = sanitize_messages(
+            [replace(message, metadata=metadata or None)],
+            resolved_tool_call_ids=answered,
+        )
+
+        if (loaded_id := ui_id(message)) is not None:
+            stamp(kept, loaded_id)
+
+        sanitized.extend(kept)
+
+    return sanitized
 
 
 def turn_snapshot(

@@ -113,12 +113,10 @@ class McpSettings(Section):
     """MCP server settings for OIDC authentication.
 
     Setting ``base_url``, the public URL of the ``/mcp`` endpoint, mounts it.
-    ``mode`` selects ``proxy`` (FastMCP proxies the OAuth flow with a
-    pre-registered ``client_id``/``client_secret``, whose id the upstream
-    tokens must name as audience) or ``remote`` (clients register themselves
-    with the upstream via RFC 7591 dynamic client registration, e.g. Rauthy,
-    and FastMCP only verifies JWTs, which must name ``base_url``, the RFC 8707
-    resource, or ``client_id`` when set, as audience).
+    Clients register themselves with the identity provider via RFC 7591
+    dynamic client registration, e.g. Rauthy, and the endpoint only verifies
+    JWTs, which must name ``base_url``, the RFC 8707 resource, or ``client_id``
+    when set, as audience.
     ``output_max_chars`` is the most text one tool return sends a client,
     whose middle is left out past it, or ``None`` to send it whole, since the
     client cannot read the rest from this server's ``/tmp``.
@@ -128,9 +126,7 @@ class McpSettings(Section):
     32 characters, and required to serve ``/mcp``.
     """
 
-    mode: Literal["proxy", "remote"] = "proxy"
     client_id: Annotated[str, Field(min_length=1)] | None = None
-    client_secret: SecretStr | None = None
     confirmation_key: Annotated[SecretStr, Field(min_length=32)] | None = None
     base_url: HttpUrl | None = None
     output_max_chars: int | None = 60_000

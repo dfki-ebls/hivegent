@@ -23,18 +23,19 @@ how the model loads one.  A name is unique only within its scope, so no scope
 can stand in for another's, whoever can see both.
 """
 
-import asyncio
 import io
 import threading
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from uuid import uuid4
 
+import anyio
+import anyio.to_thread
 from cachetools import LRUCache
-from cbrkit.io import atomic_write, durable_rename
+from exar.helpers import atomic_write, durable_rename, new_id
 from exar.memory.mounts import render
+from exar.schema import derive
 from fastapi import HTTPException
 
 from .config import sanitize_document_path, settings
@@ -173,7 +174,7 @@ class LibraryGrant:
 
         match self.store.scope:
             case GroupScope() | UserScope() as scope:
-                object.__setattr__(self, "scope", scope)
+                derive(self, scope=scope)
             case _:
                 raise AccessDenied(_GLOBAL_ONLY.current)
 
@@ -603,7 +604,7 @@ def _staging_root() -> Path:
 
 def _staging() -> Path:
     """A fresh folder on the skills' filesystem, from which a skill moves in whole."""
-    path = _staging_root() / uuid4().hex
+    path = _staging_root() / new_id()
     path.mkdir(parents=True)
 
     return path
@@ -654,7 +655,7 @@ async def _change[T](
     root = library(scope)
 
     async with locked(root):
-        result = await asyncio.to_thread(change, root)
+        result = await anyio.to_thread.run_sync(change, root)
 
     announce_skills_changed(scope)
 
@@ -750,9 +751,9 @@ async def delete_skill(user: User, prefix: str, name: str) -> None:
         return trash(root.path / name)
 
     _, trashed = await _change(user, prefix, trash_skill)
-    await asyncio.to_thread(remove_path, trashed)
+    await anyio.to_thread.run_sync(remove_path, trashed)
 
 
 async def remove_skills_root() -> None:
     """Remove every user's and group's skills, for a factory reset."""
-    await asyncio.to_thread(remove_path, _skills_root())
+    await anyio.to_thread.run_sync(remove_path, _skills_root())

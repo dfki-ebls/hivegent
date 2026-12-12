@@ -36,6 +36,7 @@ async def test_a_stored_first_turn_is_titled_from_its_prompt_and_answer(
     prompt: str | list[BinaryContent],
     claimed: str | None,
     read: list[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     generated: list[list[str]] = []
     set_calls: list[tuple[str, str | None]] = []
@@ -50,17 +51,11 @@ async def test_a_stored_first_turn_is_titled_from_its_prompt_and_answer(
     ) -> None:
         set_calls.append((title, expected_title))
 
+    monkeypatch.setattr(titles, "_generate_title", generate)
+    monkeypatch.setattr(titles, "set_conversation_title", set_title)
     saved = SavedTurn()
     llm = LlmConfig(model="small", provider=PROVIDER)
-    title = partial(
-        titles.title_first_turn,
-        owned("c"),
-        saved,
-        llm,
-        claimed,
-        generate=generate,
-        set_title=set_title,
-    )
+    title = partial(titles.title_first_turn, owned("c"), saved, llm, claimed)
 
     # Nothing is titled before the turn is stored.
     await title()

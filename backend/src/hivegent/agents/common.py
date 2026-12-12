@@ -1,30 +1,29 @@
 """Shared helpers for the agents package."""
 
-import asyncio
 import math
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
 from functools import cache
 from typing import Self, TypedDict, override
 
+import anyio
+import anyio.to_thread
 from exar.agents import RunConfig
 from exar.helpers import get_name
 from exar.memory.mounts import Mount
-from exar.pydantic_ai import toolset
-from exar.tools import translate_retry
+from exar.pydantic_ai import ToolOptions, run_context, toolset
 from exar.tools.web import WebSession
-from exar.typing import Policy
-from pydantic_ai import FunctionToolset, ModelRetry, RunContext
+from exar.typing import JsonEntry, Policy, Tool
+from pydantic_ai import FunctionToolset, RunContext
 from pydantic_ai.capabilities import AbstractCapability, WrapModelRequestHandler
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models import Model, ModelRequestContext
-from pydantic_ai.models.test import TestModel
-from pydantic_ai.tools import ToolDefinition, ToolPrepareFunc
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import DynamicToolset
-from pydantic_ai.usage import RunUsage, UsageLimits
 
+from ..aio import both
 from ..auth import PROBE
 from ..config import model_settings, settings
 from ..db.conversations import OwnedConversation
@@ -38,7 +37,6 @@ from ..tmp import tmp_dir, tmp_root
 from ..tools.base import (
     CommitPolicy,
     SearchPath,
-    ToolFunc,
     mounts_of,
     query_hint,
     resolve_accessible_file,
@@ -52,7 +50,6 @@ __all__ = [
     "SELF_BOUNDED",
     "WINDOW_MAX_CHARS",
     "AgentTools",
-    "ArgsValidator",
     "CompletionRefused",
     "Completions",
     "Hooked",
@@ -61,7 +58,6 @@ __all__ = [
     "ToolFactory",
     "UserDeps",
     "probe_context",
-    "run_context",
     "static_tools",
 ]
 
@@ -100,10 +96,8 @@ class Completions(AbstractCapability[None]):
     max_calls: int = field(
         default_factory=lambda: settings.sandbox.completion_max_calls
     )
-    gate: asyncio.Semaphore = field(
-        default_factory=lambda: asyncio.Semaphore(
-            settings.sandbox.completion_concurrency
-        )
+    gate: anyio.Semaphore = field(
+        default_factory=lambda: anyio.Semaphore(settings.sandbox.completion_concurrency)
     )
     calls: int = 0
     pending: int = 0
@@ -196,10 +190,10 @@ class UserDeps:
     # The roots of :meth:`search_paths` and the skills of :meth:`program_paths` once
     # :meth:`with_roots` resolved them for the run, which listing the folders
     # would otherwise repeat.
-    roots: tuple[SearchPath, ...] | None = None
-    skill_roots: tuple[SearchPath, ...] | None = None
-    # What the run reads the date from, which the date note it appends tells.
-    today: Callable[[], date] = lambda: datetime.now(UTC).date()
+    roots: tuple[SearchPath, ...] | None = field(default=None, compare=False)
+    skill_roots: tuple[SearchPath, ...] | None = field(default=None, compare=False)
+    # The date this turn reports, shared with subagents.
+    today: date = field(default_factory=lambda: datetime.now(UTC).date())
 
     def __post_init__(self) -> None:
         if self.conversation is not None and self.conversation.owner != self.user.id:
@@ -258,9 +252,9 @@ class UserDeps:
 
     async def with_roots(self) -> Self:
         """These deps with the roots of :meth:`search_paths` and :meth:`program_paths` resolved, off the event loop since it lists directories."""
-        roots, skill_roots = await asyncio.gather(
-            asyncio.to_thread(self._resolve_roots),
-            asyncio.to_thread(skill_search_paths, self.user),
+        roots, skill_roots = await both(
+            anyio.to_thread.run_sync(self._resolve_roots),
+            anyio.to_thread.run_sync(skill_search_paths, self.user),
         )
 
         return replace(self, roots=roots, skill_roots=skill_roots)
@@ -394,41 +388,24 @@ SELF_BOUNDED = math.inf
 """The timeout of a tool that bounds itself, which ``None`` would leave to its toolset's."""
 
 
-type ArgsValidator = Callable[..., Awaitable[None]]
-"""Validates the arguments of a tool call, its run context first, raising `exar.tools.Retry` to refuse them."""
-
-
 @dataclass(frozen=True, slots=True)
 class Hooked:
     """A plain tool with pydantic-ai's per-call hooks, which :class:`AgentTools` installs.
 
     Args:
         func: The tool.
-        args_validator: Runs once the arguments validated and before a call is put
-            in front of the user, so it refuses what the tool would refuse or asks per call.
-        prepare: Withholds the tool from a run step.
+        options: Its hooks, such as an argument validator,
+            which refuses what the tool would refuse or asks per call
+            before the call is put in front of the user.
+            :class:`AgentTools` adds the host's metadata.
     """
 
-    func: ToolFunc
-    args_validator: ArgsValidator | None = None
-    prepare: ToolPrepareFunc[UserDeps] | None = None
+    func: Tool
+    options: ToolOptions[UserDeps] = field(default_factory=ToolOptions[UserDeps])
 
 
-type ToolFactory = Callable[[RunContext[UserDeps]], Sequence[ToolFunc | Hooked]]
+type ToolFactory = Callable[[RunContext[UserDeps]], Sequence[Tool | Hooked]]
 """Builds the tools of a feature for one run, closing over the run's deps."""
-
-
-def run_context(
-    deps: UserDeps, *, usage_limits: UsageLimits | None = None
-) -> RunContext[UserDeps]:
-    """The context a toolset is built and a tool called with outside an agent run.
-
-    The placeholder model is never invoked: every tool that talks to a
-    language model builds its own from ``deps`` or settings.
-    """
-    return RunContext(
-        deps=deps, model=TestModel(), usage=RunUsage(), usage_limits=usage_limits
-    )
 
 
 def probe_context() -> RunContext[UserDeps]:
@@ -469,33 +446,37 @@ class AgentTools:
         Built by `exar.pydantic_ai.toolset`, with the effect of each tool as
         its metadata, which ``guards.HOST_GATE`` decides on.  The hooks of
         :class:`Hooked` and the :class:`~hivegent.agents.policy.ToolFlags` of
-        each tool are installed on top, and a `exar.tools.Retry` of a validator
+        each tool are its options, and a `exar.errors.Retry` of a validator
         becomes a ``ModelRetry`` like one of its tool.
         """
         items = [
             item if isinstance(item, Hooked) else Hooked(func=item)
             for item in self.factory(ctx)
         ]
-        hooks = {get_name(item.func): item for item in items}
-        tools = toolset(item.func for item in items)
-        tools.timeout = self.timeout
-
-        for name, tool in tools.tools.items():
-            hooked = hooks[name]
-            tool.args_validator = (
-                None
-                if hooked.args_validator is None
-                else translate_retry(hooked.args_validator, ModelRetry)
+        options = {
+            get_name(item.func): replace(
+                item.options,
+                metadata={
+                    **item.options.metadata,
+                    **self.metadata(get_name(item.func)),
+                },
             )
-            tool.prepare = hooked.prepare
-            flags = ToolFlags(
-                gateway=self.gateway,
-                people_only=self.people_only,
-                seeing=name in self.seeing,
-            )
-            tool.metadata = {**(tool.metadata or {}), HOST_FLAGS: asdict(flags)}
+            for item in items
+        }
 
-        return tools
+        return toolset(
+            (item.func for item in items), options=options, timeout=self.timeout
+        )
+
+    def metadata(self, name: str) -> dict[str, JsonEntry]:
+        """The host's metadata of the tool *name*, its :class:`~hivegent.agents.policy.ToolFlags`, which a policy decides on."""
+        flags = ToolFlags(
+            gateway=self.gateway,
+            people_only=self.people_only,
+            seeing=name in self.seeing,
+        )
+
+        return {HOST_FLAGS: asdict(flags)}
 
     def toolset(self) -> DynamicToolset[UserDeps]:
         """The toolset an agent composes, built once per run."""

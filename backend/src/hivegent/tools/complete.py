@@ -13,12 +13,10 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
 
 from exar.tools import effect
-from exar.tools.batch import tool_return
+from exar.typing import Tool
 from pydantic import Field
-from pydantic_ai import ToolReturn
 
 from ..shared.l10n import Localized
-from .base import ToolFunc
 
 __all__ = [
     "COMPLETE_INSTRUCTIONS",
@@ -67,19 +65,19 @@ CompletionReasoningArg = Annotated[
 ]
 
 
-def complete(completion: Completion) -> ToolFunc:
+def complete(completion: Completion) -> Tool[str]:
     """The tool that completes prompts with a language model through *completion*."""
 
     @effect("read")
     async def complete(
         prompt: CompletionPromptArg, reasoning: CompletionReasoningArg = None
-    ) -> ToolReturn[str]:
+    ) -> str:
         """Answer `prompt` with a language model and return its text.
 
         The model has no tools, no documents, and no memory of earlier calls.
         It reasons only at the `reasoning` effort given.
         Every call counts against a fixed budget per turn.
         """
-        return tool_return(await completion(prompt, reasoning))
+        return await completion(prompt, reasoning)
 
     return complete

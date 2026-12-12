@@ -10,13 +10,12 @@ settings, or run.
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Annotated
 
-from exar.tools import Retry, effect
-from exar.tools.batch import tool_return
+from exar.errors import Retry
+from exar.tools import as_result, effect
+from exar.typing import Tool, ToolResult
 from pydantic import Field
-from pydantic_ai import ToolReturn
 
 from ..shared.l10n import Localized
-from .base import ToolFunc
 
 __all__ = [
     "DECIDE_INSTRUCTIONS",
@@ -71,28 +70,26 @@ OptionsArg = Annotated[
 ]
 
 
-def judge(judgement: Judgement) -> ToolFunc:
+def judge(judgement: Judgement) -> Tool[ToolResult[float]]:
     """The tool that answers yes/no questions about texts through *judgement*."""
 
     @effect("read")
-    async def judge(question: QuestionArg, text: TextArg) -> ToolReturn[float]:
+    async def judge(question: QuestionArg, text: TextArg) -> ToolResult[float]:
         """Answer the yes/no `question` about `text` with the probability of yes, from 0 to 1.
 
         The model has no tools, no documents, and no memory of earlier calls.
         Every call counts against a fixed budget per turn.
         """
-        return tool_return(await judgement(question, text))
+        return as_result(await judgement(question, text))
 
     return judge
 
 
-def decide(choice: Choice) -> ToolFunc:
+def decide(choice: Choice) -> Tool[str]:
     """The tool that picks one of the options answering a question about a text through *choice*."""
 
     @effect("read")
-    async def decide(
-        question: QuestionArg, text: TextArg, options: OptionsArg
-    ) -> ToolReturn[str]:
+    async def decide(question: QuestionArg, text: TextArg, options: OptionsArg) -> str:
         """Pick the one of `options` that answers `question` about `text` best, and return it.
 
         The model has no tools, no documents, and no memory of earlier calls.
@@ -101,6 +98,6 @@ def decide(choice: Choice) -> ToolFunc:
         if len(set(options)) != len(options):
             raise Retry("options must be distinct, pass each option once.")
 
-        return tool_return(await choice(question, text, options))
+        return await choice(question, text, options)
 
     return decide

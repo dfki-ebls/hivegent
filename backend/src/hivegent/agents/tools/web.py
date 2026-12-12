@@ -8,19 +8,22 @@ at least one host (``HIVEGENT_SECURITY__WEB_URLS__ALLOW_HOSTS``).  Both are
 unset by default, so the model answers from the indexed documents alone.
 """
 
-from collections.abc import Iterable, Iterator
+import contextlib
+from collections.abc import Iterable, Iterator, Sequence
 from importlib.metadata import metadata
-from typing import TypedDict
 
 from exar.tools.web import (
+    AnySearchBackend,
     HostClient,
     HostSession,
     KnownUrls,
-    SearchBackendKind,
+    SearchBackend,
     WebFetch,
+    WebResult,
     WebSearch,
 )
-from pydantic import TypeAdapter
+from exar.typing import Tool
+from pydantic import TypeAdapter, ValidationError
 from pydantic_ai import RunContext
 from pydantic_ai.messages import (
     ModelMessage,
@@ -34,7 +37,6 @@ from ...config import model_settings, settings
 from ...db.conversations import prompt_items, prompt_text
 from ...http_client import get_trusted_http_client, get_web_http_client
 from ...shared.l10n import format_bytes
-from ...tools.base import ToolFunc
 from ..common import WINDOW_MAX_CHARS, AgentTools, UserDeps
 
 __all__ = [
@@ -67,12 +69,12 @@ _FETCH_NOTES = (
 )
 
 _search_url = settings.tools.search_url
-_fetch_enabled = settings.security.web_policy().has_allowlist
+_fetch_enabled = model_settings.security.web_policy().has_allowlist
 
 _backend = (
     None
     if _search_url is None
-    else TypeAdapter[SearchBackendKind](SearchBackendKind).validate_python(
+    else TypeAdapter[SearchBackend](AnySearchBackend).validate_python(
         {"kind": settings.tools.search_backend, "url": _search_url}
     )
 )
@@ -83,22 +85,22 @@ _backend = (
 # service is an operator endpoint, so search takes the trusted client, while
 # fetching takes the web client with its URL policy, egress proxy, and redirect
 # limit.  The turn's known URLs and fetched pages are its deps'.
-def web_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
+def web_tools(ctx: RunContext[UserDeps]) -> list[Tool]:
     """The enabled web tools, for one run.
 
     Each is gated on what it needs, which states each gate exactly once, so
     every consumer, the toolset and the sandbox, reads a list that is already
     correct.
     """
-    session = HostSession("web", lambda: ctx.deps.web)
+    session = HostSession("web", func=lambda: ctx.deps.web)
     network = model_settings.network
-    tools: list[ToolFunc] = []
+    tools: list[Tool] = []
 
     if (search_url := _search_url) is not None and (backend := _backend) is not None:
         tools.append(
             WebSearch(
                 client=HostClient(
-                    "search", lambda: get_trusted_http_client(search_url)
+                    "search", func=lambda: get_trusted_http_client(search_url)
                 ),
                 session=session,
                 backend=backend,
@@ -109,7 +111,7 @@ def web_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc]:
     if _fetch_enabled:
         tools.append(
             WebFetch(
-                client=HostClient("web", get_web_http_client),
+                client=HostClient("web", func=get_web_http_client),
                 session=session,
                 timeout_seconds=network.web_timeout_seconds,
                 max_response_bytes=network.webfetch_max_response_bytes,
@@ -133,38 +135,17 @@ WEB_TOOLS = frozenset({"web_search", "web_fetch"})
 """The names of the web tools, whichever of them the operator enabled."""
 
 
-class _Hit(TypedDict):
-    href: str
+_WEB_RESULT = TypeAdapter[WebResult](WebResult)
 
 
-class _SearchUrls(TypedDict, total=False):
-    hits: list[_Hit]
+def _stored_results(data: object) -> Iterator[WebResult]:
+    """The results of a stored batch that still validate, each on its own so one that does not drops only itself."""
+    if not isinstance(data, Sequence) or isinstance(data, str):
+        return
 
-
-class _PageUrls(TypedDict, total=False):
-    url: str
-    links: list[str]
-
-
-_SEARCH_URLS = TypeAdapter(list[_SearchUrls])
-_PAGE_URLS = TypeAdapter(list[_PageUrls])
-
-
-# Only the URL fields are read, so a past result is not validated in full,
-# and a failed item of a batch, which has none, adds nothing.
-def _web_urls(tool_name: str, data: object) -> Iterator[str]:
-    """The URLs the structured result *data* of the web tool *tool_name* holds."""
-    match tool_name:
-        case "web_search":
-            for result in _SEARCH_URLS.validate_python(data):
-                for hit in result.get("hits", ()):
-                    yield hit["href"]
-        case "web_fetch":
-            for page in _PAGE_URLS.validate_python(data):
-                if "url" in page:
-                    yield page["url"]
-
-                yield from page.get("links", ())
+    for item in data:
+        with contextlib.suppress(ValidationError):
+            yield _WEB_RESULT.validate_python(item)
 
 
 def record_known_urls(
@@ -175,10 +156,12 @@ def record_known_urls(
 ) -> None:
     """Know the URLs a history holds from sources the model cannot write.
 
-    Those are the user's prompts and the web tools' structured results, the
-    same ones the tools record within a turn, so a link from an earlier turn
-    can still be fetched.  The model's responses, compaction summaries among
-    them, and the results of every other tool add nothing.
+    Those are the user's prompts and the web tools' structured results, which
+    exar's rule records as the tools do within a turn, a fetched page with its
+    links to its own host alone, so a link from an earlier turn can still be
+    fetched.  The model's responses, compaction summaries among them, the
+    results of every other tool, and a stored result that no longer validates
+    add nothing.
     Without ``web_fetch`` (*fetch_enabled*, the operator's setting by default)
     nothing reads them, so the history is not scanned.
     """
@@ -198,7 +181,7 @@ def record_known_urls(
             and part.tool_name in WEB_TOOLS
             and isinstance(part.metadata, DataChunk)
         ):
-            known.add(*_web_urls(part.tool_name, part.metadata.data))
+            known.add_results(_stored_results(part.metadata.data))
         elif isinstance(part, UserPromptPart):
             for item in prompt_items(part):
                 if (text := prompt_text(item)) is not None:

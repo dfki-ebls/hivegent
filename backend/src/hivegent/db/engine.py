@@ -1,20 +1,24 @@
 """Async engine and session factory.
 
 One PostgreSQL database per deployment, addressed by
-``settings.db.url``.  The engine and session-maker are built lazily on
-first use so modules that import this one do not need a configured
-URL until they actually connect, which keeps tests, doc builds, and tooling
-imports cheap.
+``settings.db.url``.  The engines are opened by :func:`engine_lifespan`
+and reached through :func:`get_engine` and :func:`session` inside it, so
+modules that import this one do not need a configured URL until a lifespan
+opens, which keeps tests, doc builds, and tooling imports cheap.
 """
 
-import asyncio
+import fcntl
 import logging
+import os
 import signal
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+import stat
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from functools import cache
+from dataclasses import dataclass
 
+import anyio
+from exar.helpers import task_group
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
@@ -26,15 +30,14 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from ..config import settings
-from ..shared.tasks import cancel_and_drain
+from ..lifespan import LifespanResource
 
 __all__ = [
     "ServerRunning",
     "engine_lifespan",
+    "exclusive_storage",
     "get_engine",
-    "no_server_running",
     "resolve_database_url",
-    "serving",
     "session",
     "transaction",
 ]
@@ -60,54 +63,56 @@ def resolve_database_url() -> str:
     return settings.db.url.get_secret_value()
 
 
-@cache
-def get_engine() -> AsyncEngine:
-    """Build (or return the cached) async PostgreSQL engine.
+@dataclass(slots=True, frozen=True)
+class _Database:
+    """The engines of an open :func:`engine_lifespan` and the sessions of the pooled one.
 
     ``pool_pre_ping`` costs one round trip per checkout and earns it: the
     ``services-flake`` PostgreSQL is restarted freely underneath a running dev
     server, and without it the pool hands out connections the server has
     already closed, which surface as sporadic 500s rather than a reconnect.
+
+    The lock engine is unpooled, so a lock held for the life of the process never
+    takes a slot of the pool of ``engine``, and a released one closes its connection.
     """
-    return create_async_engine(
-        resolve_database_url(),
+
+    engine: AsyncEngine
+    locks: AsyncEngine
+    sessions: async_sessionmaker[AsyncSession]
+
+
+@asynccontextmanager
+async def _open_database() -> AsyncGenerator[_Database]:
+    """Build the engines, which connect on first use, and dispose them on exit."""
+    url = resolve_database_url()
+    engine = create_async_engine(
+        url,
         echo=settings.db.echo,
         pool_pre_ping=True,
         pool_size=settings.db.pool_size,
         max_overflow=settings.db.max_overflow,
         pool_timeout=settings.db.pool_timeout_seconds,
     )
+    locks = create_async_engine(url, echo=settings.db.echo, poolclass=NullPool)
 
-
-@cache
-def _get_lock_engine() -> AsyncEngine:
-    """Build (or return the cached) engine of the connections that hold session-level locks.
-
-    Unpooled, so a lock held for the life of the process never takes a slot
-    of :func:`get_engine`'s pool, and a released one closes its connection.
-    """
-    return create_async_engine(
-        resolve_database_url(), echo=settings.db.echo, poolclass=NullPool
-    )
-
-
-@cache
-def _get_sessionmaker() -> async_sessionmaker[AsyncSession]:
-    """Return the cached :class:`async_sessionmaker` bound to :func:`get_engine`."""
-    return async_sessionmaker(get_engine(), expire_on_commit=False)
-
-
-@asynccontextmanager
-async def engine_lifespan() -> AsyncGenerator[None]:
-    """Dispose the engines and clear the caches on shutdown."""
     try:
-        yield
+        yield _Database(
+            engine, locks, async_sessionmaker(engine, expire_on_commit=False)
+        )
     finally:
-        await get_engine().dispose()
-        await _get_lock_engine().dispose()
-        get_engine.cache_clear()
-        _get_lock_engine.cache_clear()
-        _get_sessionmaker.cache_clear()
+        await engine.dispose()
+        await locks.dispose()
+
+
+_shared = LifespanResource("Database engine", _open_database)
+
+# Owned by the FastAPI lifespan and by every command that reaches the database.
+engine_lifespan = _shared.lifespan
+
+
+def get_engine() -> AsyncEngine:
+    """Return the pooled async PostgreSQL engine of the open lifespan."""
+    return _shared.get().engine
 
 
 @asynccontextmanager
@@ -123,7 +128,7 @@ async def session() -> AsyncGenerator[AsyncSession]:
 
         return
 
-    async with _get_sessionmaker()() as s:
+    async with _shared.get().sessions() as s:
         try:
             yield s
             await s.commit()
@@ -147,85 +152,86 @@ async def transaction() -> AsyncGenerator[None]:
 _SERVER = func.hashtextextended("hivegent.server", 0)
 """The advisory lock the one running server or a host operation holds exclusively."""
 
-_WATCH_SECONDS = 30.0
-"""How often a server checks that the connection holding its lock is alive."""
+_WATCH_INTERVAL = 5.0
+"""Seconds between the checks that the connection holding the server's lock is alive."""
+
+_WATCH_TIMEOUT = 30.0
+"""Seconds a check waits for its answer, long enough that a busy database is no lost connection."""
 
 
 class ServerRunning(RuntimeError):
-    """A server or host operation found another server or host operation using the database."""
+    """A server or host operation found the database or data volume in use."""
+
+
+@contextmanager
+def _lock_volume() -> Generator[None]:
+    """Hold the local data volume through recovery, operation, and shutdown."""
+    root = settings.data_dir
+    root.mkdir(parents=True, exist_ok=True)
+    fd = os.open(root / ".hivegent.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RuntimeError("The data volume lock must be a regular file.")
+
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ServerRunning(
+                "Another server or host operation is using this data volume."
+            ) from exc
+
+        yield
+    finally:
+        os.close(fd)
 
 
 @asynccontextmanager
 async def _lock_connection() -> AsyncGenerator[AsyncConnection]:
     """A connection of its own that holds a session-level lock and no transaction."""
-    async with _get_lock_engine().connect() as conn:
+    async with _shared.get().locks.connect() as conn:
         yield await conn.execution_options(isolation_level="AUTOCOMMIT")
 
 
 @asynccontextmanager
-async def _alone() -> AsyncGenerator[AsyncConnection]:
-    """Hold the database alone for the block, on the connection that holds its lock.
+async def exclusive_storage() -> AsyncGenerator[None]:
+    """Hold the data volume and database exclusively until the operation ends.
 
     Raises:
         ServerRunning: When a server or a host operation holds it.
     """
-    async with _lock_connection() as conn:
-        if not await conn.scalar(select(func.pg_try_advisory_lock(_SERVER))):
-            raise ServerRunning(
-                "Another server or a host operation is running on this database, stop it first."
+    with _lock_volume():
+        async with _lock_connection() as conn, task_group() as group:
+            result = await conn.execute(
+                select(func.pg_try_advisory_lock(_SERVER), func.pg_backend_pid())
             )
+            locked, pid = result.one()
 
-        try:
-            yield conn
-        finally:
-            await conn.execute(select(func.pg_advisory_unlock(_SERVER)))
+            if not locked:
+                raise ServerRunning(
+                    "Another server or host operation is using this database."
+                )
 
+            _ = group.start_soon(_watch, conn, pid)
 
-@asynccontextmanager
-async def serving() -> AsyncGenerator[None]:
-    """Mark the server as running for as long as it serves.
-
-    One server runs on a database and its data directory at a time, since the
-    boot clears and recovers what only a dead server leaves behind, such as
-    the spool of uploads and interrupted changes, so a second server or a host
-    operation is refused.  The lock goes with the connection, so a server that dies
-    leaves no stale lock behind, in a container as on a host, and a server
-    whose connection dropped stops (:func:`_watch`).
-    """
-    async with _alone() as conn:
-        watch = asyncio.create_task(_watch(conn))
-
-        try:
-            yield
-        finally:
-            await cancel_and_drain(watch)
+            try:
+                yield
+            finally:
+                group.cancel()
 
 
-async def _watch(conn: AsyncConnection) -> None:
-    """Stop the server once the connection holding its lock is gone, since the lock went with it.
-
-    Another server or a host operation could then start beside it, so it shuts down rather than serve on.
-    """
+async def _watch(conn: AsyncConnection, pid: int) -> None:
+    """End the process if its lock session disappears or stops responding."""
     while True:
-        await asyncio.sleep(_WATCH_SECONDS)
+        await anyio.sleep(_WATCH_INTERVAL)
 
         try:
-            _ = await conn.scalar(select(1))
+            with anyio.fail_after(_WATCH_TIMEOUT):
+                if await conn.scalar(select(func.pg_backend_pid())) != pid:
+                    raise RuntimeError("The PostgreSQL lock session was replaced.")
         except Exception:
             logger.critical(
-                "Lost the database connection that holds the server's lock, shutting down",
+                "Lost the PostgreSQL lock session, ending the process",
                 exc_info=True,
             )
-            signal.raise_signal(signal.SIGTERM)
-            return
-
-
-@asynccontextmanager
-async def no_server_running() -> AsyncGenerator[None]:
-    """Hold off every server for a host operation that must run alone.
-
-    Raises:
-        ServerRunning: When a server holds :func:`serving`.
-    """
-    async with _alone():
-        yield
+            signal.raise_signal(signal.SIGKILL)

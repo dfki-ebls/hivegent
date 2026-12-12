@@ -1,10 +1,11 @@
 """Tests for the direct client of operator endpoints."""
 
-import asyncio
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import anyio
 import pytest
+from anyio.abc import SocketStream
 
 from hivegent.http_client import get_trusted_http_client, shared_http_client_lifespan
 from hivegent.security import OperatorUrl, UnsafeUrlError
@@ -21,21 +22,27 @@ async def socket_hits(
     """Serve HTTP on a unix socket mapped to ``llmhop`` and record each request."""
     hits: list[bytes] = []
 
-    async def handle(
-        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
-        hits.append(await reader.readuntil(b"\r\n\r\n"))
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-        await writer.drain()
-        writer.close()
+    async def handle(client: SocketStream) -> None:
+        async with client:
+            request = b""
+
+            while b"\r\n\r\n" not in request:
+                request += await client.receive()
+
+            hits.append(request)
+            await client.send(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 
     # A relative path keeps clear of the unix socket path length limit.
     monkeypatch.chdir(tmp_path)
     configure(network={"unix_sockets": {"llmhop": Path("s.sock")}})
-    server = await asyncio.start_unix_server(handle, path="s.sock")
 
-    async with server:
+    async with (
+        await anyio.create_unix_listener("s.sock") as listener,
+        anyio.create_task_group() as group,
+    ):
+        _ = group.start_soon(listener.serve, handle)
         yield hits
+        group.cancel_scope.cancel()
 
 
 async def test_trusted_client_reaches_its_socket_and_no_other_origin(

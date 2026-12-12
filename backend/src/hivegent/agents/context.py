@@ -36,7 +36,7 @@ _MODE_NOTES: Mapping[Mode, Localized[str]] = {
 
 
 def _date_note(ctx: RunContext[UserDeps]) -> str:
-    return date_note(ctx.deps.today())[ctx.deps.language]
+    return date_note(ctx.deps.today)[ctx.deps.language]
 
 
 def _mode_note(ctx: RunContext[UserDeps]) -> str:

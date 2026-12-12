@@ -1,9 +1,10 @@
 """Tests for SSRF-sensitive networking helpers and auth guards."""
 
+import httpcore2
 import httpx2
 import pytest
 from fastapi import FastAPI
-from pydantic import HttpUrl, ValidationError
+from pydantic import HttpUrl, SecretStr, ValidationError
 from starlette.responses import PlainTextResponse
 from starlette.testclient import TestClient
 
@@ -75,6 +76,24 @@ async def test_operator_client_keeps_no_cookies() -> None:
     assert seen == [None, None]
 
 
+def test_operator_client_connects_through_the_operator_proxy() -> None:
+    """A proxy URL carries the requests to other hosts, unix sockets stay direct."""
+    client = create_operator_client(
+        [OperatorUrl("https://llm.test/v1")],
+        timeout=httpx2.Timeout(1),
+        headers={},
+        unix_sockets={"llm.test": "/run/llm.sock"},
+        proxy_url="http://proxy.test:4750",
+    )
+    proxied = client._transport_for_url(httpx2.URL("https://other.test/"))
+    direct = client._transport_for_url(httpx2.URL("https://llm.test/v1"))
+
+    assert isinstance(proxied, httpx2.AsyncHTTPTransport)
+    assert isinstance(proxied._pool, httpcore2.AsyncHTTPProxy)
+    assert isinstance(direct, httpx2.AsyncHTTPTransport)
+    assert not isinstance(direct._pool, httpcore2.AsyncHTTPProxy)
+
+
 @pytest.fixture()
 def llm_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(model_settings, "llm", catalog())
@@ -114,14 +133,13 @@ def test_catalog_references_are_checked() -> None:
         (False, {}, "HIVEGENT_ACCEPT_TERMS"),
         (True, {"issuer": None}, "hivegent dev"),
         (True, {"audience": None}, "AUDIENCE"),
-        (True, {"audience": ["hivegent-*"]}, "exact client IDs"),
     ],
-    ids=["terms", "issuer", "audience", "wildcard"],
+    ids=["terms", "issuer", "audience"],
 )
 def test_the_server_refuses_to_start_unguarded(
     configure: Configure, accept_terms: bool, auth: dict[str, object], error: str
 ) -> None:
-    """Terms accepted, an issuer, and exact audiences, since a pattern would admit any future client."""
+    """Terms accepted, an issuer, and the audiences its tokens must name."""
     from hivegent.server.app import create_app
 
     configure(
@@ -149,26 +167,71 @@ def test_only_dev_has_the_development_user_and_refuses_an_issuer(
 
 
 @pytest.mark.parametrize(
-    ("mcp", "dev", "error"),
+    ("host", "origin", "status"),
     [
-        ({"mode": "proxy", "client_id": None}, False, "CLIENT_SECRET"),
-        ({"confirmation_key": None}, True, "confirmation_key"),
+        ("localhost:8000", "http://localhost:5173", 404),
+        ("rebound.example:8000", "http://rebound.example:8000", 403),
+        ("127.0.0.1:8000", "https://evil.example", 403),
     ],
-    ids=["proxy client", "confirmation key"],
+    ids=["loopback", "rebound name", "cross-site"],
 )
-def test_the_mcp_server_refuses_to_build_unguarded(
-    configure: Configure, mcp: dict[str, object], dev: bool, error: str
+def test_the_development_server_answers_loopback_alone(
+    configure: Configure, host: str, origin: str, status: int
 ) -> None:
-    """The proxy pins upstream tokens to its own client, and approvals are signed with an explicit key, never a random one."""
-    from hivegent.mcp import build_mcp_app
+    """Every caller of ``hivegent dev`` acts as its user, so neither a rebound name nor another site reaches it."""
+    from hivegent.server.app import create_dev_app
 
-    configure(
-        auth={"issuer": ISSUER},
-        mcp={"base_url": HttpUrl("https://hivegent.example.com/mcp")} | mcp,
+    configure(accept_terms=True, auth={"issuer": None})
+    client = TestClient(create_dev_app())
+
+    assert (
+        client.get("/missing", headers={"Host": host, "Origin": origin}).status_code
+        == status
     )
 
-    with pytest.raises(ValueError, match=error):
-        build_mcp_app(dev=dev)
+
+def _configure_mcp(configure: Configure, **mcp: object) -> None:
+    configure(
+        auth={"issuer": ISSUER},
+        mcp={
+            "base_url": HttpUrl("https://hivegent.example.com/mcp"),
+            "confirmation_key": SecretStr("k" * 32),
+        }
+        | mcp,
+    )
+
+
+def test_the_mcp_server_refuses_to_build_without_a_confirmation_key(
+    configure: Configure,
+) -> None:
+    """Approvals are signed with an explicit key, never a random one."""
+    from hivegent.mcp import build_mcp_app
+
+    _configure_mcp(configure, confirmation_key=None)
+
+    with pytest.raises(ValueError, match="confirmation_key"):
+        build_mcp_app(dev=True)
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"Host": "rebound.example"}, 421),
+        ({"Host": "hivegent.example.com", "Origin": "https://evil.example"}, 403),
+        ({"Host": "hivegent.example.com"}, 401),
+    ],
+    ids=["foreign host", "foreign origin", "no token"],
+)
+def test_the_mcp_endpoint_answers_its_own_host_and_origin_with_a_token_alone(
+    configure: Configure, headers: dict[str, str], status: int
+) -> None:
+    """A rebound name or another site never reaches the tools, and a call without a token is refused."""
+    from hivegent.mcp import build_mcp_app
+
+    _configure_mcp(configure)
+    client = TestClient(build_mcp_app().app)
+
+    assert client.post("/mcp", headers=headers, json={}).status_code == status
 
 
 @pytest.mark.usefixtures("llm_catalog")

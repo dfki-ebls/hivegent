@@ -18,11 +18,11 @@ from collections.abc import Sequence
 from functools import partial
 from typing import Annotated
 
-from exar.errors import Conflict
-from exar.pydantic_ai import Read, ToolNote, latest_read
+from exar.errors import Conflict, Retry
+from exar.pydantic_ai import Read, ToolNote, ToolOptions, latest_read
 from exar.text import replace_once
-from exar.tools import Retry, effect, retry_on
-from exar.typing import Changes, Update
+from exar.tools import effect, retry_on
+from exar.typing import Tool, Update
 from pydantic import Field
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelMessage
@@ -31,7 +31,6 @@ from ...config import model_settings
 from ...db.conversations import HIDDEN_KEY
 from ...db.memory import memory_fits, user_memory
 from ...store import User
-from ...tools.base import ToolFunc
 from ..common import AgentTools, Hooked, UserDeps
 
 __all__ = [
@@ -152,7 +151,7 @@ async def write_memory(
     change = Update(key=user.id, value=updated, reason="The model edited its memory")
 
     with retry_on(Conflict):
-        _ = await memory.write(Changes(items=[change]), expected=page)
+        _ = await memory.write([change], expected=page)
 
     return (
         f"Memory saved, it holds {len(updated)} of "
@@ -160,9 +159,12 @@ async def write_memory(
     )
 
 
-def memory_tools(ctx: RunContext[UserDeps]) -> list[ToolFunc | Hooked]:
+def memory_tools(ctx: RunContext[UserDeps]) -> list[Tool | Hooked]:
     """The tools of the user's persistent memory, the same for every run."""
-    return [read_memory, Hooked(write_memory, args_validator=validate_memory_write)]
+    return [
+        read_memory,
+        Hooked(write_memory, ToolOptions(args_validator=validate_memory_write)),
+    ]
 
 
 memory_toolset = AgentTools(factory=memory_tools, people_only=True)

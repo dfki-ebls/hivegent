@@ -22,34 +22,39 @@ from ...tools.entries import (
     respell,
     stem_path_from_reference,
 )
-from ..documents import _check_basis
+from ..documents import check_basis
 from ..operations import Item, Location, Root, Upload
-from ..paths import DIRECTORY_PATH_REQUIRED, _parent_is_file, _shown, document_not_found
-from .model import _depth, _Unit
+from ..paths import (
+    DIRECTORY_PATH_REQUIRED,
+    document_not_found,
+    parent_is_file,
+    shown_path,
+)
+from .model import Unit, depth
 from .rules import (
-    _DOCUMENT_EXISTS,
-    _NOT_FOUND,
-    _carries_hidden,
-    _claimed_twice,
-    _crosses_roots,
-    _describes_nothing,
-    _destination_exists_at,
-    _inaccessible,
-    _into_itself,
-    _is_existing_directory,
-    _kept,
-    _same_paths,
+    DOCUMENT_EXISTS,
+    NOT_FOUND,
+    carries_hidden,
+    claimed_twice,
+    crosses_roots,
+    describes_nothing,
+    destination_exists_at,
+    inaccessible,
+    into_itself,
+    is_existing_directory,
+    kept,
+    same_paths,
 )
 
 type _Key = tuple[str, str]
 
 
-type _Claims = dict[_Key, tuple[int, _Unit]]
+type _Claims = dict[_Key, tuple[int, Unit]]
 """Units by every path they consist of, with the item that claims each."""
 
 
 @dataclass(slots=True, frozen=True)
-class _Plan:
+class Plan:
     """The units a changeset vacates and lands, and the paths it fills.
 
     One plan is one pass over roots that do not change meanwhile, so it
@@ -61,15 +66,15 @@ class _Plan:
     """Whether the host commits, which may change what a root reserves and evict to fit."""
     vacated: _Claims = field(default_factory=dict)
     landed: _Claims = field(default_factory=dict)
-    moves: dict[int, tuple[_Unit, _Unit]] = field(default_factory=dict)
+    moves: dict[int, tuple[Unit, Unit]] = field(default_factory=dict)
     filled: dict[_Key, int] = field(default_factory=dict)
     written: dict[_Key, Location] = field(default_factory=dict)
     """The files text items write, which exist nowhere yet for the disk to show."""
-    originals: list[_Unit] = field(default_factory=list)
+    originals: list[Unit] = field(default_factory=list)
     """The new originals, each claiming a stem once every item is resolved."""
-    overwrites: list[_Unit] = field(default_factory=list)
+    overwrites: list[Unit] = field(default_factory=list)
     """The entries uploads replace, each claiming a stem but for its own files."""
-    evicted: list[_Unit] = field(default_factory=list)
+    evicted: list[Unit] = field(default_factory=list)
     """The files a root's quota evicts to fit the changeset."""
     described: list[tuple[Location, str | None]] = field(default_factory=list)
     """The asset descriptions the changeset keeps, each with the asset it needs."""
@@ -89,7 +94,7 @@ class _Plan:
         """Refuse a path *root* keeps from ordinary changes, which the host may make."""
         if not self.host and root.policy.reserves(root.path, path):
             raise ChangeRefused(
-                status_code=400, detail=_kept(_shown(root, path)).current
+                status_code=400, detail=kept(shown_path(root, path)).current
             )
 
     def sanitized(self, location: Location, *, keep_name: bool = False) -> Location:
@@ -122,14 +127,14 @@ class _Plan:
             spelled
         ):
             raise ChangeRefused(
-                status_code=403, detail=_inaccessible(_shown(root, spelled)).current
+                status_code=403, detail=inaccessible(shown_path(root, spelled)).current
             )
 
         return Location(root, spelled)
 
     def holder(
         self, claims: _Claims, root: Root, path: str, skip: int | None = None
-    ) -> tuple[int, _Unit] | None:
+    ) -> tuple[int, Unit] | None:
         """The deepest unit in *claims* holding *path*, ignoring the item *skip*."""
         pure = PurePosixPath(path)
 
@@ -143,31 +148,31 @@ class _Plan:
 
         return None
 
-    def carry(self, unit: _Unit, path: str, to: _Unit) -> str | None:
+    def carry(self, unit: Unit, path: str, to: Unit) -> str | None:
         """Where *path* lies once *unit* is *to*, ``None`` if the unit does not hold it."""
         parts = PurePosixPath(path).parts
 
         for old, new in zip(unit.files, to.files, strict=True):
-            held = str(PurePosixPath(*parts[: _depth(old)]))
+            held = str(PurePosixPath(*parts[: depth(old)]))
 
             if self.key(unit.root, held) == self.key(unit.root, old):
                 return rebase(path, held, new)
 
         return None
 
-    def claim(self, claims: _Claims, index: int, unit: _Unit) -> None:
+    def claim(self, claims: _Claims, index: int, unit: Unit) -> None:
         for path in unit.files:
             key = self.key(unit.root, path)
 
             if key in claims and claims[key][0] != index:
                 raise ChangeRefused(
                     status_code=400,
-                    detail=_claimed_twice(_shown(unit.root, path)).current,
+                    detail=claimed_twice(shown_path(unit.root, path)).current,
                 )
 
             claims[key] = (index, unit)
 
-    def description(self, location: Location) -> _Unit | None:
+    def description(self, location: Location) -> Unit | None:
         """The unit of an asset's description, the description alone, ``None`` for any other path.
 
         The asset is the original it describes, which :meth:`check_described`
@@ -187,7 +192,7 @@ class _Plan:
             (location, find_original_for_stem(root.path, stem, self.listdir))
         )
 
-        return _Unit(root, EntryPaths.entry(stem))
+        return Unit(root, EntryPaths.entry(stem))
 
     def check_described(self) -> None:
         """Refuse an asset's description whose asset is gone once the changeset applied."""
@@ -195,7 +200,7 @@ class _Plan:
             if asset is None or self.occupied(location.root, asset) is None:
                 raise ChangeRefused(
                     status_code=404,
-                    detail=_describes_nothing(location.canonical).current,
+                    detail=describes_nothing(location.canonical).current,
                 )
 
     def fill(self, index: int, target: Location) -> None:
@@ -203,10 +208,10 @@ class _Plan:
 
         if self.filled.setdefault(key, index) != index:
             raise ChangeRefused(
-                status_code=400, detail=_claimed_twice(target.canonical).current
+                status_code=400, detail=claimed_twice(target.canonical).current
             )
 
-    def claim_write(self, index: int, unit: _Unit) -> None:
+    def claim_write(self, index: int, unit: Unit) -> None:
         """Claim the files a text item writes, an original's projection included.
 
         They share one folder and one stem, so both are checked once.
@@ -258,7 +263,7 @@ class _Plan:
             if occupant is not None and occupant.is_file():
                 raise ChangeRefused(
                     status_code=409,
-                    detail=_parent_is_file(_shown(root, str(parent))).current,
+                    detail=parent_is_file(shown_path(root, str(parent))).current,
                 )
 
     def check_written_parents(self) -> None:
@@ -276,7 +281,7 @@ class _Plan:
                 if target is not None:
                     raise ChangeRefused(
                         status_code=409,
-                        detail=_parent_is_file(target.canonical).current,
+                        detail=parent_is_file(target.canonical).current,
                     )
 
     def _final_names(self, root: Root, directory: str) -> set[str]:
@@ -306,7 +311,7 @@ class _Plan:
             ),
         }
 
-    def check_slot(self, unit: _Unit, *, overwrite: bool = False) -> None:
+    def check_slot(self, unit: Unit, *, overwrite: bool = False) -> None:
         """Refuse a new original whose stem holds another entry once the changeset applied.
 
         An upload's slot check, asked of the final state like every other check
@@ -322,9 +327,9 @@ class _Plan:
 
             if occupant is not None and (occupant.is_dir() or not overwrite):
                 detail = (
-                    _is_existing_directory(_shown(root, path))
+                    is_existing_directory(shown_path(root, path))
                     if occupant.is_dir()
-                    else _DOCUMENT_EXISTS
+                    else DOCUMENT_EXISTS
                 )
                 raise ChangeRefused(status_code=409, detail=detail.current)
 
@@ -343,15 +348,15 @@ class _Plan:
                 and self.key(root, PurePosixPath(sibling_name).stem) == name
                 and (key in self.written or self.occupied(root, sibling))
             ):
-                raise ChangeRefused(status_code=409, detail=_DOCUMENT_EXISTS.current)
+                raise ChangeRefused(status_code=409, detail=DOCUMENT_EXISTS.current)
 
 
-type _Sources = dict[int, tuple[Location, bool]]
+type Sources = dict[int, tuple[Location, bool]]
 """Each move's and delete's source, spelled as the disk does, and whether it is a directory."""
 
 
 def _source(
-    plan: _Plan,
+    plan: Plan,
     location: Location,
     basis: Basis | None,
     expect: DeleteKind | None,
@@ -359,18 +364,18 @@ def _source(
     location = plan.sanitized(location)
     root, path = location.root, location.path
     full = location.full_path
-    _check_basis(_shown(root, path), full, basis)
+    check_basis(shown_path(root, path), full, basis)
     is_dir = full.is_dir()
 
     if expect is not None and expect != ("dir" if is_dir else "entry"):
         raise ChangeRefused(
-            status_code=404, detail=_NOT_FOUND[expect](_shown(root, path)).current
+            status_code=404, detail=NOT_FOUND[expect](shown_path(root, path)).current
         )
 
     # A plain file has no row to stand in for it, so it must be on disk.
     if root.store is None and not os.path.lexists(full):
         raise ChangeRefused(
-            status_code=404, detail=document_not_found(_shown(root, path)).current
+            status_code=404, detail=document_not_found(shown_path(root, path)).current
         )
 
     # A directory move or delete carries everything below it, so the filter's
@@ -380,15 +385,15 @@ def _source(
 
     if is_dir and hidden is not None and hidden.hides_within(path):
         raise ChangeRefused(
-            status_code=403, detail=_carries_hidden(_shown(root, path)).current
+            status_code=403, detail=carries_hidden(shown_path(root, path)).current
         )
 
     return location, is_dir
 
 
-def _locate_sources(plan: _Plan, operations: list[Item]) -> _Sources:
+def locate_sources(plan: Plan, operations: list[Item]) -> Sources:
     """Spell every move's and delete's source, and every upload's target, as the disk does, in place."""
-    sources: _Sources = {}
+    sources: Sources = {}
 
     for index, op in enumerate(operations):
         match op:
@@ -413,8 +418,8 @@ def _locate_sources(plan: _Plan, operations: list[Item]) -> _Sources:
     return sources
 
 
-def _landing(
-    operation: Move[Location], index: int, source: _Unit, plan: _Plan
+def landing_of(
+    operation: Move[Location], index: int, source: Unit, plan: Plan
 ) -> Move[Location]:
     """Resolve where a move lands, and claim it."""
     destination = operation.destination
@@ -429,7 +434,7 @@ def _landing(
     if not same_root and None in (root.store, source.root.store):
         raise ChangeRefused(
             status_code=400,
-            detail=_crosses_roots(
+            detail=crosses_roots(
                 operation.source.canonical, destination.canonical
             ).current,
         )
@@ -448,7 +453,7 @@ def _landing(
         ):
             raise ChangeRefused(
                 status_code=400,
-                detail=_into_itself(_shown(source.root, source.path)).current,
+                detail=into_itself(shown_path(source.root, source.path)).current,
             )
 
         plan.check_reserved(root, path)
@@ -458,7 +463,7 @@ def _landing(
 
     if same_root and path == source.path:
         raise ChangeRefused(
-            status_code=400, detail=_same_paths(_shown(root, path)).current
+            status_code=400, detail=same_paths(shown_path(root, path)).current
         )
 
     target = source.at(root, path)
@@ -471,7 +476,7 @@ def _landing(
     return replace(operation, destination=Location(root, moved_to))
 
 
-def _check_landing(index: int, destination: _Unit, plan: _Plan) -> None:
+def check_landing(index: int, destination: Unit, plan: Plan) -> None:
     paths = set(destination.files)
     origin = plan.origin(destination.root, destination.files[0], skip=index)
 
@@ -486,7 +491,9 @@ def _check_landing(index: int, destination: _Unit, plan: _Plan) -> None:
         if plan.occupied(destination.root, path, skip=index) is not None:
             raise ChangeRefused(
                 status_code=409,
-                detail=_destination_exists_at(_shown(destination.root, path)).current,
+                detail=destination_exists_at(
+                    shown_path(destination.root, path)
+                ).current,
             )
 
         plan.check_parents(destination.root, path)

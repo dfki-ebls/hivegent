@@ -414,8 +414,8 @@
         "value",
         "score"
       ],
-      "title": "Hit[Key, JsonValue, float]",
-      "description": "A case with its similarity to a query.\n\n`model_dump(mode=\"json\")` gives plain JSON, with graphs and `cbrkit.helpers.frozendict` cases in their serialized form."
+      "title": "Hit",
+      "description": "A case with its similarity to a query.\n\nPydantic dumps it as plain JSON, with graphs and `cbrkit.helpers.frozendict` cases in their serialized form."
     },
     "CaseQueryRequest": {
       "properties": {
@@ -575,8 +575,12 @@
       ]
     },
     "ChangesetSummary": {
-      "description": "What a changeset does, as a person approving it reads it.\n\nAttributes:\n    creates: The new files with their capped diffs.\n    updates: The changed files with their capped diffs.\n    moves: The moved files and directories, as a commit reports them.\n    deletes: The deleted files and directories, as a commit reports them.\n    mkdirs: The new directories.\n    reasons: Why the planner of the changeset made its changes, see\n        :attr:`Changeset.reasons`.",
+      "description": "What a changeset does, as a person approving it reads it.\n\nAttributes:\n    fingerprint: The digest of the new content and of the stamps of the\n        files the changes replace, move, or delete, which the capped\n        diffs and the paths below do not pin, so an approval bound to\n        the summary holds only for those very files.\n    creates: The new files with their capped diffs.\n    updates: The changed files with their capped diffs.\n    moves: The moved files and directories, as a commit reports them.\n    deletes: The deleted files and directories, as a commit reports them.\n    mkdirs: The new directories.\n    reasons: Why the planner of the changeset made its changes, see\n        :attr:`Changeset.reasons`.",
       "properties": {
+        "fingerprint": {
+          "title": "Fingerprint",
+          "type": "string"
+        },
         "creates": {
           "default": [],
           "items": {
@@ -626,6 +630,9 @@
           "type": "array"
         }
       },
+      "required": [
+        "fingerprint"
+      ],
       "title": "ChangesetSummary",
       "type": "object"
     },
@@ -3094,29 +3101,6 @@
         "service"
       ]
     },
-    "PrincipalView": {
-      "properties": {
-        "id": {
-          "type": "string",
-          "title": "Id"
-        },
-        "kind": {
-          "type": "string",
-          "enum": [
-            "person",
-            "service"
-          ],
-          "title": "Kind"
-        }
-      },
-      "type": "object",
-      "required": [
-        "id",
-        "kind"
-      ],
-      "title": "PrincipalView",
-      "description": "Who a token authenticates as."
-    },
     "QuestionType": {
       "type": "string",
       "enum": [
@@ -3615,7 +3599,7 @@
             }
           ],
           "title": "Provenance",
-          "description": "Compact Ed25519-signed JWT marking the conversation as AI-generated"
+          "description": "Compact Ed25519-signed JWT binding the conversation id and naming the messages this deployment generated with the digest, position and parent of each, absent when it generated none"
         }
       },
       "type": "object",

@@ -4,7 +4,6 @@ from typing import Literal, Protocol, get_args
 
 __all__ = [
     "MAX_DETECTION_CHARS",
-    "MODE_ORDER",
     "MODE_VALUES",
     "WRITABLE_MODES",
     "Mode",
@@ -54,7 +53,3 @@ MODE_VALUES: frozenset[Mode] = frozenset(get_args(Mode.__value__))
 
 WRITABLE_MODES: frozenset[Mode] = frozenset({"interactive", "write"})
 """Modes that offer tools of every effect and may write beyond ``/tmp``."""
-
-
-MODE_ORDER: tuple[Mode, ...] = ("read", "interactive", "write")
-"""The modes from the one that may do least to the one that asks least."""

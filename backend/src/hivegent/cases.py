@@ -15,7 +15,9 @@ case bases loaded last, each with the vectors of its cases.
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 
+from cbrkit.system import CaseBaseCache
 from exar.pydantic_ai import Generation
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
@@ -34,13 +36,14 @@ from .tools.cases import (
     EMBEDDER,
     LANGUAGE_MODEL,
     Bindings,
-    CaseBaseCache,
+    CaseHost,
+    host_limits,
 )
 
-__all__ = ["CASE_BASES", "bindings"]
+__all__ = ["CASE_BASES", "bindings", "case_host"]
 
 CASE_BASES = CaseBaseCache()
-"""The case bases loaded last, shared by the tool and the routes, see :class:`CaseBaseCache`."""
+"""The case bases loaded last, shared by the tool and the routes, see `cbrkit.system.CaseBaseCache`."""
 
 
 def _chat_model(config: LlmConfig) -> tuple[Model, ModelSettings]:
@@ -86,3 +89,12 @@ async def bindings(llm: LlmConfig | None = None) -> Bindings:
         models[DECISION_MODEL] = _CaseModel(decision, decision_model)
 
     return Bindings({EMBEDDER: await embedding_func()}, models)
+
+
+def case_host(llm: LlmConfig | None = None) -> CaseHost:
+    """What the case bases of a call are loaded within, the limits of the host, its models bound for *llm*, and the shared cache."""
+    return CaseHost(
+        host_limits(model_settings.limits.max_file_size_bytes),
+        partial(bindings, llm),
+        CASE_BASES,
+    )

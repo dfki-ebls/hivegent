@@ -5,8 +5,8 @@ from uuid import UUID
 
 import pytest
 import sqlalchemy as sa
-from cbrkit.indexable import Pgvector, Prepared, Unscoped
-from exar import ingest
+from cbrkit.indexable import Pgvector, Prepared, Sparse, Unscoped
+from exar.typing import Chunk as ParsedChunk
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_engine
 
@@ -83,8 +83,9 @@ async def test_index_document_replaces_the_document_s_chunks_by_uuid(
 
     storage = Storage(
         engine=create_async_engine("postgresql+psycopg://"),
+        key_type=UUID,
         model=Chunk,
-        index_type="sparse",
+        index=Sparse(),
         value_column=Chunk.text.key,
         tsvector_column=Chunk.tsv.key,
         scope=Unscoped.TABLE,
@@ -95,7 +96,7 @@ async def test_index_document_replaces_the_document_s_chunks_by_uuid(
 
     monkeypatch.setattr(retrieval, "_indexer", indexer)
     prepared = await retrieval.prepare_chunks(
-        _DOCUMENT, [ingest.Chunk(text="t", start=0, end=1, tokens=1)]
+        _DOCUMENT, [ParsedChunk(text="t", start=0, end=1, tokens=1)]
     )
 
     joined = storage.engine.connect()

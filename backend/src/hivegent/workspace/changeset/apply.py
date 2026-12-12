@@ -47,7 +47,6 @@ the journal names before it commits (:mod:`hivegent.db.changes`), so the files
 follow the rows whether a crash or a lost acknowledgement beat the journal's commit.
 """
 
-import asyncio
 import logging
 import os
 import shutil
@@ -64,9 +63,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Self
-from uuid import uuid4
 
-from exar.helpers import bounded_gather, shield_to_completion
+import anyio
+import anyio.to_thread
+from exar.helpers import gather, new_id, shielded
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config import settings
@@ -85,38 +85,39 @@ from ...tools.entries import (
     stem_path_from_reference,
 )
 from ...workspace_events import announce_workspace_changed
-from ..documents import _decode_existing
+from ..documents import decode_existing
 from ..indexing import (
-    _index_projection,
-    _Pending,
-    _upsert_pending,
+    Pending,
     description_stat,
+    index_projection,
     sync_entries_from_disk,
+    upsert_pending,
 )
 from ..locks import locked
 from ..metadata import current_entry_metadata
 from ..operations import Item, Location, Root, Upload, locations
 from ..paths import (
-    _STAGE_PREFIX,
-    _Journal,
-    _shown,
-    _WorkspaceChange,
-    _write_markdown_file,
-    _write_workspace_file,
+    STAGE_PREFIX,
+    Journal,
+    WorkspaceChange,
+    shown_path,
+    write_markdown_file,
+    write_workspace_file,
 )
 from ..prepare import ConversionCutShort, PreparedUpload, prepare_upload
 from .model import (
-    _depth,
-    _MakeDir,
-    _Resolved,
-    _TextEffect,
-    _Unit,
-    _UploadEffect,
-    _Vacate,
-    _vacate_of,
+    MakeDir,
+    Resolved,
+    TextEffect,
+    Unit,
+    UploadEffect,
+    Vacate,
+    depth,
+    vacate_of,
 )
-from .resolve import _resolve_all
-from .rules import _changed_meanwhile
+from .report import fingerprint as fingerprint_of
+from .resolve import resolve_all
+from .rules import changed_meanwhile, changed_since_approved
 
 __all__ = [
     "AppliedChangeset",
@@ -152,7 +153,7 @@ class AppliedChangeset:
     changed: WorkspaceChanged
 
 
-type _Converting = _TextEffect | _UploadEffect
+type _Converting = TextEffect | UploadEffect
 """An item whose projection is converted ahead of the locks."""
 
 
@@ -206,7 +207,7 @@ async def _convert(item: tuple[Workspace, _Converting]) -> _Converted:
 
 
 async def _converted(store: Workspace, effect: _Converting) -> _Converted:
-    if isinstance(effect, _UploadEffect):
+    if isinstance(effect, UploadEffect):
         upload, original = effect.upload, effect.original
         prepared = await prepare_upload(
             store,
@@ -256,7 +257,7 @@ class IndexingFailed(Exception):
         self.applied = applied
 
 
-def _stage_converted(staging: Path, converted: _Converted) -> list[_WorkspaceChange]:
+def _stage_converted(staging: Path, converted: _Converted) -> list[WorkspaceChange]:
     """Write a converted entry's files under *staging*, returning the swap to make.
 
     Nothing live is touched: the returned changes name each workspace path the
@@ -267,29 +268,29 @@ def _stage_converted(staging: Path, converted: _Converted) -> list[_WorkspaceCha
     prepared, stem = converted.prepared, converted.stem_path
     description, assets_dir = Part(stem, "description").path, Part(stem, "assets").path
     changes = [
-        _WorkspaceChange(
+        WorkspaceChange(
             description, None if prepared.main is None else staging / description
         )
     ]
 
     for asset in prepared.assets:
-        _write_workspace_file(staging, asset.path, asset.data, sync_folder=False)
+        write_workspace_file(staging, asset.path, asset.data, sync_folder=False)
 
     for entry in prepared.entries:
-        _write_markdown_file(
+        write_markdown_file(
             staging, entry.description_path, entry.markdown, sync_folder=False
         )
 
     has_assets = bool(prepared.assets or prepared.asset_entries)
     changes.append(
-        _WorkspaceChange(assets_dir, staging / assets_dir if has_assets else None)
+        WorkspaceChange(assets_dir, staging / assets_dir if has_assets else None)
     )
 
     if converted.original is not None:
         path, data = converted.original
         changes.append(
-            _WorkspaceChange(
-                path, _write_workspace_file(staging, path, data, sync_folder=False)
+            WorkspaceChange(
+                path, write_workspace_file(staging, path, data, sync_folder=False)
             )
         )
 
@@ -310,8 +311,8 @@ def _date_tree(path: Path, modified_at: datetime) -> None:
 
 
 def _stage_all(
-    converted: Mapping[int, _Converted], journal: _Journal
-) -> dict[int, list[_WorkspaceChange]]:
+    converted: Mapping[int, _Converted], journal: Journal
+) -> dict[int, list[WorkspaceChange]]:
     """Stage every converted entry's files ahead of the locks, in the staging area the journal names first.
 
     Blocking.
@@ -324,13 +325,13 @@ def _stage_all(
     }
 
 
-def _new_area(journal: _Journal) -> Path:
+def _new_area(journal: Journal) -> Path:
     """Where a commit stages the files it lands."""
     return journal.staging / "new"
 
 
 def _install_converted(
-    converted: _Converted, staged: Iterable[_WorkspaceChange], journal: _Journal
+    converted: _Converted, staged: Iterable[WorkspaceChange], journal: Journal
 ) -> list[_Indexing]:
     """Install a converted entry's staged files, returning its projections in index order.
 
@@ -357,7 +358,7 @@ def _install_converted(
 
 
 def _install_text(
-    effect: _TextEffect, journal: _Journal, staging: Path
+    effect: TextEffect, journal: Journal, staging: Path
 ) -> list[_Indexing]:
     """Install a text item's file as it is, returning its projection to index.
 
@@ -366,7 +367,7 @@ def _install_text(
     target, store = effect.target, effect.store
     live = target.full_path
     journal.install(
-        _write_workspace_file(staging, target.path, effect.data),
+        write_workspace_file(staging, target.path, effect.data),
         live,
     )
 
@@ -384,9 +385,7 @@ def _converted_rows(converted: _Converted) -> list[RowChange]:
     Its own row goes too when the new original has no description to keep it.
     """
     match converted.effect:
-        case (
-            _UploadEffect(replacing=False, superseded=None) | _TextEffect(current=None)
-        ):
+        case UploadEffect(replacing=False, superseded=None) | TextEffect(current=None):
             return []
         case _:
             pass
@@ -404,7 +403,7 @@ def _converted_rows(converted: _Converted) -> list[RowChange]:
     return [lambda s: db_documents.delete_subtree(store, assets, keep=keep, s=s)]
 
 
-type _Pendings = dict[tuple[str, str], _Pending]
+type _Pendings = dict[tuple[str, str], Pending]
 """The row of each projection to index, by store key and description path."""
 
 
@@ -420,14 +419,14 @@ def _upsert_rows(pending: Sequence[Sequence[_Indexing]], rows: _Pendings) -> Row
             entry = item.entry_metadata or await current_entry_metadata(
                 store, path, s=s
             )
-            rows[store.store_key, path] = await _upsert_pending(
+            rows[store.store_key, path] = await upsert_pending(
                 store, entry, item.markdown, item.stat, s=s
             )
 
     return upsert
 
 
-def _move_rows(source: _Unit, destination: _Unit) -> list[RowChange]:
+def _move_rows(source: Unit, destination: Unit) -> list[RowChange]:
     """Re-key a unit's rows, which keeps their ids, and so their chunks.
 
     A plain file has none.
@@ -459,7 +458,7 @@ def _move_rows(source: _Unit, destination: _Unit) -> list[RowChange]:
     return changes
 
 
-def _remove_entry_files(journal: _Journal, workspace: Path, entry: EntryPaths) -> None:
+def _remove_entry_files(journal: Journal, workspace: Path, entry: EntryPaths) -> None:
     """Park an entry's description, original, and assets in *journal*."""
     for path in entry.files:
         journal.remove(workspace / path)
@@ -475,11 +474,11 @@ async def _remove_entry_rows(
         await db_documents.delete_subtree(store, entry.assets_dir, s=s)
 
 
-type _Park = tuple[Path, _Unit]
+type _Park = tuple[Path, Unit]
 """Where a moved unit waits between leaving and landing: its files' directory, its rows' stem."""
 
 
-def _leave(effect: _Vacate, journal: _Journal, park: _Park) -> list[RowChange]:
+def _leave(effect: Vacate, journal: Journal, park: _Park) -> list[RowChange]:
     """Delete a unit, or park its files in a staging directory and its rows on a stem."""
     unit = effect.unit
 
@@ -496,7 +495,7 @@ def _leave(effect: _Vacate, journal: _Journal, park: _Park) -> list[RowChange]:
     return _move_rows(unit, stem)
 
 
-def _remove(unit: _Unit, journal: _Journal) -> list[RowChange]:
+def _remove(unit: Unit, journal: Journal) -> list[RowChange]:
     """Park a deleted unit's files for good, returning its rows to drop.
 
     A plain file has no rows, an entry its own, and a tree all those below its path.
@@ -532,7 +531,7 @@ class _Landed:
     below: tuple[str, ...]
 
     @classmethod
-    def of(cls, unit: _Unit, destination: _Unit) -> Self | None:
+    def of(cls, unit: Unit, destination: Unit) -> Self | None:
         """What a move of *unit* to *destination* lands in another workspace, ``None`` within one or for plain files."""
         origin, target = unit.root.store, destination.root.store
 
@@ -561,7 +560,7 @@ class _Landed:
 
 
 def _land(
-    unit: _Unit, destination: _Unit, journal: _Journal, park: _Park, staging: Path
+    unit: Unit, destination: Unit, journal: Journal, park: _Park, staging: Path
 ) -> tuple[list[RowChange], list[_Indexing]]:
     """Move a parked unit's files and rows to *destination*, returning the projection to reindex.
 
@@ -582,9 +581,9 @@ def _land(
             continue
 
         if old == description and names[0] != names[1]:
-            text = _decode_existing(held, _shown(unit.root, old)).text
+            text = decode_existing(held, shown_path(unit.root, old)).text
             repointed = repoint_asset_refs(text, *names)
-            staged = _write_workspace_file(staging, new, repointed.encode("utf-8"))
+            staged = write_workspace_file(staging, new, repointed.encode("utf-8"))
             # Repointed references leave the content as it was, so its date stays.
             shutil.copystat(held, staged)
             journal.install(staged, workspace / new)
@@ -611,11 +610,11 @@ class _Installed:
 
 
 def _install_files(
-    resolved: Sequence[_Resolved],
-    evicted: Iterable[_Unit],
+    resolved: Sequence[Resolved],
+    evicted: Iterable[Unit],
     converted: Mapping[int, _Converted],
-    staged: Mapping[int, Iterable[_WorkspaceChange]],
-    journal: _Journal,
+    staged: Mapping[int, Iterable[WorkspaceChange]],
+    journal: Journal,
 ) -> _Installed:
     """Land every item's files, returning the projections to index and the row changes to make.
 
@@ -627,21 +626,21 @@ def _install_files(
         *(
             (index, vacate)
             for index, item in enumerate(resolved)
-            if (vacate := _vacate_of(item.effect)) is not None
+            if (vacate := vacate_of(item.effect)) is not None
         ),
-        *((len(resolved) + n, _Vacate(unit, None)) for n, unit in enumerate(evicted)),
+        *((len(resolved) + n, Vacate(unit, None)) for n, unit in enumerate(evicted)),
     )
-    vacating = sorted(vacates, key=lambda pair: _depth(pair[1].unit.path), reverse=True)
+    vacating = sorted(vacates, key=lambda pair: depth(pair[1].unit.path), reverse=True)
     moving = sorted(
         (
             (index, effect.unit, destination)
             for index, effect in vacating
             if (destination := effect.destination) is not None
         ),
-        key=lambda move: _depth(move[2].path),
+        key=lambda move: depth(move[2].path),
     )
     # Rows wait on a stem no document has, so a swap never meets itself.
-    token = f"{_PARK_STEM}/{uuid4().hex}"
+    token = f"{_PARK_STEM}/{new_id()}"
     parks: dict[int, _Park] = {}
     installed = _Installed()
     rows, pending = installed.rows, installed.pending
@@ -676,23 +675,23 @@ def _install_files(
 
     for index, item in enumerate(resolved):
         match item.effect:
-            case _TextEffect() | _UploadEffect() if index in converted:
+            case TextEffect() | UploadEffect() if index in converted:
                 pending.append(
                     _install_converted(converted[index], staged[index], journal)
                 )
                 rows += _converted_rows(converted[index])
-            case _TextEffect() as effect:
+            case TextEffect() as effect:
                 pending.append(_install_text(effect, journal, staging / str(index)))
-            case _MakeDir(target=target):
+            case MakeDir(target=target):
                 journal.mkdir(target.full_path)
-            case _Vacate():
+            case Vacate():
                 pass
 
     return installed
 
 
 @asynccontextmanager
-async def _journaled(roots: Iterable[Root]) -> AsyncGenerator[_Journal]:
+async def _journaled(roots: Iterable[Root]) -> AsyncGenerator[Journal]:
     """The journal of a change to *roots*, closed on leaving, see :func:`_commit_journaled`.
 
     It stages and parks beside every root it changes, so each step stays a
@@ -700,18 +699,18 @@ async def _journaled(roots: Iterable[Root]) -> AsyncGenerator[_Journal]:
     that stages into it.  Leaving removes that area, unless the change is kept.
     """
     parent = os.path.commonpath([root.path.parent for root in roots])
-    journal = _Journal(Path(parent, f"{_STAGE_PREFIX}{uuid4().hex}"))
+    journal = Journal(Path(parent, f"{STAGE_PREFIX}{new_id()}"))
 
     try:
         yield journal
     finally:
-        _ = await asyncio.to_thread(journal.close)
+        _ = await anyio.to_thread.run_sync(journal.close)
 
 
 async def _index_one(item: _Indexing, rows: _Pendings) -> Exception | None:
     """Index one projection, returning its failure rather than raising it, so the others go on."""
     try:
-        await _index_projection(
+        await index_projection(
             item.store, rows[item.store.store_key, item.description_path]
         )
     except Exception as exc:
@@ -733,7 +732,7 @@ async def _index_entry(
     """Index one entry's projections, its assets concurrently before itself, returning the first failure."""
     *assets, entry = projections
     failures = [
-        *await asyncio.gather(*(_index_one(asset, rows) for asset in assets)),
+        *await gather(lambda asset: _index_one(asset, rows), assets),
         await _index_one(entry, rows),
     ]
 
@@ -755,16 +754,16 @@ async def _index_all(
         [item for item in group if final[item.store, item.description_path] is item]
         for group in pending
     )
-    failures = await bounded_gather(
-        filter(None, groups),
+    failures = await gather(
         lambda group: _index_entry(group, rows),
+        filter(None, groups),
         limit=settings.jobs.max_concurrency,
     )
 
     return next((failure for failure in failures if failure is not None), None)
 
 
-async def _rows_committed(journal: _Journal) -> bool | None:
+async def _rows_committed(journal: Journal) -> bool | None:
     """Whether the rows of a change that failed committed nonetheless, as when only the acknowledgement was lost.
 
     None when PostgreSQL cannot tell, since the rows may have committed all the same.
@@ -783,7 +782,7 @@ async def _rows_committed(journal: _Journal) -> bool | None:
 
 
 async def _commit_journaled[T](
-    journal: _Journal, install: Callable[[], Awaitable[tuple[T, Sequence[RowChange]]]]
+    journal: Journal, install: Callable[[], Awaitable[tuple[T, Sequence[RowChange]]]]
 ) -> T:
     """Run *install*, which changes files through *journal* and returns the rows to change with them, and commit both.
 
@@ -804,16 +803,16 @@ async def _commit_journaled[T](
                     await change(s)
 
                 # Named before the commit, so the files can follow the rows whatever cuts it short.
-                await asyncio.to_thread(
+                await anyio.to_thread.run_sync(
                     journal.prepare, await db_changes.transaction_id(s)
                 )
 
     except BaseException:
         match await _rows_committed(journal):
             case True:
-                await asyncio.to_thread(journal.commit)
+                await anyio.to_thread.run_sync(journal.commit)
             case False:
-                await asyncio.to_thread(journal.rollback)
+                await anyio.to_thread.run_sync(journal.rollback)
             case None:
                 # Kept as it is, for the next boot to settle once PostgreSQL answers.
                 logger.error(
@@ -822,20 +821,20 @@ async def _commit_journaled[T](
                 )
 
         if not journal.settled:
-            await asyncio.to_thread(journal.keep)
+            await anyio.to_thread.run_sync(journal.keep)
 
         raise
 
-    await asyncio.to_thread(journal.commit)
+    await anyio.to_thread.run_sync(journal.commit)
 
     return result
 
 
 async def commit_change[S, T](
     roots: Sequence[Root],
-    stage: Callable[[_Journal], S],
+    stage: Callable[[Journal], S],
     install: Callable[
-        [_Journal, S],
+        [Journal, S],
         Awaitable[tuple[tuple[T, WorkspaceChanged | None], Sequence[RowChange]]],
     ],
 ) -> T:
@@ -852,7 +851,7 @@ async def commit_change[S, T](
 
     async def commit() -> T:
         async with _journaled(roots) as journal:
-            staged = await asyncio.to_thread(stage, journal)
+            staged = await anyio.to_thread.run_sync(stage, journal)
 
             async with locked(*roots):
                 result, changed = await _commit_journaled(
@@ -867,7 +866,7 @@ async def commit_change[S, T](
 
     # Shielded as one unit through the journal's cleanup, since a cancel stops
     # no thread moving files, which a rollback would then miss.
-    return await shield_to_completion(commit())
+    return await shielded(commit())
 
 
 async def _drop_stale(store: Workspace, stem: str, held: ContentStat | None) -> None:
@@ -884,12 +883,12 @@ async def _drop_stale(store: Workspace, stem: str, held: ContentStat | None) -> 
     description = Part(stem, "description").path
 
     async def drop(
-        journal: _Journal, _: None
+        journal: Journal, _: None
     ) -> tuple[tuple[None, WorkspaceChanged | None], list[RowChange]]:
         if await description_stat(store, stem) != held:
             return (None, None), []
 
-        await asyncio.to_thread(journal.remove, store.path / description)
+        await anyio.to_thread.run_sync(journal.remove, store.path / description)
         changed = WorkspaceChanged(
             (store.scope.prefix,),
             deletes=(Location(Root.of(store), description).canonical,),
@@ -909,25 +908,33 @@ async def _commit(
     converted: Mapping[int, _Converted],
     host: bool,
     record: RowChange | None,
+    fingerprint: str | None,
 ) -> AppliedChangeset:
     roots = [location.root for location in locations(items)]
     rows_to_index: _Pendings = {}
 
     async def install(
-        journal: _Journal, staged: Mapping[int, Iterable[_WorkspaceChange]]
+        journal: Journal, staged: Mapping[int, Iterable[WorkspaceChange]]
     ) -> tuple[
         tuple[tuple[AppliedChangeset, _Installed], WorkspaceChanged], list[RowChange]
     ]:
-        resolved, plan, changed = await _resolve_all(items, host=host)
+        resolved, plan, changed = await resolve_all(items, host=host)
+
+        if fingerprint is not None and (
+            await anyio.to_thread.run_sync(fingerprint_of, resolved, plan) != fingerprint
+        ):
+            raise ChangeRefused(
+                status_code=409, detail=changed_since_approved().current
+            )
 
         for index, done in converted.items():
             if resolved[index].effect != done.effect:
                 shown = done.effect.target.canonical
                 raise ChangeRefused(
-                    status_code=409, detail=_changed_meanwhile(shown).current
+                    status_code=409, detail=changed_meanwhile(shown).current
                 )
 
-        installed = await asyncio.to_thread(
+        installed = await anyio.to_thread.run_sync(
             _install_files, resolved, plan.evicted, converted, staged, journal
         )
         rows = list(installed.rows)
@@ -963,6 +970,7 @@ async def apply_changeset(
     *,
     host: bool = False,
     record: RowChange | None = None,
+    fingerprint: str | None = None,
 ) -> AppliedChangeset:
     """Commit *items* all or nothing, see the module docstring for the phases.
 
@@ -974,6 +982,9 @@ async def apply_changeset(
         record: A row write of the caller's own in the changeset's transaction,
             which commits with the files or not at all, and whose exception
             rolls the files back.
+        fingerprint: The fingerprint the user approved, see
+            :func:`~hivegent.workspace.changeset.report.fingerprint`, which
+            the items must still have under the locks.
 
     Returns:
         The reports and how the workspaces changed.
@@ -994,22 +1005,22 @@ async def apply_changeset(
     converted: dict[int, _Converted] = {}
 
     if any(_converts(op) for op in items):
-        planned, _plan, _changed = await _resolve_all(items, host=host)
+        planned, _plan, _changed = await resolve_all(items, host=host)
         converting = {
             index: (store, effect)
             for index, item in enumerate(planned)
-            if isinstance(effect := item.effect, _TextEffect | _UploadEffect)
-            and (isinstance(effect, _UploadEffect) or effect.is_original)
+            if isinstance(effect := item.effect, TextEffect | UploadEffect)
+            and (isinstance(effect, UploadEffect) or effect.is_original)
             and (store := effect.target.root.store) is not None
         }
-        done = await bounded_gather(
-            converting.values(), _convert, limit=settings.jobs.max_concurrency
+        done = await gather(
+            _convert, converting.values(), limit=settings.jobs.max_concurrency
         )
         converted = dict(zip(converting, done, strict=True))
 
     # Indexing what committed runs to completion too, which the startup
     # reconcile would only catch up on otherwise.
-    return await shield_to_completion(_commit(items, converted, host, record))
+    return await shielded(_commit(items, converted, host, record, fingerprint))
 
 
 def _converts(op: Item) -> bool:

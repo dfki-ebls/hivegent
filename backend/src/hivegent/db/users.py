@@ -15,7 +15,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ._common import affected_rows, ensure_row
+from ._common import ensure_row
 from .engine import session
 from .models import Conversation, Document, Group, User, Workspace
 
@@ -118,13 +118,10 @@ async def delete_all_identities() -> None:
         await s.execute(delete(Group))
 
 
-async def delete_user(user_id: str) -> bool:
-    """Delete one user row.  Cascades to memory, conversations, and the workspace.
+async def delete_user(user_id: str, *, s: AsyncSession) -> None:
+    """Delete one user row in the transaction of *s*.  Cascades to memory, conversations, and the workspace.
 
-    Returns ``True`` if a row was deleted.  The user can re-materialise
-    via :func:`ensure_user` on the next request, so this is the right
-    primitive for "wipe all data for this user".
+    The user can re-materialise via :func:`ensure_user` on the next request,
+    so this is the right primitive for "wipe all data for this user".
     """
-    async with session() as s:
-        result = await s.execute(delete(User).where(User.id == user_id))
-    return affected_rows(result) > 0
+    await s.execute(delete(User).where(User.id == user_id))

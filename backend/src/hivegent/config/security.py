@@ -107,7 +107,9 @@ class SecuritySettings(Section):
     The proxy resolves destinations and rejects non-public addresses, while
     the application enforces the hostname allowlist on every request and
     redirect.
-    Operator-configured endpoints use a separate direct client.
+    Operator-configured endpoints use a separate client, which connects
+    directly, or through ``operator_proxy_url`` if set, such as in a
+    container without a route to the network of its own.
 
     ``web_urls`` scopes what ``web_fetch`` may open, including redirect hops,
     and its empty default leaves the tool unregistered.
@@ -122,6 +124,7 @@ class SecuritySettings(Section):
     """
 
     egress_proxy_url: HttpOperatorUrl | None = None
+    operator_proxy_url: HttpOperatorUrl | None = None
     expose_api_docs: bool = False
     web_urls: UrlPolicySettings = UrlPolicySettings()
 

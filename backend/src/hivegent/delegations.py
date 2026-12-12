@@ -25,7 +25,6 @@ The registry lives in the process like :data:`hivegent.runs.runs`, so it holds
 for the single-process deployment and the tasks end with the process.
 """
 
-import asyncio
 import logging
 from collections import Counter
 from collections.abc import AsyncGenerator, Callable, Generator, Iterable
@@ -34,6 +33,9 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+import anyio
+import anyio.to_thread
+from anyio import TaskHandle
 from pydantic_ai.messages import (
     FunctionToolResultEvent,
     ModelMessage,
@@ -46,11 +48,11 @@ from pydantic_ai_harness.sub_agents import (
     DelegationTasks,
 )
 
+from .aio import background
 from .auth import Lease, leases
 from .config import settings
 from .db.conversations import OwnedConversation
 from .jobs import ConversationActivity, manager
-from .shared.tasks import cancel_and_drain
 from .store import User
 
 __all__ = ["TASKS_FOLDER", "Delegations", "Wake", "delegations"]
@@ -80,10 +82,10 @@ class _Entry:
     owner: DelegationTasks
     wake: Wake
     lease: Lease | None = None
-    keeper: asyncio.Task[None] | None = None
+    keeper: TaskHandle[None] | None = None
     turns: int = 0
     spent: list[_Spent] = field(default_factory=list[_Spent])
-    opened: asyncio.Event = field(default_factory=asyncio.Event)
+    opened: anyio.Event = field(default_factory=anyio.Event)
 
     @property
     def reported(self) -> bool:
@@ -115,8 +117,8 @@ class Delegations:
     _entries: dict[OwnedConversation, _Entry] = field(
         default_factory=dict[OwnedConversation, _Entry]
     )
-    _keepers: dict[OwnedConversation, asyncio.Task[None]] = field(
-        default_factory=dict[OwnedConversation, asyncio.Task[None]]
+    _keepers: dict[OwnedConversation, TaskHandle[None]] = field(
+        default_factory=dict[OwnedConversation, TaskHandle[None]]
     )
     _suspended: Counter[OwnedConversation | str | None] = field(
         default_factory=Counter[OwnedConversation | str | None]
@@ -219,7 +221,7 @@ class Delegations:
             if task_id not in entry.owner.records:
                 return None
 
-            return await asyncio.to_thread(entry.owner.history, task_id)
+            return await anyio.to_thread.run_sync(entry.owner.history, task_id)
 
         saved = await DelegationTasks.discover(self._folder(conversation))
         task = saved.tasks.get(task_id)
@@ -248,7 +250,7 @@ class Delegations:
     async def idle(self, conversation: OwnedConversation) -> None:
         """Return once the conversation's task owner closed, which it does once no turn, task, or report remains."""
         if (keeper := self._keepers.get(conversation)) is not None:
-            _ = await asyncio.gather(keeper, return_exceptions=True)
+            await keeper.wait()
 
     async def aclose(self) -> None:
         """Stop every task and close every owner."""
@@ -283,7 +285,7 @@ class Delegations:
                 self._observe(entry, event)
 
             entry.owner.observer = observe
-            entry.keeper = self._keepers[conversation] = asyncio.create_task(
+            entry.keeper = self._keepers[conversation] = background.start(
                 self._keep(entry, principal, self._keepers.get(conversation))
             )
 
@@ -293,7 +295,7 @@ class Delegations:
         return entry
 
     async def _keep(
-        self, entry: _Entry, principal: User, previous: asyncio.Task[None] | None
+        self, entry: _Entry, principal: User, previous: TaskHandle[None] | None
     ) -> None:
         """Hold the entry's owner open under a lease of *principal* until it is closed or the lease lapsed.
 
@@ -302,7 +304,7 @@ class Delegations:
         """
         try:
             if previous is not None:
-                _ = await asyncio.gather(previous, return_exceptions=True)
+                await previous.wait()
 
             with leases.hold(principal) as lease:
                 entry.lease = lease
@@ -321,7 +323,7 @@ class Delegations:
             self._leave(entry)
             entry.opened.set()
 
-            if self._keepers.get(entry.conversation) is asyncio.current_task():
+            if self._keepers.get(entry.conversation) is entry.keeper:
                 del self._keepers[entry.conversation]
 
     def _leave(self, entry: _Entry) -> None:
@@ -350,11 +352,16 @@ class Delegations:
             entry.wake(entry.conversation, entry.lease.current)
         elif not entry.busy:
             self._leave(entry)
-            _ = entry.keeper.cancel()
+            entry.keeper.cancel()
 
     async def _stop(self, conversations: Iterable[OwnedConversation]) -> None:
         keepers = [self._keepers[c] for c in list(conversations) if c in self._keepers]
-        _ = await asyncio.gather(*(cancel_and_drain(keeper) for keeper in keepers))
+
+        for keeper in keepers:
+            keeper.cancel()
+
+        for keeper in keepers:
+            await keeper.wait()
 
 
 delegations = Delegations()

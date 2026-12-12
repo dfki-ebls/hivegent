@@ -22,6 +22,7 @@ from .limits import LimitsSettings
 from .llm import LlmSettings, MultimodalSettings
 from .observability import LoggingSettings
 from .retrieval import EmbeddingSettings, LocalEmbeddingSettings, RerankSettings
+from .security import SecuritySettings
 
 __all__ = [
     "CONFIG_FILE_ENV_VAR",
@@ -118,6 +119,8 @@ class ModelSettings(BaseSettings):
     limits: LimitsSettings = LimitsSettings()
     # Read by the model clients as by every other, so the fetcher reaches their endpoints alike.
     network: NetworkSettings = NetworkSettings()
+    # Its `operator_proxy_url` is how the model clients reach their endpoints, and it holds no secret.
+    security: SecuritySettings = SecuritySettings()
 
     @model_validator(mode="after")
     def _check_endpoints(self) -> Self:

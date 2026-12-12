@@ -10,6 +10,7 @@ from hivegent.tools.base import Direct, SearchPath
 from hivegent.tools.changes import Changeset, Write
 from hivegent.tools.changeset import stage_changes
 from hivegent.tools.workspace_os import (
+    NODE_CHARS,
     WORKSPACE_MOUNT,
     ChangesetLimits,
     Deleted,
@@ -40,6 +41,7 @@ def _mount(
     *,
     writable: bool = False,
     limits: ChangesetLimits = _LIMITS,
+    folder_max_chars: int = _LIMITS.max_chars,
 ) -> WorkspaceOS:
     """The mount a run gets, `/tmp` writable in every mode as it is there."""
     scoped = SearchPath.of(
@@ -56,6 +58,7 @@ def _mount(
         paths=(scoped, tmp),
         environ={},
         limits=limits,
+        folder_max_chars=folder_max_chars,
         writable=(scoped, tmp) if writable else (tmp,),
     )
 
@@ -297,6 +300,61 @@ def test_limits_hold_across_the_run(workspace: Path) -> None:
 
     with pytest.raises(PermissionError, match="paths"):
         mount.path_unlink(_virtual("reports/q1.md"))
+
+
+def test_tmp_is_held_to_what_it_may_hold_as_it_is_written(workspace: Path) -> None:
+    """A program's `/tmp` stays in memory until it ends, so its quota bounds what it holds, not what it changed."""
+    limits = ChangesetLimits(max_operations=1, max_deletes=0, max_chars=1)
+    mount = _mount(workspace, limits=limits, folder_max_chars=10 + 2 * NODE_CHARS)
+    _ = mount.path_write_text(PurePosixPath("/tmp/a.txt"), "x" * 8)
+
+    with pytest.raises(MemoryError, match="characters"):
+        _ = mount.path_write_text(PurePosixPath("/tmp/b.txt"), "y" * 8)
+
+    # A rewrite or removal gives back what the file held.
+    for _round in range(3):
+        _ = mount.path_write_text(PurePosixPath("/tmp/a.txt"), "x" * 8)
+
+    mount.path_unlink(PurePosixPath("/tmp/a.txt"))
+    _ = mount.path_write_text(PurePosixPath("/tmp/b.txt"), "y" * 8)
+    mount.path_rename(PurePosixPath("/tmp/b.txt"), PurePosixPath("/tmp/c.txt"))
+    _ = mount.path_write_text(PurePosixPath("/tmp/d.txt"), "z" * 2)
+
+    with pytest.raises(MemoryError, match="characters"):
+        _ = mount.path_write_text(PurePosixPath("/tmp/e.txt"), "z")
+
+
+def test_tmp_counts_empty_files_and_directories_and_a_refused_write_holds_nothing(
+    workspace: Path,
+) -> None:
+    """An empty node takes memory too, and a write refused for its parent holds none of the quota."""
+    mount = _mount(workspace, folder_max_chars=3 * NODE_CHARS)
+    mount.path_mkdir(PurePosixPath("/tmp/a"), parents=False, exist_ok=False)
+    _ = mount.path_write_text(PurePosixPath("/tmp/a/b.txt"), "")
+    _ = mount.path_write_text(PurePosixPath("/tmp/c.txt"), "")
+
+    with pytest.raises(MemoryError, match="characters"):
+        _ = mount.path_write_text(PurePosixPath("/tmp/d.txt"), "")
+
+    held = mount.nodes.held
+
+    with pytest.raises(NotADirectoryError):
+        _ = mount.path_write_text(PurePosixPath("/tmp/c.txt/e.txt"), "")
+
+    assert mount.nodes.held == held == 3 * NODE_CHARS
+
+
+def test_tmp_counts_the_files_a_program_removes_from_disk(workspace: Path) -> None:
+    """A removal the overlay remembers takes memory like an empty node."""
+    for name in "abc":
+        (workspace.parent / "tmp" / f"{name}.txt").write_text(name)
+
+    mount = _mount(workspace, folder_max_chars=2 * NODE_CHARS)
+    mount.path_unlink(PurePosixPath("/tmp/a.txt"))
+    mount.path_unlink(PurePosixPath("/tmp/b.txt"))
+
+    with pytest.raises(MemoryError, match="characters"):
+        mount.path_unlink(PurePosixPath("/tmp/c.txt"))
 
 
 def test_only_a_directory_a_write_does_not_imply_charges_an_operation(

@@ -8,12 +8,13 @@ a lock or writes anything, and :func:`rechunk` is the one public operation
 left here, since it changes the index and never the workspace.
 """
 
-import asyncio
 import difflib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import anyio
+import anyio.to_thread
 from exar.ingest import binary_media_type
 from exar.text import Decoded, decode, plural, replace_once
 
@@ -24,7 +25,7 @@ from ..store import Workspace
 from ..tools.changes import Basis, ChangeRefused, TextEdit, WriteMode
 from ..tools.entries import ContentStat, TreeStat
 from ..workspace_events import announce_workspace_changed
-from .indexing import _upsert_pending, chunk_and_index_document
+from .indexing import chunk_and_index_document, upsert_pending
 from .locks import locked_transaction
 from .metadata import current_entry_metadata
 from .operations import Root
@@ -235,7 +236,7 @@ def _prepended(path: str, length: int) -> Localized[str]:
     )
 
 
-def _binary_write(path: str) -> Localized[str]:
+def binary_write(path: str) -> Localized[str]:
     return Localized(
         en=f"'{path}' {BINARY_WRITE_REASON}",
         de=(
@@ -246,7 +247,7 @@ def _binary_write(path: str) -> Localized[str]:
     )
 
 
-def _regenerated(report: str, path: str) -> Localized[str]:
+def regenerated(report: str, path: str) -> Localized[str]:
     return Localized(
         en=(
             f"{report} Its searchable markdown '{path}' was "
@@ -259,7 +260,7 @@ def _regenerated(report: str, path: str) -> Localized[str]:
     )
 
 
-def _decode_existing(file_path: Path, shown: str) -> Decoded:
+def decode_existing(file_path: Path, shown: str) -> Decoded:
     """Decode an existing workspace file, rejecting content that is not text.
 
     Reads go through the shared decoder so a legacy-encoded file is editable
@@ -289,7 +290,7 @@ def _editable_text(file_path: Path, shown: str) -> Decoded | None:
             status_code=422,
             detail=_binary_media(shown, media_type).current,
         )
-    return _decode_existing(file_path, shown) if file_path.is_file() else None
+    return decode_existing(file_path, shown) if file_path.is_file() else None
 
 
 def _transcode_note(source_encoding: str | None) -> str:
@@ -311,7 +312,7 @@ def _fingerprint(basis: Basis) -> str:
     return f"mtime {basis.mtime_ns}, size {basis.size}, inode {basis.inode}"
 
 
-def _check_basis(
+def check_basis(
     shown: str, file_path: Path | None, basis: Basis | None, current: str | None = None
 ) -> None:
     """Reject a change unless *file_path* still matches *basis*.
@@ -455,7 +456,7 @@ def derive_text(
     """
     decoded = None if source is None else _editable_text(source, shown)
     current = None if decoded is None else decoded.text
-    _check_basis(shown, source, basis, current)
+    check_basis(shown, source, basis, current)
     content, report = mutate(current)
     note = _transcode_note(decoded.encoding if decoded else None)
 
@@ -470,14 +471,14 @@ async def rechunk(store: Workspace, safe: str) -> None:
     async with locked_transaction(Root.of(store)) as s:
         file_path = store.workspace_dir() / safe
         shown = store.scope.render(safe)
-        decoded = await asyncio.to_thread(_editable_text, file_path, shown)
+        decoded = await anyio.to_thread.run_sync(_editable_text, file_path, shown)
 
         if decoded is None:
             raise ChangeRefused(
                 status_code=404, detail=document_not_found(shown).current
             )
 
-        pending = await _upsert_pending(
+        pending = await upsert_pending(
             store,
             await current_entry_metadata(store, safe, s=s),
             decoded.text,

@@ -1,21 +1,22 @@
 """Unit tests for reranker config gating and the search over the document memory."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 from uuid import UUID
 
 import httpx2
 import pytest
-from cbrkit.indexable import Hybrid, Pgvector, Unscoped
+from cbrkit.indexable import Hybrid, Pgvector, Sparse, Unscoped
 from cbrkit.retrieve.rerank import HTTP, CrossEncoder, Rerank
 from cbrkit.sim.embed import for_queries
-from cbrkit.typing import Casebase, SimMap
-from exar.memory import InMemoryMemory
+from cbrkit.typing import Batch, Selection
+from exar.memory import InMemory
+from exar.pydantic_ai import toolset
 from exar.text import LineClip
 from exar.typing import Hit
 from pydantic import SecretStr, ValidationError
-from pydantic_ai import Tool, models
+from pydantic_ai import models
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from hivegent import retrieval
@@ -35,7 +36,7 @@ from hivegent.tools.retrieval import (
     search,
 )
 
-type _Batches = Sequence[tuple[Casebase[UUID, str], str]]
+type _Batches = Sequence[Batch[UUID, str]]
 
 
 def _chunk(key: UUID, text: str) -> RetrievedChunk:
@@ -74,23 +75,28 @@ def _storage(
     """A chunk storage that never connects, for a stubbed retriever."""
     return storage(
         engine=create_async_engine("postgresql+psycopg://"),
+        key_type=UUID,
         model=Chunk,
-        index_type="sparse",
+        index=Sparse(),
         value_column=Chunk.text.key,
         tsvector_column=Chunk.tsv.key,
         scope=Unscoped.TABLE,
     )
 
 
-async def _empty(_search_type: SearchType) -> InMemoryMemory[UUID, Chunk]:
-    return InMemoryMemory()
+async def _empty(_search_type: SearchType) -> InMemory[UUID, Chunk]:
+    return InMemory(key_type=UUID)
 
 
-type _Rankings = list[tuple[Casebase[UUID, str], SimMap[UUID, float]]]
+type _Rankings = list[Selection[UUID, str]]
 
 
 def test_search_publishes_its_query_minimum_and_chunk_schema() -> None:
-    schema = Tool(search(memory=_empty, result_mapper=_chunks)).function_schema
+    schema = (
+        toolset([search(memory=_empty, result_mapper=_chunks)])
+        .tools["search"]
+        .function_schema
+    )
     queries = schema.json_schema["properties"]["queries"]
 
     assert queries["items"]["minLength"] == 20
@@ -160,7 +166,7 @@ def test_the_http_reranker_borrows_its_provider() -> None:
 
 
 async def test_search_batches_the_queries_and_fuses_the_reranked_pools() -> None:
-    a, b, c, d, e = keys = tuple(UUID(int=i) for i in range(5))
+    a, b, c, d, e = tuple(UUID(int=i) for i in range(5))
     rankings = {
         q: {k: 1 / (i + 1) for i, k in enumerate(ranked)}
         for q, ranked in {"q1": [a, b, c], "q2": [d, e, c]}.items()
@@ -173,12 +179,14 @@ async def test_search_batches_the_queries_and_fuses_the_reranked_pools() -> None
     async def retrieve(batches: _Batches, /) -> _Rankings:
         retrieved.append([q for _, q in batches])
 
-        return [({k: str(k) for k in rankings[q]}, rankings[q]) for _, q in batches]
+        return [
+            Selection({k: str(k) for k in rankings[q]}, rankings[q]) for _, q in batches
+        ]
 
     async def rerank(batches: _Batches, /) -> _Rankings:
         reranked.extend(q for _, q in batches)
 
-        return [(cases, rankings[q]) for cases, q in batches]
+        return [Selection(cases, rankings[q]) for cases, q in batches]
 
     def retriever(*, storage: object, search: object, limit: int):
         retriever_args.update(search=search, limit=limit)
@@ -186,7 +194,7 @@ async def test_search_batches_the_queries_and_fuses_the_reranked_pools() -> None
         return retrieve
 
     class Rows(Pgvector[UUID, Chunk]):
-        async def get_where(self, where: object) -> dict[UUID, Chunk]:
+        async def get_cases(self, keys: Collection[UUID], /) -> dict[UUID, Chunk]:
             reads.append(None)
 
             return {key: _row(str(key)) for key in keys}
@@ -208,7 +216,7 @@ async def test_search_batches_the_queries_and_fuses_the_reranked_pools() -> None
     assert retriever_args == {"search": Hybrid(), "limit": 4}
     assert (retrieved, reranked, len(reads)) == ([["q1", "q2"]], ["q1", "q2"], 1)
     # c ranks third for both queries, which fusing the whole pools finds.
-    assert [r.text for r in output.metadata] == [str(c)]
+    assert [r.text for r in output.data] == [str(c)]
 
 
 async def test_warm_up_loads_the_local_embedder_and_reranker() -> None:

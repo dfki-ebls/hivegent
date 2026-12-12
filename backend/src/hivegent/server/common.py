@@ -1,10 +1,10 @@
 """Shared helpers for server routes and operations."""
 
-import asyncio
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import replace
 from uuid import UUID
 
+from exar.text import nfc
 from fastapi import HTTPException
 
 from .. import workspace
@@ -16,13 +16,11 @@ from ..config import model_settings, parse_uuid, sanitize_document_path
 from ..conversation_files import delete_conversations
 from ..db.conversations import OwnedConversation
 from ..db.users import delete_user, load_preferences
-from ..files import remove_path
 from ..jobs import manager
 from ..llm import model_from_config
 from ..llm_config import LlmConfig, ReasoningEffort, chat_llm
 from ..prompts import compose_instructions
 from ..shared.l10n import Localized, current_language
-from ..shared.text import normalize_unicode
 from ..skills import LibraryGrant, library
 from ..store import (
     AccessDenied,
@@ -37,6 +35,7 @@ from ..types import (
     FilterEntry,
     Preferences,
 )
+from ..workspace import RowChange
 
 __all__ = [
     "CONVERSATION_NOT_FOUND",
@@ -128,7 +127,7 @@ def parse_document_scope(
         """Yield each addressable entry as its scope and its entry by local path."""
         for entry in entries:
             try:
-                prefix, local = split_scope_path(normalize_unicode(entry.path))
+                prefix, local = split_scope_path(nfc(entry.path))
             except ValueError:
                 continue
 
@@ -261,26 +260,26 @@ def resolve_workspace(user: User, scope: str, *, write: bool = False) -> Workspa
     return store
 
 
-async def delete_scope_data(granted: LibraryGrant) -> None:
-    """Delete the workspace and skills of *granted*'s scope, announcing the emptied workspace."""
-    await asyncio.gather(
-        workspace.delete_all(granted.store),
-        asyncio.to_thread(remove_path, library(granted.scope).path),
-    )
+async def delete_scope_data(granted: LibraryGrant, *rows: RowChange) -> None:
+    """Delete the workspace and skills of *granted*'s scope with *rows*, announcing the emptied workspace.
+
+    All of it is one change under the locks of both folders, so no write of the
+    scope lands in the middle of it.
+    """
+    await workspace.delete_all(granted.store, library(granted.scope), rows=rows)
 
 
 async def delete_user_data(user: User) -> None:
     """Delete everything *user* owns.
 
-    Their jobs are cancelled first, so no queued upload lands afterwards.
-    Their scope's data (:func:`delete_scope_data`) and the conversations
-    (turns, rows, and folders) go independently, and deleting the ``User``
-    row then cascades to memory.  The user re-materialises lazily on the
-    next request.
+    Their jobs and the conversations (turns, rows, and folders) go first, so
+    nothing of theirs still runs, waiting for a lock the last step holds.  Their
+    scope's data (:func:`delete_scope_data`) then goes with the ``User`` row
+    in one change, which cascades to memory, so no write of theirs lands in the
+    middle of it.  The user re-materialises lazily on the next request.
     """
     await manager.cancel_owner(user.id)
-    await asyncio.gather(
-        delete_scope_data(LibraryGrant(user.home)),
-        delete_conversations(user),
+    await delete_conversations(user)
+    await delete_scope_data(
+        LibraryGrant(user.home), lambda s: delete_user(user.id, s=s)
     )
-    await delete_user(user.id)

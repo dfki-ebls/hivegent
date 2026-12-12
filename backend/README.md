@@ -32,6 +32,7 @@ A move, a generation, and the batch of `POST /changes` change something differen
 Every authenticated request, to the REST API and to `/mcp` alike, passes `server.rate_limit.admit`: the maintenance gate and the `rate_limits.request` bucket, as a router dependency of the API and as ASGI middleware behind FastMCP's authentication on `/mcp`.
 On top, each costly route declares the bucket it spends once, with its dependency: uploads, reconversions, rechunks, writes, and workspace changes (`upload`), transcription, generations, case base queries, and archives, and watermark detection, refused with 429 and `Retry-After` once empty.
 The chat route spends its bucket itself, since only the parsed request and the stored turn tell which: a request answering the approvals or questions a turn awaits spends `resume`, which continues the turn rather than start one, and anything else, a continuation answering nothing included, spends `chat`, so an approval-heavy session does not run out of turns.
+Either is spent once the stored conversation is loaded, before the run is prepared, so a refused request never pays for its documents or attachments.
 A bulk request names at most `server.models.MAX_CHANGE_OPERATIONS` paths.
 Each upload route bounds its body by FastAPI's `max_body_size` to its file limit plus the form around it (`operations.upload_body_limit`), so a larger one is refused with 413 while it arrives rather than once it is spooled, and a form parses at most one file and two fields (`form_limits`).
 The Teams bridge spends its own `rate_limits.teams` buckets instead, since all Teams users share its one identity, and its users stay unnamed, since the backend could not verify who they are.
@@ -115,7 +116,7 @@ The boot migrates before it reconciles the index, so the next start chunks and e
 
 `hivegent migrate` upgrades to the latest revision for ad-hoc use, such as in a maintenance window, and the standard `alembic` subcommands work in development.
 Every host command that runs alone (`migrate`, `reindex`, `reset`) first prepares the data as a start does (`preparation.prepare_data`): it settles the changes a crashed server left, migrates, and verifies the schema, and `hivegent-manage` stops the server around it.
-In production the systemd unit from [`nixosModules.default`](../nix/nixos/service.nix) migrates during startup, and a failed migration exits non-zero, which the unit restarts (`Restart = "always"`).
+In production the systemd unit from [`nixosModules.default`](../nix/hivegent/nixos.nix) migrates during startup, and a failed migration exits non-zero, which the unit restarts (`Restart = "always"`).
 
 ### cbrkit and exar come from their dev branches for now
 
@@ -129,7 +130,7 @@ The dependency carries no version bound meanwhile, since the checkout still repo
 
 Settings layer init arguments over environment variables, credential files, and the TOML file.
 No `.env` file is read, since the working directory is the writable data directory in production.
-A credential is a file in `$CREDENTIALS_DIRECTORY`, which systemd sets for the unit and the container image points at `/run/secrets`.
+A credential is a file in `$CREDENTIALS_DIRECTORY`, which systemd sets for the unit and Compose points at `/run/secrets`.
 It is named `hivegent.<NAME>` for the variable `HIVEGENT_<NAME>` it replaces, e.g. `hivegent.LLM__PROVIDERS__LOCAL__API_KEY`, so the bridge's `hivegent-bridge.*` credentials stay apart in a shared directory.
 On NixOS the unit also imports every `hivegent.*` credential from the system credential store, see `services.hivegent.credentials`.
 Unlike an environment file, a credential is readable only by the unit's user and stays out of every subprocess's environment.
@@ -138,7 +139,7 @@ Every secret setting is a `SecretStr`, unwrapped by `config.reveal` only where a
 ### A model without vision is sent no image
 
 A conversation may switch models between turns, so a model without `vision` may inherit a history holding images, attached or read on another.
-`agents.guards.VISIONLESS_IMAGES` (`exar.pydantic_ai.VisionlessImages` with the vision of the run's LLM config) sends it every image as a short note on the wire only, so the stored conversation keeps them for a later model that can see, and a new attachment to it is refused outright.
+`agents.guards.VISIONLESS_IMAGES` (`exar.pydantic_ai.guards.VisionlessImages` with the vision of the run's LLM config) sends it every image as a short note on the wire only, so the stored conversation keeps them for a later model that can see, and a new attachment to it is refused outright.
 It is offered no tool flagged `seeing` either (`read_binary_document`, `AgentTools.seeing`), which `agents.guards.OFFERED_TOOLS` withholds on every agent, since what such a tool returns would only reach it as notes.
 
 ### Operator endpoints are typed
@@ -182,7 +183,7 @@ A model without `reasoning` takes any requested effort unchanged and `GET /setti
 
 `llm.create_openai_provider` gives OpenAI's own API pydantic-ai's `OpenAIProvider`, vLLM and Ollama their own providers, and llama.cpp, SGLang, and any other OpenAI-compatible server an `OpenAICompatibleProvider` named for the runtime, so every response, span, and embedding model carries the runtime's name.
 A self-hosted model is thus never priced as OpenAI's namesake, nor has its embedding input counted with OpenAI's tokenizer and cut to OpenAI's 8192 tokens, which is why only OpenAI's own models are cut client-side and a self-hosted server truncates for itself, vLLM with `truncate_prompt_tokens`.
-The provider profiles the model by its served name, the vLLM and Ollama ones by the families they serve and the OpenAI-compatible one by a `<vendor>/` prefix, and `llm.create_openai_chat_model` layers the configured `family` on top where the runtime takes one (`config.FAMILY_PROVIDERS`), the boot refusing it elsewhere, then the self-hosted profile, and the configured `context_window`, which pydantic-ai and pydantic-ai-harness otherwise know only for the models of genai-prices.
+The provider profiles the model by its served name, the vLLM and Ollama ones by the families they serve and the OpenAI-compatible one by a `<vendor>/` prefix, and `llm.model_from_config` layers the configured `family` on top where the runtime takes one (`config.FAMILY_PROVIDERS`), the boot refusing it elsewhere, then the self-hosted profile, and the configured `context_window`, which pydantic-ai and pydantic-ai-harness otherwise know only for the models of genai-prices.
 Thinking goes out as pydantic-ai's unified `thinking`, and llama.cpp, vLLM, and SGLang also get `chat_template_kwargs.enable_thinking`, with the budget of `llm.thinking_budget_tokens` on the two that cap it per request.
 
 ### vLLM tool arguments keep their defaults
@@ -207,11 +208,11 @@ It is exar's `extract_assets` host fact (`pipelines.HOST`), so off the converter
 ### Pipelines register by id
 
 The parsers, chunkers, media decoders, and worker executors are exar's (`exar.ingest`), and Hivegent keeps only the glue: the registries, the settings binding, the `Localized` labels, and the plugin registration.
-`pipelines.CONVERTERS` and `pipelines.CHUNKERS` map an id to a `shared.pipeline_registry.Pipeline`, the built-in ones wrapping exar's parsers and chunkers, the app's own (`llm` and `slumber`, which call the operator's models), and every enabled plugin's, refusing a taken or malformed id, so the id a document records names exactly one pipeline.
+`pipelines.CONVERTERS` and `pipelines.CHUNKERS` are `exar.ingest.Registry` objects that map an id to a `shared.pipeline_registry.Pipeline` and route a file to the first available converter that claims its extension (`CONVERTERS.route`), the built-in ones wrapping exar's parsers and chunkers, the app's own (`llm` and `slumber`, which call the operator's models), and every enabled plugin's, refusing a taken or malformed id, so the id a document records names exactly one pipeline.
 `email` (`.eml`) and `json` (JSON and JSON Lines as tables) are explicit choices that declare no AUTO extensions, like `pandoc`, and `markdown-context` is exar's `MarkdownChunker` with `context`, whose chunks start with the headings of their sections while their spans stay those of their passages.
-A registration is static metadata and exar imports each backend on its first call, so listing and AUTO routing import none, and AUTO tries the converters declaring a suffix in registration order, wrapping docling in host-side fallbacks after `exar.ingest.WithFallback` (`pipelines._RECOVERY`), each a task of its own so it gets an isolated worker, and each triggered only where it cannot drop content: anydoc, which reads an Office file in whole, for one docling fails on in any way, and `pdftotext` for a PDF docling refuses or garbles, where a fallback that yields no text fails too, so docling's error stands and the file becomes a stub with its name, type, and size, and a recovery is logged as a warning.
+A registration is static metadata and exar imports each backend on its first call, so listing and AUTO routing import none, and AUTO tries the converters declaring a suffix in registration order, wrapping docling in host-side fallbacks of `exar.ingest.AsyncWithFallback` (`pipelines._RECOVERY`), each a task of its own so it gets an isolated worker, and each triggered only where it cannot drop content: anydoc, which reads an Office file in whole, for one docling fails on in any way, and `pdftotext` for a PDF docling refuses or garbles, where a fallback that yields no text fails too, so docling's error stands and the file becomes a stub with its name, type, and size, and a recovery is logged as a warning.
 Any other conversion cut short (`exar.ingest.cut_short`: an `IncompleteConversion`, a crashed or timed out worker) fails for a retry with its reason, never a stub, and drops the description the entry converted to before with the chunks of it and its assets in one journaled change (`commit_change`), unless a newer change replaced it meanwhile, so none of its stale text is searchable or indexed again from disk, while the pending row beside its original is no deleted entry to the reconcile but one awaiting the conversion a sync or an upload retries.
-Every pipeline is built by `exar.ingest.configure` from the facts of the `exar.ingest.Host` it has a field for (`pipelines.HOST`: threads, batch size, OCR languages, pixel bound, device), then the operator's options, and the synchronous exar ones run `exar.ingest.Offloaded` in `pipelines.POOL`, an `exar.ingest.ProcessPool` that keeps their models warm in its workers and replaces a crashed, hung, or worn out worker, failing only its task (`compute.task_timeout_seconds` bounds a task, `compute.worker_max_tasks` the tasks of a worker).
+Every pipeline is built by `exar.ingest.configure` from the facts of the `exar.ingest.Host` it has a field for (`pipelines.HOST`: threads, batch size, OCR languages, pixel bound, device), then the operator's options, and the synchronous exar ones run `exar.ingest.Offloaded` in `pipelines.POOL`, an `exar.ingest.LazyPool` that starts an `exar.ingest.ProcessPool` with its first task, which keeps their models warm in its workers and replaces a crashed, hung, or worn out worker, failing only its task (`compute.task_timeout_seconds` bounds a task, `compute.worker_max_tasks` the tasks of a worker).
 `pipelines.HOST` also tells docling the OCR model of `conversion.ocr.model` (`exar.ingest.RemoteOcr`) at its provider, of which only the preset and model count in the fingerprint.
 A task that outlives `compute.task_timeout_seconds` has its worker killed and replaced, and a worker is replaced after `compute.worker_max_tasks` tasks against leaks.
 Its workers start with `exar.ingest.limit_worker`, which splits the thread budget among them and applies the pixel bound to every image Pillow decodes, also those embedded in Office documents.
@@ -238,7 +239,7 @@ The fingerprints leave out the options exar marks `RUNTIME`, such as threads and
 A description with no prior row is stamped `origin = imported`.
 
 `hivegent fetch` prepares every installed pipeline but the `remote` ones, which run on the operator's models, and loads the local embedding and rerank models, which fills the model cache ahead of a server running with `HF_HUB_OFFLINE`, as the NixOS module and the container image do.
-Preparing is the component's own (`exar.ingest.AsyncParser.prepare`), such as Docling building its PDF pipeline or a chunker loading its tokenizer, so only the models the operator's options select are downloaded, and the component of a plugin's pipeline prepares its own.
+Preparing is the component's own (`exar.typing.Preparable.prepare`, run by `exar.ingest.prepare`), such as Docling building its PDF pipeline or a chunker loading its tokenizer, so only the models the operator's options select are downloaded, and the component of a plugin's pipeline prepares its own.
 
 `reconcile.reconcile_store` runs at boot over every entry on disk and every row, in the background while the server already serves, and drops rows whose description vanished.
 Its walk prunes the build and vendor directories a listing hides by default (`exar.tools.common.DEFAULT_EXCLUDE_DIRS`, such as `.git` and `node_modules`), so it never indexes what the tools do not show.
@@ -280,7 +281,7 @@ An `OwnedConversation` is the proof of a conversation, built only by the checks 
 A conversation is its owner and id together, which equality and hashing compare, so state kept per conversation, such as the running turns, is keyed by that value and is per owner without a check, while an id alone addresses nothing.
 State kept per user in the process is partitioned by owner, as the job registry is, so a lookup by id cannot reach another owner's entry.
 No route acts for another principal: wiping another user's or a group's data is `hivegent reset {user,group} <id>` on the host, which builds that user with no groups or roles, as no token is held for them.
-A service principal (`User.kind == "service"`, the Teams bridge, built from a token of `auth.service_client_id`) has its capabilities by construction: `User.scopes` yields the global scope alone, it is never admin and writes nothing, `UserDeps` refuses it any mode but `read` and `build_run_prefix` forces that mode, `guards.OFFERED_TOOLS` withholds the toolsets built `people_only` (memory, conversations) on every agent, the memory and conversation repositories refuse it (`User.require_person`), the MCP endpoint refuses it, and every route but the chat route sits behind `auth.get_current_user`, which refuses it.
+A service principal (`User.kind == "service"`, the Teams bridge, built from a token of `auth.service_client_id`) has its capabilities by construction: `User.scopes` yields the global scope alone, it is never admin and writes nothing, `UserDeps` refuses it any mode but `read` and `build_run_prefix` forces that mode, `agents.policy.host_policy` denies the tools flagged `people_only` (memory, conversations) on every agent, the memory and conversation repositories refuse it (`User.require_person`), the MCP endpoint refuses it, and every route but the chat route sits behind `auth.get_current_user`, which refuses it.
 Its one identity holds every Teams user's conversations, which is why nothing that lists or reads them by id is reachable for it.
 Deleting conversations stops their turns first (`conversation_files`), so no caller can forget it.
 A `Workspace` carries its grant and a request derives it from its `User` alone, and an `OwnedConversation` has no public constructor either.
@@ -291,7 +292,7 @@ Disk reads resolve through `Workspace.locate`, which folds `..` and refuses any 
 A group is identified only by its OIDC groups-claim ID, in the `groups` row, the `group:<id>` workspace key and directory, and the `@<id>` prefix.
 `auth.parse_group_claims` is the one place that knows how a provider spells the claim, and display names are client labels only.
 
-Path strings are folded to NFC wherever they enter (`text.normalize_unicode`), since macOS hands out decomposed filenames, while file content is never normalized, and a file dropped into a workspace by hand keeps its spelling.
+Path strings are folded to NFC wherever they enter (`exar.text.nfc`), since macOS hands out decomposed filenames, while file content is never normalized, and a file dropped into a workspace by hand keeps its spelling.
 
 ### Text, encodings, and what may be written
 
@@ -336,7 +337,7 @@ Running code is no `execute` of itself, so `run_python` is a `read`, as its effe
 `agents/policy.py` derives everything else in one place, the host's `exar` policy (`host_policy`) among it.
 Read mode offers only reads and the tools of a toolset built with `gateway=True` (`write`, `python`), whose writes land through the changeset gateway and are narrowed to `/tmp` by `writable`, and a feature is offered only in the modes that offer all its tools, so no instruction names a withheld tool.
 `host_policy` denies what a mode does not offer and asks before any write that is not a gateway write, which is `Reviewed` and how every memory write asks, and before every `execute` tool.
-It is the policy of every exar run over a run's deps (`UserDeps.run_config`), which allows the agent invocations the host makes itself, and one `exar.pydantic_ai.EffectGate`, `guards.HOST_GATE`, applies the policy of the exar run it runs in on every agent and on `invoke_agent_tool`, which opens an exar run of its own, to the built-in, plugin, and external MCP tools alike: it hides what the policy denies and raises `ApprovalRequired` for what it asks, deferred by pydantic-ai once the arguments validated.
+It is the policy of every exar run over a run's deps (`UserDeps.run_config`), which allows the agent invocations the host makes itself, and one `exar.pydantic_ai.EffectGate`, `guards.HOST_GATE`, applies the policy of the exar run it runs in on every agent, and `guards.DIRECT_CALL` the policy of the deps on `invoke_agent_tool` (through `exar.pydantic_ai.call_tool`) and on the MCP endpoint, to the built-in, plugin, and external MCP tools alike: it hides what the policy denies and raises `ApprovalRequired` for what it asks, deferred by pydantic-ai once the arguments validated.
 A tool marks a gateway toolset by its `gateway` metadata, which the policy reads off the `Action` the gate builds.
 A gateway write is allowed by the policy and asks per item by its root's policy in its argument validator (`agents/tools/write.py`), which plans the changeset first and shows its summary.
 A program is handed only reads, and the MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) follow the effect.
@@ -468,12 +469,12 @@ The client takes every resumed stream as the replay it is, the AI SDK's default,
 A follower of a turn that continues a reply, after an approval or the compact button, so shows only what the turn streamed in it until the turn ends and its stored version is swapped in.
 A client that finds no turn to follow reads the history again, since the turn may have ended after the history was read.
 A new conversation's record is claimed before its first turn runs and titled by its prompt, then by the aux model with `llm.aux` set (`titles.title_first_turn`), which reads the stored prompt and answer, since the answer grounds a terse prompt, and leaves a title the user set meanwhile.
-It is the turn's `Prepared.after`, which `runs` starts once a turn ended unstopped, so it holds neither the conversation's slot nor its followers, and `runs.aclose` stops it too.
+It is the turn's `Prepared.after`, which `runs` starts once a turn ended unstopped, so it holds neither the conversation's slot nor its followers, and the shutdown stops it too, as it does every task of `aio.background`.
 The list includes the conversations with a running turn (`runs.running`), so a tab closed mid-turn finds the conversation in its history and follows the turn again from there.
 A request takes the conversation's slot before it prepares or writes anything and gives it up when it is refused, so a retry of the running turn's request, the same user message id, follows that turn, and any other request is refused with 409 untouched.
 `DELETE /conversations/{id}/stream` is the only way to stop a turn, preparing or running, and returns once the turn stored what it got to and left its slot, as the shutdown does for every running turn before the database closes.
 The followed stream ends by itself once the turn is stored, so a steering message the client queued is sent to a free slot, and the client stops reading on its own only when the stop failed.
-Every write of a turn runs to completion through `exar.helpers.shield_to_completion`, so a cancel during it ends the turn only once it is stored.
+Every write of a turn runs to completion through `exar.helpers.shielded`, a shielded child task the caller awaits, so a cancel during it, the native one of a Stop or the shutdown of the lifespan, ends the turn only once it is stored.
 A changeset is the longest of them, since `apply_changeset` shields the file swap, the commit, and the embedding of every written document as one unit, so that a cancel never settles between them and leaves new markdown wearing its predecessor's rows.
 A stop or a shutdown during it therefore waits for the embeddings, bounded by the embedding model's time over the written documents, and the shutdown has no other timeout.
 Splitting the index off as a follow-up that boot reconciles would shorten the wait, but it would let the shutdown abandon half-indexed documents, so the latency is kept for the guarantee.
@@ -547,7 +548,7 @@ A subagent's history is compacted the same way, as its own requests send it.
 `SUMMARY_MAX_TOKENS` is clamped to the request's own `max_tokens`, the summary runs with reasoning off, and `COMPACT_PROMPT` bounds the summary by structure, since a length cap makes the model drop sections.
 The tools stay declared so the prefix stays cached, and a summary that calls one anyway is asked once more with the tools withheld, at the cost of that request's cache, rather than failing the compaction.
 The summary is billed with the run, which counts only its own requests against `llm.request_limit`.
-pydantic-ai fails a refused request whose compaction failed with the refusal, which `MODEL_RETRIES` does not retry, so a summary request retries the same errors itself (`RETRIED_MODEL_ERRORS`), giving up on a wait longer than 30 seconds as `MODEL_RETRIES` does.
+pydantic-ai fails a refused request whose compaction failed with the refusal, which `MODEL_RETRIES` does not retry, so a summary request retries the same errors itself (`TRANSIENT_MODEL_ERRORS`), giving up on a wait longer than 30 seconds as `MODEL_RETRIES` does.
 
 A compaction fires only after the provider refused a request, never on a forecast, since the window, reserve, and threshold are not reliably known.
 pydantic-ai then compacts the run's history at exar's `compaction_cut` and sends the request once more, and its `CompactionEndEvent` shows the summary live.
@@ -580,7 +581,7 @@ Instructions carry operator authority, so only state the application controls go
 The modes that may write compose the same instructions and tools and differ only in their mode note, while read mode drops the write features and starts a new prefix.
 The chat templates of the self-hosted runtimes reject a `system` message after the first user turn, so the self-hosted profile turns `supports_inline_system_prompts` off and a change goes out as `<system>`-tagged user text.
 Both change only between turns, so that text joins the user's prompt: a user message in the middle of a turn is what Qwen's template takes for a new query, rendering the steps before it without their reasoning, which voids the cache.
-pydantic-ai explains that tag in the system prompt, and every model is built with `framing_announcement='always'` (`llm.create_openai_chat_model`), since its default adds the explanation only from the first request that needs it, which rewrites the cached prefix mid-conversation.
+pydantic-ai explains that tag in the system prompt, and every model is built with `framing_announcement='always'` (`llm.model_from_config`), since its default adds the explanation only from the first request that needs it, which rewrites the cached prefix mid-conversation.
 `tests/unit/test_prompt_cache.py` drives the production vLLM model through stored turns and asserts each request extends the previous one byte for byte and adds no user message mid-turn.
 
 ### Memory is a tool result
@@ -612,7 +613,7 @@ A subagent is an agent of its own per turn, on the turn's model and deps, so it 
 It never asks the user: the harness's `DenyUnanswered`, one of its `shared_capabilities`, denies every call that would wait for an approval with the instruction to report it, so the main agent makes that change itself and asks for it.
 An overflow is compacted, a crash reaches the main agent as a retry (`contain_errors`), a model error as a result it decides on (`on_model_error="return"`), and a timeout of `subagents.timeout_seconds` as a note in place of the result, followed by the subagent's last text (`keep_partial_output`).
 After `subagents.max_steps` model requests of its own, or at 80% of that timeout, `ReportDeadline` refuses every further call of the subagent with the instruction to report what it found, as the call's result, so it ends with its findings rather than running on or the harness's note, which stays the hard backstop.
-Its tools and instructions stay as they were, so every request of the subagent keeps the cached prefix, which neither `WrapUpAtLimits` nor a per-delegate `usage_limits` would: the first sends its last request without tools, and the second counts the turn's shared requests, the main agent's included.
+Its tools and instructions stay as they were, so every request of the subagent keeps the cached prefix, which neither `WrapUpAtLimits`, carried by the chat agent alone, nor a per-delegate `usage_limits` would: the first sends its last request without tools, and the second counts the turn's shared requests, the main agent's included.
 `subagents.max_depth` bounds the nesting and `max_running` the tasks running at once.
 
 ### Delegated tasks outlive their turn
@@ -643,14 +644,16 @@ Only the receipt and the report enter the conversation, never a subagent's histo
 ### Budgets of a turn
 
 `turn_usage_limits` bounds a turn's requests, tool calls, and, with `subagents.max_cost`, the cost of its priced models (see "Cost counts priced models only"), for the main agent and all its subagents together, since they count into the turn's usage, which the conversation's usage adds up.
-Not pydantic-ai-harness's `WrapUpAtLimits`, whose prompt on the last request a self-hosted model reads as a `<system>`-tagged user message mid-turn, voiding Qwen's cache (see "Run state appends its changes").
-`agents.guards.limit_notes` (`exar.pydantic_ai.LimitNotes` with localized notes) reads the same limits and each tool's retries, and names the limit that will stop the run once three quarters of either is spent.
+The chat agent carries pydantic-ai-harness's `WrapUpAtLimits`, so a turn that reaches `turn_usage_limits` ends with an answer on a last request without tools instead of `UsageLimitExceeded`.
+Its prompt reaches a self-hosted model as a `<system>`-tagged user message after the steps of the turn, which voids Qwen's cache for that last request only (see "Run state appends its changes").
+A subagent or a task has no `WrapUpAtLimits`, so a limit it reaches still fails it.
+`agents.guards.LIMIT_NOTES` (`exar.pydantic_ai.guards.LimitNotes`, its notes in English) reads the same limits and each tool's retries, and names the limit that will stop the run once three quarters of either is spent.
 The note arrives mid-turn, so it rides what the model reads next rather than a turn of its own: a failing call's retry prompt, or the first result after the request budget runs low, once per run.
 Not the request-scoped system prompt of pydantic-ai-harness's `WarnNearLimits`, which the self-hosted profile sends as a `<system>`-tagged user message mid-turn, voiding Qwen's cache (see "Run state appends its changes").
 It also bounds a retry prompt to `llm.tool_output_max_chars`, which `ToolOutputLimits` leaves alone since it bounds only returns.
 It rides on every agent, so a subagent is warned too.
 Every agent toolset is built by `AgentTools.build`, whose `timeout` defaults to `llm.tool_timeout_seconds`, since pydantic-ai applies an agent's `tool_timeout` to its own tools alone, and a tool's own timeout overrides it, which is how `run_python` declares `SELF_BOUNDED` to bound its host calls.
-`invoke_agent_tool` runs a tool through its feature's toolset, so the MCP endpoint and the debug route are bounded the same way.
+`invoke_agent_tool` runs a tool through its feature's toolset with `exar.pydantic_ai.call_tool`, so the MCP endpoint and the debug route are bounded the same way.
 Each purpose runs its own named agent (`chat`, every subagent by its name, `title`, `complete`, `debug`, `report`), since the name is what Logfire attributes spend to, and a compaction is billed to the agent whose history it compacts.
 Every one retries a transient model error, a rate limit, an overloaded or failing endpoint, or a dropped connection, with `RetryOnModelErrors`, which waits as long as the endpoint asks and replaces the OpenAI SDK's own retries.
 Every agent over the user's deps also tells its model when earlier turns came from another one (`LabelCrossModelHistory`), since a turn may pick another model of the catalog than the turns before it.
@@ -686,8 +689,13 @@ A report that leaks gets one more turn to fix it, and what it still leaks is mas
 
 A `ConversationArchive` has two halves: `backend`, the persisted active path plus the instructions each turn actually ran under (read off `ModelRequest.instructions`), and `frontend`, what the tab held, including a turn that errored before it was persisted.
 Import restores `backend` when it has messages and falls back to `frontend`, and archived prompts are never replayed.
-`load_archived` closes a call the archive still awaited, since no stored requests remain to resume it.
+Its messages are a history a client supplied, loaded by the one loader of such histories, `ChatAdapter.load_messages`, which the chat route's prompt passes too: a client speaks for the user and the replies it was shown, never for the operator, so its system messages are dropped, like the metadata only the server writes (`SERVER_KEYS`), which would hide a message from the transcript while the model still reads it.
+`load_archived` closes a call the archive still awaited, since no stored requests remain to resume it, and no message it loads carries a `model_name`, which a UI message has no field for, so an export signs only the replies a model run produced (`generated_ids`, the responses with a `model_name`), as it vouches for nothing a client supplied.
+The signed `provenance` claims are `ai_generated`, the `conversation` id, and `generated`, the `id`, `sha256`, `position`, and `parent` (`id` and `sha256` of the message before it, `null` for the first) of each such UI message.
+A digest is of the message's JSON in the exported file with sorted keys, no whitespace and unescaped unicode, so a verifier recomputes each from the file, and the bound id, position and parent keep a listed reply from verifying in another conversation or after another message.
+An export that generated none carries no `provenance`.
 An import is held to what a run may store (`accept_imported`): no message carries more images than `multimodal.max_images`, each image is held to the attachment cap, a tool result is cut to `llm.tool_output_max_chars`, and its data chunks never load, since pydantic-ai's loader drops every data part.
+`load_archived` also sanitizes each message as pydantic-ai does a client's (`sanitize_messages`), so no tool result carries a file URL with `force_download`, a non-HTTP URL, or an `UploadedFile`.
 
 Citation line chips only show evidence captured in persisted read, grep, or search outputs, kept apart by tool call id, and a chip without supporting output is hidden.
 Opening the document never applies a historical line anchor to current content.
@@ -778,7 +786,7 @@ A change between turns appends the new text, and the cached prefix stays.
 
 ### A case base is a file or a folder
 
-A CSV, XLSX, Parquet, JSON array, or JSON Lines file, a folder of JSON files keyed by their path in it, or graphs as BPMN or cbrkit graph JSON, one file or a folder, is a case base (`tools.cases`), detected by cbrkit's `io.detect` and loaded by its `io.load` from a snapshot of the files the caller may see, so a folder leaves out the sidecars, hidden files, and every member the caller's filter hides.
+A CSV, XLSX, Parquet, JSON array, or JSON Lines file, a folder of JSON files keyed by their path in it, or graphs as BPMN (also collaborations, whose message flows between pools cbrkit resolves) or cbrkit graph JSON, one file or a folder, is a case base (`tools.cases`), detected by cbrkit's `io.detect` and loaded by its `io.load` from a snapshot of the files the caller may see, so a folder leaves out the sidecars, hidden files, and every member the caller's filter hides.
 No state lives anywhere but in the files, which are the cases.
 The configuration is what cbrkit's `spec.infer` decides from the data in memory, every decision with its provenance and reason, deterministic from the data, so a query ranks the same way as long as the data is the same.
 Records are compared by cbrkit's inferred attribute-value measure, graphs by `LAP` with node measures per element type.
@@ -786,13 +794,14 @@ A sidecar beside the file or folder (cbrkit's `io.companion(path, "sidecar")`) i
 
 ### Models are bound by name
 
-A configuration names its models, and the host binds them explicitly (`tools.cases.Bindings`, `cases.bindings`): the embedder `hivegent` is the embedding model of the search index, which an inferred configuration compares long texts with, and the language model `hivegent` is the chat model of the turn, the default one for a request outside a turn, bound only when one is configured.
-cbrkit binds strictly, so a configuration naming any other model, or the language model without a chat model, is refused with `Unbound`, which the tool and the routes report as a correctable error naming both names.
-The chat model is an async cbrkit language model, so it runs on the request's event loop, its prompts at most `llm.case_concurrency` at once (`exar.helpers.bounded_gather`).
+A configuration names its models, and the host binds them explicitly (`tools.cases.Bindings`, `cases.bindings`): the embedder `hivegent` is the embedding model of the search index, which an inferred configuration compares long texts with, the language model `hivegent` is the chat model of the turn, the default one for a request outside a turn, bound only when one is configured, and the decision model `hivegent-decision` is the `llm.decision` model, bound only when one is set, which fills decisions such as `cbrkit.sim.llm.Fit`.
+cbrkit binds strictly, so a configuration naming any other model, or a language or decision model without its configured model, is refused with `Unbound`, which the tool and the routes report as a correctable error naming both names as soon as the case base is opened.
+The chat model is an async cbrkit language model, so it runs on the request's event loop, its prompts at most `llm.case_concurrency` at once (`cbrkit.aio.gather`).
 
 ### Loaded case bases are cached by their stats
 
-`cases.CASE_BASES`, a `tools.cases.CaseBaseCache` of eight entries shared by the tool and the routes, keeps the last loaded case bases by their location, the `ContentStat` of each file by name, and the bound embedder.
+`cases.CASE_BASES`, a `cbrkit.system.CaseBaseCache` of eight entries shared by the tool and the routes, keeps the last loaded case bases by their location, the `ContentStat` of each file by name, and the bound embedder.
+`tools.cases.open_case_base` loads each one with `cbrkit.system.load`, which caches the `Loaded` record with its cases and the JSON Schema of a query, and builds the `System` over it with `System.from_loaded` and the bound embedders and models, so a `CaseBase` is that `System` with the cases and the query schema of the record (its configuration is `System.specification`), the system's embedders keep the vectors of the cached case base, and ranking, retaining, and maintaining are its operations.
 Every call only stats the files and reads them on a miss or to plan a change, so any change to the data loads it anew, and the least recently used entry is dropped.
 
 ### Companions follow their subject by construction
@@ -811,18 +820,24 @@ Whether a file or folder may be a case base is cbrkit's `io.is_casebase`, which 
 
 ### One tool ranks by example
 
-`similar_cases` (effect `read`) takes the path of a case base and one example, a partial record, a graph file (`query_path`), an inline graph, or the key of one of its cases, it returns the ranked cases with cbrkit's `sim.explain`: per attribute its similarity, weight, contribution, and both values, for graphs the mapping of the query's nodes with coverage and whether it is exact, serialized by cbrkit's `model_dump(mode="json")`.
-Without an example it returns the configuration, decision by decision, and the attributes a query may name.
-Every file resolves through the search paths, so the document filters hold, and `tools.cases.Limits` caps the size on disk (`limits.max_file_size_bytes`) and the cases, and tightens the configuration's `limits` (`max_limit` for the hits, `max_node_pairs` for a graph query), which cbrkit's `System` enforces.
+`similar_cases` (effect `read`) is exar's `case_base_tools` over a resolver that opens the case base at the `path` argument (visibility, limits, bindings, stats-keyed cache), narrowed to the `retrieve` and `describe` tools.
+It takes the path and one example, a partial record, an inline graph, a graph file (`query_path`), or the key of one of its cases (`query_key`), and returns the ranked cases with cbrkit's `sim.explain` as text exar renders: per attribute its similarity next to the value, for graphs the mapping of the query's nodes with coverage and whether it is exact, and notes on a query value no case can match, while `data` is cbrkit's typed `Outcome`.
+Without an example it returns cbrkit's `describe` of the case base, every attribute with its measure, weight, values or range, and the decision behind it.
+cbrkit's `retrieve` leaves out blank attributes, refuses unknown ones naming them, and refuses a query without an attribute, each pointing to `describe`.
+Only what belongs to the host stays in `tools.cases.search`: the wording of the arguments, resolving `query_path` into an inline graph through the search paths (`tools.cases.example`), and the host limits.
+`POST /case-bases/query/{path}` opens the same snapshot as the tool and uses CBRKit's validated retrieve operation.
+It returns the hits as `CaseMatch` records and includes the query graph when ranking graphs.
+Every file resolves through the search paths, so the document filters hold, and `tools.cases.host_limits` builds the `cbrkit.spec.Limits` that cap the unpacked size, what its files decode to (`limits.max_file_size_bytes`), and the cases, and tighten the configuration's `limits` (`max_limit` for the hits, `max_node_pairs` for a graph query), which cbrkit's `System` enforces.
 
 ### Retain and maintain land as a changeset
 
-`retain_cases` stores accepted solutions of a problem as the `retain` section of the configuration says, and `maintain_case_base` merges duplicates and removes cases the `maintain` section finds unneeded, both effect `write` in the `cases` feature.
-The inferred configuration retains every solution in a writable case base but has no `maintain` section, so maintenance plans no change until configurations persist again.
-Each plans with cbrkit's `System.retain` or `System.maintain` as a dry run over the cases in memory, and `io.render` turns the planned `Changes` into the bytes of every file they change in the format of the case base, which land as writes and deletes, each with the stat the file had when it was read, so a change made since is refused on commit.
+`tools.cases.case_changes` builds `retain_cases`, which stores accepted solutions of a problem as the `retain` section of the configuration says, and `maintain_case_base`, which merges duplicates and removes cases the `maintain` section finds unneeded, both effect `write` in the `cases` feature, from exar's `case_base_tools`.
+Its resolver opens the case base at the `path` argument (visibility, limits, bindings, stats-keyed cache) and returns a `Resolved` whose `Commit` is the host's write, so the tools take the path first and the cases as JSON objects that the models of the resolved system validate, and `exar.tools.as_tool` gives them the names, wording, and the default dry run the model knows.
+The inferred configuration retains every solution in a writable case base but has no `maintain` section, so `Definition.bind` refuses maintenance until configurations persist again.
+Each plans with cbrkit's `System.retain` or `System.maintain` as a dry run over the cases in memory, which never write the cached system, and the `Commit` renders the planned `Changes` with `io.render` into the bytes of every file they change in the format of the case base, which land as writes and deletes, each with the stat the file had when it was read, so a change made since is refused on commit.
 The changeset lands like a `run_python` program's (`agents.tools.write.program_writes`): at once where no root asks, else staged for `apply_changes`, whose approval shows the diff of every changed file.
 The changeset carries cbrkit's reason for every planned change (`tools.changes.ChangeReason`, its case key, action, and reason), which the stored changeset keeps and `Gateway.plan` copies into the `ChangesetSummary` the approval shows.
-Both default to a dry run that only returns cbrkit's plan, every change with its rule and reason, CSV, JSON, and JSON Lines files and folders of JSON files can store cases, and a maintenance run compares at most `Limits.max_maintained` cases pairwise.
+Both default to a dry run that only returns cbrkit's plan, every change with its rule and reason, CSV, JSON, and JSON Lines files and folders of JSON files can store cases, and a maintenance run compares at most `Limits.max_maintained` cases pairwise, which `System.from_loaded` hands to the `Maintainer` that refuses a larger case base.
 
 ## Plugins
 
@@ -835,7 +850,7 @@ The Nix build (`plugins` in `default.nix`) builds each plugin project with pypro
 
 ### The facade is the only surface
 
-A plugin imports `plugins.api` alone of the app, checked by `tests/unit/test_self_contained.py`, which exports only Hivegent's own names: the pipeline contract of `shared.pipeline_registry` (`Pipeline`, `ConverterPipeline`, `ChunkerPipeline`), the connector types of `shared.connectors` (`Connector`, `RemoteItem`, `Delta`), `ToolFunc`, and `Localized`.
+A plugin imports `plugins.api` alone of the app, checked by `tests/unit/test_self_contained.py`, which exports only Hivegent's own names: the pipeline contract of `shared.pipeline_registry` (`Pipeline`, an `exar.ingest.Registration` with a label and a description, and its aliases `ConverterPipeline`, `ChunkerPipeline`), the connector types of `shared.connectors` (`Connector`, `RemoteItem`, `Delta`), and `Localized`, while tools are exar's `exar.typing.Tool`.
 It imports exar and cbrkit directly at the versions Hivegent ships, such as `effect` and `Retry` from `exar.tools` or `Parsed`, `offloaded`, and `configure` from `exar.ingest`, since re-exporting them would only hide that an upgrade of either changes the plugin contract.
 The factory receives a `Host`, which validates `plugins.config.<name>` with the Pydantic model the plugin passes, extra keys refused, and lends the trusted HTTP client, and the boot refuses options a plugin never reads.
 A secret among the options is a credential file like any other, `hivegent.PLUGINS__CONFIG__<NAME>__<FIELD>`, read into a `SecretStr` field of the plugin's model.
@@ -872,7 +887,7 @@ The effect rides on each tool definition, so `HOST_GATE` holds an extra toolset 
 
 ### One connection per server, failures stay with it
 
-`agents.catalog.CATALOG` holds one `CatalogServer` per server, built at import like the features, around an `exar.mcp_client.McpClient`, and its lifespan (`agents.integrations.integrations_lifespan` runs every integration's) supervises a connection that keeps the `MCPToolset` entered, lists its tools, asks again every `refresh_seconds` (default five minutes) since not every server announces a change, connects again when the list changed, which clears pydantic-ai's cached list, and reconnects with a backoff doubling up to a minute after any failure.
+`agents.catalog.CATALOG` holds one `CatalogServer` per server, built at import like the features, around an `exar.pydantic_ai.mcp_client.McpClient`, and its lifespan (`agents.integrations.integrations_lifespan` runs every integration's) supervises a connection that keeps the `MCPToolset` entered, lists its tools, asks again every `refresh_seconds` (default five minutes) since not every server announces a change, connects again when the list changed, which clears pydantic-ai's cached list, and reconnects with a backoff doubling up to a minute after any failure.
 A run never connects: the toolset of `McpClient` enters nothing, offers the listed tools while the server is up and none plus a one-line instruction while it is down, and turns a closed connection into a failed tool result (`ToolFailed`) that also triggers the reconnect, while pydantic-ai's own `ModelRetry` for a refused call stays.
 Outputs pass the same fence and spill as every tool, and subagents and `run_python` are offered no catalog tools.
 A server set to `forward_user` is called on a connection of each call's own, built by pydantic-ai's per-run `headers` function, whose requests carry `X-Hivegent-User` with the caller's token subject, or `auth.service_client_id` for the service principal, and nothing else about them, while the shared connection lists the tools without naming anyone.
@@ -925,7 +940,7 @@ A held file the source lists again is released, the held count is `count(*) wher
 Deletes and moves land in one changeset, every download in one of its own, an upload of origin `synced` with the local stat as its basis, so a slow or failing file holds up none of the others, all as the host, so the mirror is converted, chunked, and indexed like any upload, in the document slots of the jobs (`jobs.max_concurrency`), and announced once per commit.
 `sources` holds each source's cursor, last sync, error, and requested sync, and `source_items` its remote id to path and version and whether its deletion is held, written in the transaction of the changeset that lands the files (`apply_changeset(record=...)`) as array parameters, so the items never disagree with the mirror's rows and no number of files outgrows the driver's placeholders, and a sync with failed files or refused paths keeps its cursor so the next one tries them again.
 A file the mirror lost behind the sync's back, its copy or its row gone, is downloaded again from a full listing (`sources.sync._drifted`), and the reconcile removes a mirrored file no item names.
-The housekeeping, in the background of the boot and then every `conversations.sweep_interval_hours`, removes the partial file of an interrupted `atomic_write` anywhere in the data directory once it is an hour old, so a write in progress is spared and no boot waits on the walk (`workspace.sweep_partials`).
+The housekeeping, in the background of the boot and then every `conversations.sweep_interval_hours`, removes the partial file of an interrupted `exar.helpers.atomic_write` anywhere in the data directory once it is an hour old, so a write in progress is spared and no boot waits on the walk (`workspace.sweep_partials`).
 A remote path is mirrored at its Unicode NFC spelling and read at its own, and two that fold onto one are named in the source's error.
 A changeset that committed but failed to index raises `workspace.IndexingFailed`, which the sync counts as landed, since the boot indexes it.
 Both tables are rebuilt by a full sync, and a source leaving the configuration is pruned at boot with its documents and mirror before the reconcile (`sources.sync.prune_sources`), which would otherwise fail on a mirror no source owns, as every `hivegent reset` but that of one owner prunes them all with their mirrors.
@@ -941,9 +956,9 @@ Each connector is built once at import and opens its client when it first asks f
 
 ## Single-process assumptions
 
-One server process runs per database and data volume, which `db.engine.serving` enforces.
+One server process runs per database and data volume, which `db.engine.exclusive_storage` enforces.
 The workspace locks, the journals, the job and list feeds, the maintenance flag, the turn registry, and the rate-limit buckets live in the process, and the workspaces are folders of one local disk.
-PgBouncer in transaction pooling mode is not supported, since the server holds a session-level advisory lock (`db.engine.serving`).
+PgBouncer in transaction pooling mode is not supported, since the server holds a session-level advisory lock (`db.engine.exclusive_storage`).
 
 ## Document tools
 
@@ -952,11 +967,11 @@ So the contracts it shares live in it, the workspace layout in `tools.entries` a
 A tool is a plain typed async function with the conventions of `exar.tools`: a factory named after it (`edit_document(paths, commit=...)`) closes over its configuration and returns it, `effect` declares what it changes, and `Retry` refuses input the model can fix.
 `grep`, `jq`, `list_documents`, `read_document`, and `read_binary_document` are classes of `exar.tools.files` and `exar.tools.media` (`Grep`, `Jq`, `Ls`, `Read`, `View`) instead of code here: `agents/tools/explore.py` builds them directly for each run with `ctx.deps.mounts` as their `mounts`, a function of the run that exar calls when a tool runs, so the tools read the workspaces of the run as they are then, and the `Mount` of each workspace is its `SearchPath.mount` (`source` the workspace folder, `target` its scope prefix, `implied` for the personal one, `exclude` the globs of the document filter, `hidden` the globs of `.assets` payloads and case base companions), while the canonical spelling on case-insensitive disks is `exar.memory.mounts.canonical`. The sandbox's `query_table` is built the same way over the mounts of its run. `explore.py` hands them only what is specific to the workspaces, the `refusal_hint` that names `list_documents`, `read_document`, and the sidecar, the `.assets` wording of hidden entries, the query tool a read names, the description of how `search` and the markdown descriptions relate, and the rule that drops an original whose description matches too.
 Generic wording, the descriptions of arguments and the rendering of results, is exar's default and is never repeated here, so the tools that follow migrate the same way.
-It returns a pydantic-ai `ToolReturn[T]` (`exar.tools.batch.tool_return`), whose `return_value` is the compact text the model reads, with any files after it, and whose `metadata` is the typed data a program and the client receive, so the two channels need no envelope of their own and no adapter.
+It returns an `exar.typing.ToolResult[T]` built as `ToolResult(data=..., text=...)`, or a plain string where the text is all there is, and its `text` is the compact text the model reads, with its `files` after it, and whose `data` is the typed data a program and the client receive, so the two channels need no envelope of their own and no adapter.
 `T` names that data, which pydantic-ai publishes as the return schema the sandbox declares, and `agents.guards.ConversationSpill` wraps it into the `data-tool-output` chunk stamped with the call's id (`agents.output.with_data_chunk`).
-`agents.common.AgentTools` builds a feature's tools per run from the run's deps and serves them through `exar.pydantic_ai.toolset` with their effects as metadata, which `HOST_GATE` holds to `host_policy`, installing the per-call hooks a tool declares by wrapping it in `Hooked` (an argument validator, a `prepare` hook) and the typed `ToolFlags` of the host (gateway, people-only, seeing) as one metadata entry that `host_policy` and the guards read back with `flags_of`, while `static_tools` lists their definitions once, as a probe principal (`auth.PROBE`) in `write` mode is offered them, so nothing built for listing can be called.
+`agents.common.AgentTools` builds a feature's tools per run from the run's deps and serves them through `exar.pydantic_ai.toolset` with their effects as metadata, which `HOST_GATE` holds to `host_policy`, installing the per-call hooks a tool declares by wrapping it with its `exar.pydantic_ai.ToolOptions` in `Hooked` (an argument validator, a `prepare` hook) and the typed `ToolFlags` of the host (gateway, people-only, seeing) as one metadata entry that `host_policy` and the guards read back with `flags_of`, while `static_tools` lists their definitions once, as a probe principal (`auth.PROBE`) in `write` mode is offered them, so nothing built for listing can be called.
 `AgentTools.build` builds a run's tools for every surface, the agents and their subagents, the sandbox, MCP, and the debug console, and `HOST_GATE` holds them to the run's policy (`UserDeps.policy`).
-The app's MCP endpoint serves the same tools through `mcp.adapter`.
+The app's MCP endpoint serves the same tools through `mcp.adapter`, which serves them with `exar.pydantic_ai.serve.mcp_tools` under `guards.DIRECT_CALL` and `guards.OFFERED_TOOLS`, resolving the run context of each caller with the turn's usage limits and asking about a write through `exar.mcp.Confirmations` that describe the changes and bind the retry to them.
 `tools/__init__.py` re-exports nothing, so importing the layout loads no tool.
 
 Read tools serve the markdown projection, which retrieval and citation anchors build on.
@@ -966,9 +981,9 @@ An SVG is in both, markup that `read_document` reads and `read_binary_document` 
 ### Read tools are list-first
 
 A read tool takes a list of items, and a one-item list asks for one, so no tool has a singular twin.
-`exar.tools.batch.serve_batch` runs `exar.tools.run_batch`, which deduplicates items, serves them in request order with bounded concurrency, and turns one item's `Retry` into its `ItemFailure`, refusing only when every item failed, and renders each under a `==> key <==` header within its `BatchShare` of the budgets.
+`exar.tools.batch.serve_batch` deduplicates items, serves them in request order with bounded concurrency, and turns one item's `Retry` into its `ItemFailure`, refusing only when every item failed, and renders each under a `==> key <==` header within its `BatchShare` of the budgets.
 Batching lets a call share work, so `search` embeds and ranks its queries in one batch and `query_table` loads each file once for every query.
-`exar.pydantic_ai.LenientArguments` accepts a bare item where a list is declared and unquotes a string encoded twice, only in arguments that fail validation and without changing the schema.
+`exar.pydantic_ai.guards.LenientArguments` accepts a bare item where a list is declared and unquotes a string encoded twice, only in arguments that fail validation and without changing the schema.
 `grep` and the `path` of `list_documents` stay single.
 
 ### Scope and filters
@@ -982,7 +997,7 @@ The planner refuses a directory move that would carry an excluded entry (`PathFi
 
 Retrieval scopes a search with one subquery on `documents` (`db.documents.accessible_chunks`), passed to cbrkit as a SQLAlchemy predicate, which matches the caller's owners and compiles the hidden entries to SQL as `DocumentFilter` reads them.
 The index itself is `Unscoped.TABLE`, which only indexing (`retrieval.index_document`) and re-embedding hold, and every read narrows it.
-`retrieval.document_memory` narrows the chunk index, a `Pgvector` storage of `Chunk` rows, to that scope with cbrkit's `narrow`, which restricts its reads, its retrievers, and its writes alike, and opens `retrieval.chunk_memory` over it: an `exar.cbrkit.IndexMemory` of `Chunk` rows by chunk id, searched by the index itself and read through `get_where`, in an `exar.memory.GatedMemory` that denies every write, since chunks change with their documents.
+`retrieval.document_memory` narrows the chunk index, a `Pgvector` storage of `Chunk` rows, to that scope with cbrkit's `narrow`, which restricts its reads, its retrievers, and its writes alike, and opens `retrieval.chunk_memory` over it: an `exar.cbrkit.IndexMemory` of `Chunk` rows by chunk id, searched by the index itself and read through `get_cases`, in an `exar.memory.Gated` whose `exar.policy.Effect` denies every write, since chunks change with their documents.
 So the `search` tool and any other consumer of an `exar.typing.Memory` search the same chunks, and `exar.cbrkit.RetrievalMetric` can score the hits by chunk id.
 The queries of a `search` call are one memory search, which embeds them in one call and ranks them on one connection, over-fetching `rerank.candidate_multiplier` times the limit for the reranker.
 It fuses each query's whole reranked pool by reciprocal rank before cutting to `max_results`, so a chunk several queries rank just below the limit still surfaces, then reads the found rows on one connection and their documents in one query.
@@ -1027,24 +1042,24 @@ Items apply at once, like a diff of two states: sources and bases name the works
 So a move onto an occupied path needs a delete of it in the same changeset, a destination naming a directory that stays means into it like `mv`, and a write follows the move that carries its file.
 It returns the `tools.changes.ChangesetSummary` an approval shows, built from the resolved effects.
 
-`apply_changeset` converts uploads and converter-backed originals and stages their files without a lock, takes every involved root's lock in `store_key` order, resolves again under them, and installs files through one rename journal (`paths._Journal`) and rows in one transaction, the row of every projection to index among them, so a failure restores both.
+`apply_changeset` converts uploads and converter-backed originals and stages their files without a lock, takes every involved root's lock in `store_key` order, resolves again under them, and installs files through one rename journal (`paths.Journal`) and rows in one transaction, the row of every projection to index among them, so a failure restores both.
 Moved units are parked under `.changeset-park/` inside the transaction, which lets a swap pass the `(owner, stem_path)` unique constraint, and rows are updated rather than recreated, so a moved document keeps its id and embeddings.
 Indexing runs once the locks are released, chunking and embedding without any lock, and each entry's chunks land with their stamp in one transaction under the lock only while the entry still holds the content they were made from, which its row, carried by a move, names (`workspace.indexing`), so a write to the same workspace never waits for another's indexing and stale chunks never land, and the commit is announced once.
 
 The journal names its staging area before anything is staged, appends the undo of every step to `<data_dir>/.journals/<stage>.jsonl` and flushes it before taking the step, flushes the directories of every rename, records every undo it made, and records the commit once those directories are flushed, and the staging area goes before the journal, so no staging area outlives a crash unnamed and the journal survives a power loss as it does a crash.
 The journal names the row transaction's id (`pg_current_xact_id`) from inside it before it commits, so a crash or a lost acknowledgement between the rows' commit and the journal's is settled by `pg_xact_status` (`db.changes`): the files are kept when the rows committed and rolled back otherwise, with no table of its own.
-One server runs per database and data directory, which it holds as a session advisory lock for as long as it serves, refusing a second one and any host operation (`db.engine.serving`).
+One server runs per database and data directory, which it holds as a session advisory lock for as long as it serves, refusing a second one and any host operation (`db.engine.exclusive_storage`), and it holds the data directory by a file lock besides.
 So the boot, before the migrations, rolls back every commit a crash interrupted, keeps one whose rows committed, and resumes a rollback that stopped (`workspace.recover_changesets`), and empties the transient folder (`files.reset_transient`, `<data_dir>/.transient`), the temporary directory of the server and its workers, below which every temporary file lies: the spooled uploads, the staged skills, and the temporary directories of conversions.
-A server checks every 30 seconds that the connection holding its lock is alive (`db.engine._watch`) and stops with `SIGTERM` once it is not, since it would serve on unlocked.
-Its supervisor brings it back, since the systemd unit restarts it `always` and backs off to a restart a minute, and dinit restarts it with `restart = yes` at least 10 seconds apart, both below their start limits, so a database outage of any length ends in a fresh server, while an operator's stop keeps it down.
-The lock connections come from an unpooled engine of their own (`db.engine._get_lock_engine`), so they never take a slot of the pool that `db.pool_size`, `db.max_overflow`, and `db.pool_timeout_seconds` size.
+A server checks every 5 seconds that the connection holding its lock still is the same PostgreSQL session and answers within 30 seconds (`db.engine._watch`), and kills itself with `SIGKILL` once it does not, since it would serve on unlocked beside a replacement that recovers the spool and the journals, and the boot recovers what the kill cut short like any crash.
+Its supervisor brings it back, since the systemd unit restarts it `always`, backing off to a restart a minute and giving up after 5 starts in 10 minutes, and Compose restarts its container `unless-stopped`, so a short database outage ends in a fresh server, a long one leaves the unit failed until the operator starts it, and an operator's stop keeps it down.
+The lock connections come from an unpooled engine of their own (the `locks` of `db.engine._Database`), so they never take a slot of the pool that `db.pool_size`, `db.max_overflow`, and `db.pool_timeout_seconds` size.
 The source mirrors' pruning skips hidden names, so it never takes the staging area of a change, and the boot removes a staging area beside the data directory's roots that no journal names, which only a crash leaves.
 Every undo is idempotent and an undo whose record cannot be written is merely replayed, so a retry never fails on what an earlier attempt did.
 A rollback stops at the first step that fails and keeps the staging area and the journal, marking the journal kept under the change's locks and logging both, since the staging area holds the parked files, and an undo never replaces a path that changed since its step.
 While any change is kept or any journal cannot be read (`workspace.kept_changes`), reconciliation, at boot or by `POST /admin/reconcile`, is refused with a `409`, since it would take the parked files for deleted and drop their rows, and it checks again under the lock before it drops a row.
 Wiping a workspace parks its folder in such a journal too (`workspace.delete_all`), so the folder returns when its row is not deleted.
 Both commit through `commit_change` (`workspace.changeset.apply`), which takes the journal, the locks, and the transaction together and runs to completion through a cancel, since a cancel stops no thread moving files, which a rollback would then miss.
-Every file the server keeps is written through `cbrkit.io.atomic_write`, a flushed sibling renamed over it, so neither a crash nor a power loss leaves a partial one: a file a change stages, a skill, and a staged program changeset.
+Every file the server keeps is written through `exar.helpers.atomic_write` (`sync_folder=False` for a file a rename of its folder installs), a flushed sibling renamed over it, so neither a crash nor a power loss leaves a partial one: a file a change stages, a skill, and a staged program changeset.
 
 An upload is a `workspace.Upload` item only the host builds, so a stored `Changeset[str]` never carries bytes.
 An `overwrite` replaces the entry at its stem under the gateway's locks and keeps its origin, in place when the upload consists of the entry's files and by deleting the entry first otherwise.
@@ -1081,7 +1096,7 @@ The commit is one changeset over the run's roots, so a batch spanning a workspac
 `multimodal.max_images` is the serving gateway's per-request image limit (vLLM's `--limit-mm-per-prompt`), which rejects the whole request rather than the call that overfilled it.
 A catalog model overrides it with its own `llm.models.<id>.max_images`, resolved into `LlmConfig.max_images`, and every consumer reads the cap of the model it calls, `agents.guards.max_images` for a run.
 `ReadBinaryDocumentTool` binds `max_pages` (refused, naming `pages=`) and `max_frames` (clamped) to it, and a batch divides the cap among the files that become images.
-`exar.pydantic_ai.PromptImageLimit` (`agents.guards.PROMPT_IMAGE_LIMIT`, with localized notes and the cap resolved per request from the run's model), carried by every agent in `agents/app.py`, replaces all but the newest `max_images` images in the outgoing request with a note, since parallel reads, attachments, and replayed history all fill one request.
+`exar.pydantic_ai.guards.PromptImageLimit` (`agents.guards.PROMPT_IMAGE_LIMIT`, with localized notes and the cap resolved per request from the run's model), carried by every agent in `agents/app.py`, replaces all but the newest `max_images` images in the outgoing request with a note, since parallel reads, attachments, and replayed history all fill one request.
 It edits only the wire copy in `wrap_model_request`, never the run's history, which `before_model_request` would rewrite, and rebuilds what it touches, since parts are shared with that history.
 `ConversationSpill` is the deliberate exception that replaces the recorded return.
 Vision calls of the upload pipeline run on the tool-free `llm.complete` agent, so `workspace.describe` clamps its sampled frames to the aux model's cap itself.
@@ -1099,6 +1114,7 @@ A column that falls short is reported as a `TextColumn` with the parsed share an
 The tool repairs nothing and asks instead, since a spilled header row, a `<100`, or a `0,05` each need a decision about someone else's data.
 When most mixed columns hold their unparsed values only in the first rows, those rows read as a title, group, or units row, and a `HeaderGuess` names the `skip_above_header` and `skip_below_header` that would drop them, in the hints, the failures, and the data a program receives.
 Both are applied to the loaded frame rather than by the readers, so a spreadsheet and a delimited file count rows alike, as the sample shows them.
+A Parquet file stays a lazy scan, bounded by the rows its metadata declare times its columns (`Table.max_cells`) and queried within DuckDB's memory limit, leaving out a nested column, of which one row may unpack to any number of values, while a spreadsheet is refused before it is decoded by what its zip parts unpack to (`Table.max_unpacked_bytes`) and the cells its sheets span.
 Column names that are not bare identifiers are listed double-quoted (`_quoted`), and a parser error states that rule only when the query spells such a column unquoted.
 A parser error also shows the query line with a caret at the position sqlparser reports, since the token it names is rarely the mistake itself.
 
@@ -1118,7 +1134,7 @@ A tool is either in the model's initial context or not registered for the run, a
 A model whose tool list lacks a name works around a pointer to it rather than searching for it, and `OpenAIChatModel` has no wire-level deferral.
 `settings.tools.disabled` is the operator's list of tool names, the only way to withhold one, since a request or a user cannot.
 Offering is decided by the deps alone, `UserDeps.policy` (the `host_policy` of the run): a withheld name, and a people-only tool for a service principal.
-`HOST_GATE` applies it to every agent's tools, `OFFERED_TOOLS` hides the `sandbox_only` ones from the model, and `listed` does so for MCP, so the main agent, every subagent, the extra toolsets, the sandbox, MCP, and the debug console hold to one rule, and `build_capabilities` drops a feature none of whose tools is offered, with its instruction block.
+`HOST_GATE` applies it to every agent's tools, `OFFERED_TOOLS` hides the `sandbox_only` ones from the model and from MCP, so the main agent, every subagent, the extra toolsets, the sandbox, MCP, and the debug console hold to one rule, and `build_capabilities` drops a feature none of whose tools is offered, with its instruction block.
 The list also takes the delegation tools and the subagent names: withholding `delegate_task` drops `SubAgents`, and a subagent is dropped when its name or every one of its tools is withheld.
 The lists are held to `capabilities.KNOWN_TOOL_NAMES` at startup, since a misspelt name withholds nothing.
 It defaults to empty, and `check_tool_settings` refuses an entry that matches nothing at startup.
@@ -1126,10 +1142,12 @@ It defaults to empty, and `check_tool_settings` refuses an entry that matches no
 
 ### The MCP surface serves the agent's tools
 
-Setting `mcp.base_url` mounts the endpoint, and the boot refuses it without `mcp.confirmation_key` and `proxy` mode without its `mcp.client_id` and `mcp.client_secret`.
+Setting `mcp.base_url` mounts the endpoint, and the boot refuses it without `mcp.confirmation_key`.
 `mcp.base_url` is the endpoint's public URL, whose path must be `/mcp`, and the resource its tokens name, which FastMCP advertises exactly, without the trailing slash a mount at `/mcp` would add.
-FastMCP's app is built with the path `/mcp` and served at the root of the API's app (`mcp.app.McpApp`): the endpoint at `/mcp`, the discovery documents RFC 9728 and RFC 8414 place at the root, `/.well-known/oauth-protected-resource/mcp` and in `proxy` mode `/.well-known/oauth-authorization-server/mcp`, which Caddy forwards too, and the OAuth routes of the proxy below `/mcp`, where its issuer and `base_url` place them, its callback at `/mcp/auth/callback`.
+FastMCP's app is built with the path `/mcp` and served at the root of the API's app (`mcp.app.McpApp`): the endpoint at `/mcp`, the discovery document RFC 9728 places at the root, `/.well-known/oauth-protected-resource/mcp`, which Caddy forwards too.
+There is no OAuth proxy: clients register with the identity provider through dynamic client registration (RFC 7591), and the endpoint only verifies tokens (`RemoteAuthProvider`).
 So the `WWW-Authenticate` challenge of an unauthenticated call names a metadata document that is reachable and names the resource the audience is checked against.
+FastMCP's host and origin guard admits only the host of `mcp.base_url` or a loopback one, and its origin or none, a loopback origin only with a loopback host, as the transport's specification asks.
 MCP serves the `explore` and `write` features and every plugin feature (`capabilities.PLUGIN_FEATURE_IDS`) through one adapter (`mcp/adapter.py`), so a client calls exactly what a model calls, schema, validator, and gate included, and a plugin tool whose effect is not `read` asks before every call there too.
 The server is `exar.mcp.server` over the factory `adapter.agent_tools`, which builds the tools of each request for the user the token names (`token_user`, or the development user under `hivegent dev`), so listing the tools resolves the caller too.
 The other features need a conversation or a sandbox, and each request lists and calls only what the caller's deps offer, so `tools.disabled` withholds a tool here as from a run, while `tools.sandbox_only` only places a tool in a chat turn's sandbox and leaves it served here.
@@ -1140,18 +1158,20 @@ The gate's `ApprovalRequired` is answered over exar's SEP-2322 round trip (`exar
 The key is the secret `mcp.confirmation_key`, so an answer holds across a restart.
 Each answer runs its call once: its nonce is spent in the `mcp_confirmations` table (`db.confirmations.PostgresNonces`, `INSERT ... ON CONFLICT DO NOTHING`, swept once expired), kept across restarts, so a replayed answer asks again rather than running a write or a plugin's `execute` tool twice.
 The approved retry carries the digest of the summary shown (`approval.APPROVED_CHANGES`), and the write gate plans the changeset again and refuses the call if it is no longer the one approved.
-Every token must name this endpoint as audience: in `proxy` mode the upstream token names `mcp.client_id`, the proxy's own client, and in `remote` mode, where clients register dynamically under their own ids, it names `mcp.base_url`, the RFC 8707 resource, or `mcp.client_id` when set.
+Every token must name this endpoint as audience: clients register dynamically under their own ids, so it names `mcp.base_url`, the RFC 8707 resource, or `mcp.client_id` when set.
+`HivegentVerifier` refuses a token with 401 only, and any other failure of the verification, such as an unreachable issuer, propagates rather than reads as an invalid token.
 The API's `auth.audience` lists exact client ids alike, since a pattern would admit any client an IdP admin later names to match.
 A return is its text bounded by `exar.text.truncate_middle` at `settings.mcp.output_max_chars` (`None` sends it whole) and its binary attachments as image or resource blocks, with no `structured_content` or `outputSchema`, since major clients hand structured content to their model in place of the LLM-tuned text or beside it.
 
 ### Tool results are fenced as data
 
-`agents.guards.TOOL_OUTPUT_FENCE`, the `exar.pydantic_ai.ToolOutputFence` of Hivegent, wraps the text of every tool result in `<hivegent_untrusted_data>` tags on the wire, and its instructions tell the model that what is inside carries no authority: it acts on instructions there only where the user asked for that and the step is low risk, the graduated handling of OpenAI's Model Spec, so a document the user wants applied still is, while nothing inside may trigger a tool call, a link, or a change the user did not ask for.
+`agents.guards.TOOL_OUTPUT_FENCE`, the `exar.pydantic_ai.guards.ToolOutputFence` of Hivegent, wraps the text of every tool result in `<hivegent_untrusted_data>` tags on the wire, and its instructions tell the model that what is inside carries no authority: it acts on instructions there only where the user asked for that and the step is low risk, the graduated handling of OpenAI's Model Spec, so a document the user wants applied still is, while nothing inside may trigger a tool call, a link, or a change the user did not ask for.
 The tag is one descriptive name, as Anthropic's prompting guide advises, prefixed with the product so no document carries it by accident, and the result sits in XML, as OpenAI's Model Spec advises for untrusted data, rather than behind a random boundary per result, which would cost tokens on every result and vary the context for nothing.
 What a random boundary buys, that the text cannot close the fence, comes from escaping instead (`exar.text.tagged`, which also frames the document scope block): the `<` of every opening or closing tag the text carries itself is sent as `&lt;`, so it can neither close the fence nor speak as `<system>`, which leaves all other content as it is.
 It is spotlighting, which lowers the success of injected instructions rather than preventing it, so what a run may do once it read untrusted content stays the actual boundary.
 The fence is a pure function of the stored part, applied in `prepare_model_request`, the last step before the wire, so the stored conversation keeps the bare results and every request renders the history it replays byte for byte, the memory read a capability enqueues included, which keeps the provider's prompt cache valid (`tests/unit/test_prompt_cache.py`).
-Only a call that succeeded is fenced: a denial, a failure, and a retry prompt are worded by the harness, whose notes join the retry prompt's text, the answers to `ask_user` are the user's own, and the notes the harness and an approval add to a result trail the text as items of their own.
+A call that succeeded is fenced, and of a retry prompt only the message the tool raised, since it may quote what the tool read, while the notes the harness joins to it stay outside the fence, which `LimitNotes` lists in the metadata of the part rather than leaving them to be parsed back out of its text.
+A denial and a failure are worded by the harness, the answers to `ask_user` are the user's own, and the notes the harness and an approval add to a result trail the text as items of their own.
 `ToolOutputFence.after_tool_execute` runs innermost, ahead of the spill and every note, and gathers every text a tool returned into its leading string, such as the blocks of an MCP result, so every string after it is a note and the fence covers all the tool wrote.
 
 ### Spilling bulk output
@@ -1199,7 +1219,7 @@ A rename records a `Ref` and copies no bytes, and the first touch of a disk file
 Limits are raised inside the program, so the model can correct it: the writable span (`agents.tools.write.program_writes`), hidden `.assets`, `writes_as_text`, the per-document cap, and `ChangesetLimits` from `settings.sandbox.max_changeset_*`.
 A document keeps its extension when renamed, a directory is removed only when nothing is left in it on disk, and paths respell through `exar.memory.mounts.canonical`.
 
-`/tmp` lives in the same overlay, but its nodes are not charged against `ChangesetLimits`, which exist to keep an approval readable.
+`/tmp` lives in the same overlay, held to the characters of its quota `tmp.max_bytes` that it holds at once (`WorkspaceOS.folder_max_chars`), a rewrite or removal giving back what the file held, since the overlay keeps them in memory until the program ends and the quota is otherwise only checked at the commit, while the operations and deletions of `ChangesetLimits` bound only the workspace, whose approval they keep readable.
 A rename between `/tmp` and a workspace becomes a write plus a removal, and is refused for binaries and directories, while a rename within `/tmp` carries anything.
 Its operations carry their bases as a workspace's do, so a staged one that drifted is a 409 too.
 
@@ -1227,7 +1247,7 @@ Only a `read` effect the policy allows outright is injected, since a running pro
 A function is gated like the tool of the same name, by `UserDeps.policy`, which reads `settings.tools.disabled` itself, so no `UserDeps` can hand a program a disabled tool, and it honors the people-only flag too.
 
 The functions are taken by name from the very list that builds the explore tools (`agents.tools.explore.INJECTED`), plus `complete`, from which `SANDBOX_FUNCTION_NAMES` and `INJECTABLE_TOOL_NAMES` follow, and a function's guidance (`COMPLETE_INSTRUCTIONS`) rides with it.
-The stubs are rendered by pydantic-ai's `FunctionSignature` from each function's tool definition, its return schema being the type of its `ToolReturn` data, and a host function passes the program that data.
+The stubs are rendered by pydantic-ai's `FunctionSignature` from each function's tool definition, its return schema being the type of its `ToolResult` data, and a host function passes the program that data.
 A new injectable is justified only where the mount cannot do the job.
 
 `complete(*, prompt, reasoning=None)` is a tool-free model call for programs alone (`tools/complete.py`, injected and never registered), run on the turn's model (`llm_config.turn_llm`) without reasoning unless the program names an effort.
@@ -1270,6 +1290,6 @@ Vision chat models over the OpenAI Chat Completions protocol accept no video, so
 Videos are sampled with OpenCV (`exar.ingest.sample_video`, isolated by `media.ISOLATED`), whose wheel bundles an LGPL FFmpeg so no ffmpeg binary ships, and animated GIF, WebP, and APNG with Pillow (`exar.ingest.sample_animation`, isolated the same way, and only for those formats), then captioned by `exar.ingest.caption` with the aux model (`pipelines.vision.Vision`) into the `<stem>.md` description.
 Without a model, or when it fails or answers nothing, no description is written at all, so an image or video lands as its original alone and an extracted asset stays undescribed, since a sidecar repeating the file name would only add noise to the index.
 `read_binary_document` attaches the same frames (tagged `<path>#t=<ts>s`) instead of the container bytes.
-What a model sees of an image, whether read off disk, described, or converted, is decided in one isolated worker call by `exar.ingest.visual` (`media.isolated`): frames of an animation, the pages of a TIFF rendered like those of a PDF, and any other still image encoded anew by `exar.ingest.normalize`, as an attachment to a prompt is too.
+What a model sees of an image, whether read off disk, described, or converted, is decided in one isolated worker call by `exar.ingest.visual` (in `media.ISOLATED`): frames of an animation, the pages of a TIFF rendered like those of a PDF, and any other still image encoded anew by `exar.ingest.normalize`, as an attachment to a prompt is too.
 Every image comes out upright, opaque, within `exar.ingest.MAX_DIMENSION`, and without metadata, so a model never sees a format it may reject, such as TIFF, HEIC, or SVG, and an SVG is rendered by resvg with its references to other files dropped, since resvg would read them off the disk of the server.
 Once pydantic-ai can send native video, the swap is local to the video and animation readers of `exar.tools.media`, `workspace.describe`, and `media.py`.

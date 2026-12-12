@@ -1,10 +1,9 @@
 """Unit tests for indexing an entry outside the workspace lock."""
 
-import asyncio
-
+import anyio
 import pytest
-from exar.ingest import Chunk
 from exar.memory import digest
+from exar.typing import Chunk
 
 from hivegent import workspace
 from hivegent.store import Workspace
@@ -61,7 +60,7 @@ async def test_indexing_lets_other_changes_in_and_follows_a_move(
     user_store: Workspace, index: FakeIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Chunks made while the workspace changed land on the entry, which a move carried."""
-    entered, release = asyncio.Event(), asyncio.Event()
+    entered, release = anyio.Event(), anyio.Event()
 
     async def chunk(text: str) -> list[Chunk]:
         if text == "slow":
@@ -71,15 +70,15 @@ async def test_indexing_lets_other_changes_in_and_follows_a_move(
         return []
 
     monkeypatch.setattr(indexing, "get_chunker", lambda _pipeline: chunk)
-    slow = asyncio.create_task(workspace.upload(user_store, "a.md", b"slow"))
-    _ = await entered.wait()
-    await workspace.upload(user_store, "b.md", b"fast")
-    root = Root.of(user_store)
-    _ = await workspace.apply_changeset(
-        [Move(Location(root, "a.md"), Location(root, "c.md"))]
-    )
-    release.set()
-    await slow
+    async with anyio.create_task_group() as group:
+        _ = group.start_soon(workspace.upload, user_store, "a.md", b"slow")
+        await entered.wait()
+        await workspace.upload(user_store, "b.md", b"fast")
+        root = Root.of(user_store)
+        _ = await workspace.apply_changeset(
+            [Move(Location(root, "a.md"), Location(root, "c.md"))]
+        )
+        release.set()
 
     assert index.rows[user_store.store_key, "c"].state.content_digest == digest("slow")
     assert index.rows[user_store.store_key, "b"].state.content_digest == digest("fast")

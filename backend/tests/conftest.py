@@ -6,8 +6,7 @@ No test connects to a live database or any other stateful service.
 """
 
 import os
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -22,6 +21,7 @@ from pydantic_ai import models
 
 from hivegent import pipelines
 from hivegent.agents import RunPrefix
+from hivegent.aio import background
 from tests.helpers import PROVIDER, ConversationRows, FakeIndex
 
 # No test reaches a live model, so a request that would is an error, and a test
@@ -29,14 +29,25 @@ from tests.helpers import PROVIDER, ConversationRows, FakeIndex
 models.ALLOW_MODEL_REQUESTS = False
 
 
+@pytest.fixture(scope="session")
+def anyio_backend() -> str:
+    """Run every async test on asyncio, the loop the server runs on."""
+    return "asyncio"
+
+
 @pytest.fixture(autouse=True)
-def _pipeline_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Run offloaded pipeline work on threads, so no test spawns a process."""
-    with ThreadPoolExecutor() as executor:
-        monkeypatch.setattr(
-            pipelines, "HOST", replace(pipelines.HOST, executor=executor)
-        )
+async def _background(anyio_backend: str) -> AsyncIterator[None]:
+    """Hold the task group open that the lifespan holds, which turns, jobs, and delegated tasks start in."""
+    _ = anyio_backend
+
+    async with background.open():
         yield
+
+
+@pytest.fixture(autouse=True)
+def _pipeline_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run offloaded pipeline work in worker threads, so no test spawns a process."""
+    monkeypatch.setattr(pipelines, "HOST", replace(pipelines.HOST, executor=None))
 
 
 @pytest.fixture(autouse=True)
@@ -51,13 +62,13 @@ def _rate_limits(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _memory(monkeypatch: pytest.MonkeyPatch) -> None:
     """Report a stored memory without reaching the database."""
-    from exar.memory import InMemoryMemory
+    from exar.memory import InMemory
 
     from hivegent.agents.tools import memory
     from hivegent.store import User
 
-    def stored(user: User) -> InMemoryMemory[str, str]:
-        return InMemoryMemory(entries={user.id: "- likes tea"})
+    def stored(user: User) -> InMemory[str, str]:
+        return InMemory(key_type=str, entries={user.id: "- likes tea"})
 
     monkeypatch.setattr(memory, "user_memory", stored)
 
@@ -135,13 +146,13 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture()
-def folded_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the filesystem holding ``tmp_path`` fold case, as on macOS or Windows.
+def folded_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every filesystem fold case, as on macOS or Windows.
 
-    Set in the per-device cache that every binding of ``folds_case`` consults,
+    Replaces the per-device probe that every binding of ``folds_case`` consults,
     so exar's own path respelling sees it too.
     """
-    monkeypatch.setitem(mounts._FOLDING, tmp_path.stat().st_dev, True)
+    monkeypatch.setattr(mounts, "_folds", lambda _device: True)
 
 
 @pytest.fixture()

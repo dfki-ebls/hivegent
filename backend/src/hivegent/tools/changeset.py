@@ -40,13 +40,14 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
+from exar.errors import Retry
 from exar.text import plural
-from exar.tools import Retry, effect
-from exar.tools.batch import tool_return
+from exar.tools import effect
+from exar.typing import Tool, ToolResult
 from pydantic import Field
-from pydantic_ai import ToolReturn
+from pydantic_ai import RunContext
 
-from .base import Direct, ToolFunc
+from .base import Direct
 from .changes import (
     Changeset,
     ChangesetSummary,
@@ -117,7 +118,7 @@ CommitChanges = Callable[[Changeset[str]], Awaitable[ChangesetOutcome | None]]
 ``None`` when the program changed no gated root and nothing was staged.
 """
 
-ApplyChanges = Callable[[str], Awaitable[tuple[str, ...]]]
+type ApplyChanges[D] = Callable[[RunContext[D], str], Awaitable[tuple[str, ...]]]
 """Apply a staged changeset by id, returning the gateway's report of each change."""
 
 
@@ -453,11 +454,13 @@ ChangesetIdArg = Annotated[
 ]
 
 
-def apply_changes(*, apply: ApplyChanges) -> ToolFunc:
+def apply_changes[D](*, apply: ApplyChanges[D]) -> Tool[ToolResult[str]]:
     """The tool that applies a changeset a sandboxed program staged, all or nothing, through *apply*."""
 
     @effect("write")
-    async def apply_changes(changeset_id: ChangesetIdArg) -> ToolReturn[str]:
+    async def apply_changes(
+        ctx: RunContext[D], changeset_id: ChangesetIdArg
+    ) -> ToolResult[str]:
         """Apply the workspace changes a run_python program staged.
 
         A program's writes, renames, and deletions are staged rather than made,
@@ -467,12 +470,12 @@ def apply_changes(*, apply: ApplyChanges) -> ToolFunc:
         since the program ran, the changeset is refused and the program has to
         run again to stage a fresh one.
         """
-        reports = await apply(changeset_id)
+        reports = await apply(ctx, changeset_id)
         count = len(reports)
         report = "\n".join(reports)
 
-        return tool_return(
-            report, f"Applied {count} {plural(count, 'change')}.\n{report}"
+        return ToolResult(
+            data=report, text=f"Applied {count} {plural(count, 'change')}.\n{report}"
         )
 
     return apply_changes

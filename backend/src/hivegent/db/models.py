@@ -17,9 +17,8 @@ model, which embeds a batch before it replaces a document's rows in one
 transaction (see :mod:`hivegent.retrieval`).
 """
 
-import enum
 from datetime import UTC, datetime
-from typing import Any, ClassVar, override
+from typing import Any, ClassVar, TypeAliasType, dataclass_transform, get_args, override
 from uuid import UUID, uuid4
 
 import sqlalchemy as sa
@@ -43,13 +42,13 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
-    MappedAsDataclass,
     mapped_column,
     relationship,
 )
 from sqlalchemy.types import DateTime, TypeDecorator, TypeEngine, Uuid
 
 from ..config import model_settings
+from ..metadata import EntryGeneratedBy, EntryKind, EntryOrigin
 
 __all__ = [
     "ApplicationSettings",
@@ -57,14 +56,11 @@ __all__ = [
     "Chunk",
     "Conversation",
     "Document",
-    "EntryKind",
-    "GeneratedBy",
     "Group",
     "JSONText",
     "McpConfirmation",
     "Memory",
     "Message",
-    "Origin",
     "PydanticJSONB",
     "Source",
     "SourceItem",
@@ -148,6 +144,12 @@ class Base(DeclarativeBase):
     }
 
 
+@dataclass_transform(kw_only_default=True, field_specifiers=(mapped_column,))
+def _row[T](cls: type[T]) -> type[T]:
+    """Map *cls* as a keyword-only dataclass of :class:`Base`, so its constructor is statically checked."""
+    return Base.registry.mapped_as_dataclass(kw_only=True)(cls)
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -172,52 +174,14 @@ class Timestamped:
     )
 
 
-def _enum(t: type[enum.StrEnum]) -> Enum:
-    """Native Postgres ENUM column backed by *t*.
+def _enum(name: str, literal: TypeAliasType) -> Enum:
+    """Native Postgres ENUM column named *name*, with the members of the ``Literal`` alias *literal*.
 
     Postgres-only schema, so we use real ``CREATE TYPE`` enums instead of
-    ``VARCHAR + CHECK``, so values live in one place (the type) rather than
+    ``VARCHAR + CHECK``, so values live in one place (the alias) rather than
     being duplicated in a per-column check constraint.
-
-    ``values_callable`` makes the column store each member's ``value`` (e.g.
-    ``binary_stub``) rather than SQLAlchemy's default of the member ``name``
-    (``BINARY_STUB``), matching the lowercase labels in the ``CREATE TYPE``.
     """
-    return Enum(
-        t,
-        name=t.__name__.lower(),
-        validate_strings=True,
-        values_callable=lambda enum_cls: [member.value for member in enum_cls],
-    )
-
-
-# ─── Enums ─────────────────────────────────────────────────────────────
-
-
-class EntryKind(enum.StrEnum):
-    USER_MARKDOWN = "user_markdown"
-    IMAGE = "image"
-    VIDEO = "video"
-    CONVERTIBLE = "convertible"
-    BINARY_STUB = "binary_stub"
-
-
-class Origin(enum.StrEnum):
-    UPLOAD = "upload"
-    COLLECTION = "collection"
-    EXTRACTED = "extracted"
-    # Discovered on disk by the reconciler with no prior row (hand-dropped
-    # files, and the future read-write shell tool's fold-back).
-    IMPORTED = "imported"
-    # Mirrored from an external source by its sync.
-    SYNCED = "synced"
-
-
-class GeneratedBy(enum.StrEnum):
-    USER = "user"
-    CONVERTER = "converter"
-    VISION = "vision"
-    STUB = "stub"
+    return Enum(*get_args(literal.__value__), name=name, validate_strings=True)
 
 
 # ─── Identity ──────────────────────────────────────────────────────────
@@ -446,9 +410,11 @@ class Document(Timestamped, Base):
     original_suffix: Mapped[str | None]
     has_assets: Mapped[bool] = mapped_column(default=False)
 
-    entry_kind: Mapped[EntryKind] = mapped_column(_enum(EntryKind))
-    origin: Mapped[Origin] = mapped_column(_enum(Origin))
-    generated_by: Mapped[GeneratedBy] = mapped_column(_enum(GeneratedBy))
+    entry_kind: Mapped[EntryKind] = mapped_column(_enum("entrykind", EntryKind))
+    origin: Mapped[EntryOrigin] = mapped_column(_enum("origin", EntryOrigin))
+    generated_by: Mapped[EntryGeneratedBy] = mapped_column(
+        _enum("generatedby", EntryGeneratedBy)
+    )
 
     pipeline: Mapped[str]
     # The digest of the indexed text and the fingerprint of the chunker that
@@ -481,14 +447,15 @@ class Document(Timestamped, Base):
 _VECTOR_DIM = model_settings.embedding.dimension
 
 
-# ``MappedAsDataclass`` makes ``Chunk`` its own row contract: it is the
+# Mapping ``Chunk`` as a dataclass makes it its own row contract: it is the
 # value type cbrkit exchanges (``Pgvector[UUID, Chunk]``), and the
 # generated dataclass ``__init__`` is what statically verifies every
 # write: a column rename, retype, or new required column breaks every
 # ``Chunk(...)`` call site at type-check time.  ``init=False`` columns
 # are cbrkit-owned (``id`` generated key, ``embedding``, ``tsv``) and never
 # passed by the host; ``kw_only`` frees us from default-ordering rules.
-class Chunk(MappedAsDataclass, Base, kw_only=True):  # pyright: ignore[reportUnsafeMultipleInheritance]
+@_row
+class Chunk:
     """Per-row chunk content + embedding + host metadata, one row each.
 
     The ``id`` PK and ``text`` column are the cbrkit query surface
@@ -543,7 +510,7 @@ class Chunk(MappedAsDataclass, Base, kw_only=True):  # pyright: ignore[reportUns
 
 
 class McpConfirmation(Base):
-    """The nonce of an MCP confirmation the user answered, spent until it expires.
+    """The nonce of a confirmed MCP request or workspace mutation, kept until expiry.
 
     Kept in the database so an answer runs its call once across restarts,
     and swept once expired, since the HMAC refuses it from then on.

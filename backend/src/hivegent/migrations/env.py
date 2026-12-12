@@ -8,9 +8,9 @@ from :func:`hivegent.db.engine.resolve_database_url`, so dev, tests,
 and prod hit the database the rest of the app uses.
 """
 
-import asyncio
 from typing import Literal
 
+import anyio
 from alembic import context
 from alembic.autogenerate.api import AutogenContext
 from sqlalchemy import func, pool, select
@@ -73,4 +73,4 @@ async def _run() -> None:
     await engine.dispose()
 
 
-asyncio.run(_run())
+anyio.run(_run)

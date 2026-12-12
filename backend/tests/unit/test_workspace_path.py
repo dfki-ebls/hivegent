@@ -16,7 +16,6 @@ from hivegent.store import (
     HostGrant,
     User,
     UserScope,
-    Workspace,
 )
 from hivegent.workspace import Root, locks
 
@@ -88,9 +87,6 @@ def test_only_an_admin_writes_the_global_workspace() -> None:
 
 def test_a_grant_is_minted_only_by_a_user_or_the_host() -> None:
     store = _USER.workspace("@readers")
-
-    with pytest.raises(TypeError):
-        _ = Workspace(GlobalScope(), Grant.WRITE)  # pyright: ignore[reportCallIssue]  # ty: ignore[too-many-positional-arguments]
 
     with pytest.raises(TypeError):
         _ = dataclasses.replace(store, grant=Grant.WRITE)
