@@ -11,7 +11,7 @@ runs:
     - uses: DeterminateSystems/nix-installer-action@v23
       with:
         extra-conf: log-lines = 1000
-    - uses: cachix/cachix-action@v17
+    - uses: cachix/cachix-action@v18
       with:
         name: dfki-ebls
         authToken: ${{ inputs.cachix-token }}
