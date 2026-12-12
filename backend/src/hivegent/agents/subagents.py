@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from time import monotonic
 from typing import Any, override
 
-from exar.pydantic_ai import DeclaredEffects, PerRun, definition_action
+from exar.pydantic_ai import DeclaredEffects, PerRun
 from exar.tools import tool_action
 from pydantic_ai import RunContext, SkipToolExecution
 from pydantic_ai.capabilities import (
@@ -281,11 +281,7 @@ class Subagent:
         return (
             (not self.writes or deps.mode == "write")
             and deps.policy(tool_action(name, "read")) != "deny"
-            and any(
-                deps.policy(definition_action(tool_def)) != "deny"
-                for tools in self.tools
-                for tool_def in static_tools(tools)
-            )
+            and deps.lists_any(tool for tools in self.tools for tool in static_tools(tools))
         )
 
     def delegate(

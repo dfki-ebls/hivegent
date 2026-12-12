@@ -18,7 +18,7 @@ from ..store import Workspace
 from ..tools.changes import Basis
 from ..tools.entries import ContentStat, stem_path_from_reference
 from ..types import ProgressReporter
-from .changeset import apply_changeset
+from .changeset import Gateway
 from .metadata import find_original, resolve_entry
 from .operations import Location, Root, Upload
 
@@ -65,7 +65,7 @@ async def upload(
         basis=basis,
         progress=ctx,
     )
-    await apply_changeset((item,))
+    await Gateway(surface="job").apply_items((item,))
 
 
 async def replace_original(

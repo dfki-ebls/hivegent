@@ -75,8 +75,8 @@ async def test_indexing_lets_other_changes_in_and_follows_a_move(
         await entered.wait()
         await workspace.upload(user_store, "b.md", b"fast")
         root = Root.of(user_store)
-        _ = await workspace.apply_changeset(
-            [Move(Location(root, "a.md"), Location(root, "c.md"))]
+        _ = await workspace.Gateway().apply_items(
+            (Move(Location(root, "a.md"), Location(root, "c.md")),)
         )
         release.set()
 

@@ -15,16 +15,16 @@ notes in the run's language and supplies what only Hivegent knows:
 * :class:`EnglishToolCalls` validates and executes every tool call in the
   default language, so tool results and retries stay English whatever the
   interface language of the request the run serves.
-* :data:`OFFERED_TOOLS` hides from the model every tool only a program is handed
-  (``settings.tools.sandbox_only``), and from a model without vision every tool
-  marked ``seeing`` (``read_binary_document``), on every agent, so neither a run
-  nor a subagent offers one it cannot use, and the MCP endpoint serves none of them.
 * :data:`HOST_GATE` holds every tool of every agent to the policy of the exar
   run it runs in, the host policy of its deps (``UserDeps.run_config``), the built-in, plugin, and external MCP tools alike:
   it hides what the mode does not offer and the run withholds (the withheld
   names, people-only tools from a service principal), failing closed for a
   tool that declares no effect unless `exar.pydantic_ai.DeclaredEffects`
   declares it, and asks before each call the policy asks about.
+  It also hides from the model every tool only a program is handed
+  (``settings.tools.sandbox_only``), and from a model without vision every tool
+  marked ``seeing`` (``read_binary_document``), so neither a run nor a
+  subagent offers one it cannot use, and the MCP endpoint serves none of them.
 * :data:`DIRECT_CALL` holds a tool call made outside a run, the debug console's
   and an MCP client's, to the host policy of its deps, in the default language.
 * :data:`TOOL_OUTPUT_FENCE` is the `ToolOutputFence` that marks what a tool
@@ -53,6 +53,7 @@ from typing import Any, override
 
 import anyio
 import anyio.to_thread
+from exar.agents import policy_decision
 from exar.errors import Retry
 from exar.memory import digest
 from exar.memory.mounts import render
@@ -66,10 +67,10 @@ from exar.pydantic_ai.guards import (
     VisionlessImages,
 )
 from exar.text import plural, truncate_middle
+from exar.typing import Action, Decision, Policy
 from pydantic_ai.capabilities import (
     AbstractCapability,
     CombinedCapability,
-    PrepareTools,
     RawToolArgs,
     ValidatedToolArgs,
     WrapToolExecuteHandler,
@@ -86,8 +87,8 @@ from pydantic_ai_harness.tool_output_limits import (
     Truncate,
 )
 
-from ..config import model_settings, settings
-from ..llm_config import LlmConfig, chat_llm, run_max_images
+from ..config import model_settings
+from ..llm_config import run_max_images, turn_llm
 from ..prompts import (
     FENCE_INSTRUCTIONS,
     FENCE_TAG,
@@ -103,14 +104,13 @@ from ..shared.l10n import (
 from ..tmp import RESULTS_DIR, TMP_PREFIX, save_result
 from .common import ASK_USER_TOOL, UserDeps
 from .output import ToolOutputChunk, with_data_chunk
-from .policy import flags_of
+from .policy import model_decision
 
 __all__ = [
     "DIRECT_CALL",
     "HOST_GATE",
     "INCOMPLETE_TOOL_CALLS",
     "LIMIT_NOTES",
-    "OFFERED_TOOLS",
     "PROMPT_IMAGE_LIMIT",
     "SPILL_TOOLS",
     "TOOL_OUTPUT_FENCE",
@@ -123,22 +123,39 @@ __all__ = [
 ]
 
 
-def _offered(
-    ctx: RunContext[UserDeps], tool_defs: list[ToolDefinition]
-) -> list[ToolDefinition]:
-    return [
-        tool_def
-        for tool_def in tool_defs
-        if tool_def.name not in settings.tools.sandbox_only
-        and (not flags_of(tool_def.metadata).seeing or _sees(ctx))
-    ]
+def _tool_policy(ctx: RunContext[UserDeps]) -> Policy:
+    """Use the active run policy, except when MCP lists tools before a run."""
+    deps = ctx.deps
+    vision = deps.vision
+
+    def decide(action: Action) -> Decision:
+        # EffectGate passes no arguments for listings, even a zero-argument call passes {}.
+        listing = action.details is None
+        policy = deps.policy if listing and deps.surface == "mcp" else policy_decision
+        decision = (
+            policy(action)
+            if deps.surface == "debug"
+            else model_decision(policy, action, vision=vision)
+        )
+        # An approved call that asked is recorded by its approval instead.
+        settled = not (decision == "ask" and ctx.tool_call_approved)
+
+        if not listing and settled:
+            deps.audit(
+                "authorization",
+                decision,
+                operation="tool",
+                effect=action.effect,
+                tool_call_id=ctx.tool_call_id,
+            )
+
+        return decision
+
+    return decide
 
 
-OFFERED_TOOLS: AbstractCapability[UserDeps] = PrepareTools(_offered, id="offered-tools")
-"""Withholds from the model or MCP client of a run the tools only a program is handed, and from a model without vision those that only return what it would have to see."""
-
-HOST_GATE = EffectGate[UserDeps]()
-"""Holds every tool call of a run to the policy of its exar run, the one gate of every agent."""
+HOST_GATE = EffectGate[UserDeps](_tool_policy)
+"""The gate for agent, debug and MCP listings, execution and deferred approval."""
 
 
 def _run_language(ctx: RunContext[Any]) -> Language:
@@ -167,21 +184,11 @@ def _incomplete_tool_call(ctx: RunContext[Any], max_tokens: int | None) -> str:
     )[_run_language(ctx)]
 
 
-def _run_llm(ctx: RunContext[Any]) -> LlmConfig | None:
-    """The model config of the run, the default chat model's where it names none."""
-    return (ctx.deps.llm if isinstance(ctx.deps, UserDeps) else None) or chat_llm()
-
-
-def _sees(ctx: RunContext[Any]) -> bool:
-    """Whether the model of the run sees images, a run without a model config assumed to."""
-    llm = _run_llm(ctx)
-
-    return llm is None or llm.vision
-
-
 def max_images(ctx: RunContext[Any]) -> int | None:
     """The image cap of the run's model, the global one without a model config."""
-    return run_max_images(_run_llm(ctx))
+    llm = ctx.deps.llm if isinstance(ctx.deps, UserDeps) else None
+
+    return run_max_images(turn_llm(llm))
 
 
 INCOMPLETE_TOOL_CALLS = IncompleteToolCallGuard[Any](message=_incomplete_tool_call)
@@ -192,7 +199,7 @@ retried in place, and compacting by hand is the remedy while ``llm.max_tokens``
 is unset on the main tier, which is its documented default.
 """
 
-VISIONLESS_IMAGES = VisionlessImages[Any](vision=_sees)
+VISIONLESS_IMAGES = VisionlessImages[UserDeps](vision=lambda ctx: ctx.deps.vision)
 """Sends every image as a note to a run whose LLM config has no vision.
 
 The note stays exar's English, like every short control note only the model reads.
@@ -250,12 +257,12 @@ DIRECT_CALL: AbstractCapability[UserDeps] = CombinedCapability[UserDeps](
     [
         EnglishToolCalls(),
         LenientArguments(),
-        EffectGate[UserDeps](lambda ctx: ctx.deps.policy),
+        HOST_GATE,
     ]
 )
 """Holds a tool call made outside a run, the debug console's and an MCP client's, to the host policy of its deps.
 
-The gate reads the policy off the deps rather than off an exar run, so it also lists the tools of a caller before any run started.
+MCP can list the caller's tools before an exar run starts.
 """
 
 

@@ -34,7 +34,7 @@ cache boundary.
 """
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Self
 
 from exar.helpers import effect_of, get_name
@@ -82,7 +82,7 @@ from .context import (
 )
 from .guards import DIRECT_CALL, SPILL_TOOLS
 from .integrations import is_integration_tool
-from .policy import host_policy, listed
+from .policy import host_policy
 from .subagents import DELEGATION_TOOLS, SUBAGENTS
 from .tools import (
     INJECTABLE_TOOL_NAMES,
@@ -176,10 +176,7 @@ class Feature:
 
     def live(self, deps: UserDeps) -> bool:
         """Whether a run over *deps* composes it: its mode offers it, and its policy lists one of its tools."""
-        return deps.mode in self.modes and any(
-            listed(deps.policy, definition_action(tool_def))
-            for tool_def in self.tool_defs
-        )
+        return deps.mode in self.modes and deps.lists_any(self.tool_defs)
 
     def capability(self, language: Language) -> AbstractCapability[UserDeps]:
         """The tools and the fixed instructions this feature contributes to a run in *language*."""
@@ -553,6 +550,7 @@ async def invoke_agent_tool(
         ModelRetry: If the tool or its validator refuses the arguments.
         ApprovalRequired: If the policy or the write gate asks the user first.
     """
+    deps = replace(deps, surface="debug")
     ctx = run_context(deps, usage_limits=turn_usage_limits)
 
     return await call_tool(

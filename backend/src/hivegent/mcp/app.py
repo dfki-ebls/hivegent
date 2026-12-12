@@ -6,7 +6,7 @@ from http import HTTPStatus
 from typing import override
 from urllib.parse import urlsplit
 
-from exar.mcp import Confirmations, server
+from exar.mcp import server
 from exar.policy import allow_all
 from fastapi import HTTPException
 from fastmcp.server.auth import (
@@ -27,7 +27,7 @@ from ..db.confirmations import PostgresNonces
 from ..prompts import WORKSPACE_PATH_INSTRUCTIONS
 from ..shared.l10n import DEFAULT_LANGUAGE
 from ..store import User
-from .adapter import agent_tools, token_user
+from .adapter import ToolConfirmations, agent_tools, token_user
 
 __all__ = ["HivegentVerifier", "McpApp", "build_mcp_app"]
 
@@ -139,7 +139,7 @@ def build_mcp_app(
     if key is None:
         raise ValueError("/mcp needs mcp.confirmation_key")
 
-    confirmations = Confirmations(
+    confirmations = ToolConfirmations(
         key=key.get_secret_value().encode(), nonces=PostgresNonces()
     )
 

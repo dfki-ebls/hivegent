@@ -225,6 +225,9 @@ async def _reset_owner(target: ResetTarget, owner: str) -> None:
     from .server.common import delete_scope_data, delete_user_data
     from .skills import LibraryGrant, library
     from .store import GroupScope, HostGrant, User
+    from .workspace import Gateway
+
+    gateway = Gateway.for_host()
 
     if target is ResetTarget.GROUP:
         granted = LibraryGrant(HostGrant().workspace(GroupScope(owner)))
@@ -236,7 +239,7 @@ async def _reset_owner(target: ResetTarget, owner: str) -> None:
         ):
             raise ValueError(f"Unknown group: {owner!r}")
 
-        await delete_scope_data(granted)
+        await delete_scope_data(granted, gateway=gateway)
         return
 
     user = User(id=sanitize_user_id(owner))
@@ -244,7 +247,7 @@ async def _reset_owner(target: ResetTarget, owner: str) -> None:
     if not await user_exists(user.id):
         raise ValueError(f"Unknown user: {owner!r}")
 
-    await delete_user_data(user)
+    await delete_user_data(user, gateway=gateway)
 
 
 async def _reset(target: ResetTarget, owner: str | None) -> None:

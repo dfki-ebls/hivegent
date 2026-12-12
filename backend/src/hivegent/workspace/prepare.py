@@ -3,7 +3,7 @@
 The slow work of an upload (conversion, vision captioning, frame sampling)
 runs here without the workspace lock and without touching the live workspace,
 producing the side-effect-free :class:`PreparedUpload` that the changeset
-gateway (:func:`~hivegent.workspace.changeset.apply_changeset`) then lands.
+gateway (:meth:`~hivegent.workspace.changeset.Gateway.apply`) then lands.
 """
 
 import logging

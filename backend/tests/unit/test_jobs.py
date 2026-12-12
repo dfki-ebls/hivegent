@@ -1,6 +1,7 @@
 """Unit tests for the generic background-job manager."""
 
 from contextlib import aclosing
+from typing import override
 
 import anyio
 import pytest
@@ -37,7 +38,7 @@ async def _settle(
         kind="x", title="t", owner=owner, work=work, on_settled=settled.set
     )
     await settled.wait()
-    final = next(job for job in manager.list_jobs({owner.id}) if job.id == first.id)
+    final = next(job for job in manager.list_jobs(owner) if job.id == first.id)
 
     return first, final
 
@@ -68,13 +69,13 @@ async def test_cancelling_a_running_job_settles_it_cancelled() -> None:
     )
     await started.wait()
 
-    assert manager.cancel({"other"}, view.id) is False
-    assert manager.cancel({"u1"}, view.id) is True
+    assert manager.cancel(User("other"), view.id) is False
+    assert manager.cancel(U1, view.id) is True
 
     await settled.wait()
 
-    assert manager.list_jobs({"u1"})[0].status == "cancelled"
-    assert manager.cancel({"u1"}, view.id) is False
+    assert manager.list_jobs(U1)[0].status == "cancelled"
+    assert manager.cancel(U1, view.id) is False
 
 
 async def test_job_failure_carries_its_message_and_stays_with_its_owner() -> None:
@@ -85,7 +86,7 @@ async def test_job_failure_carries_its_message_and_stays_with_its_owner() -> Non
     _, final = await _settle(manager, work)
 
     assert (final.status, final.error) == ("failed", "boom")
-    assert manager.list_jobs({"other"}) == []
+    assert manager.list_jobs(User("other")) == []
 
 
 async def test_unfinished_jobs_bound_admission_until_cancelled() -> None:
@@ -107,10 +108,10 @@ async def test_unfinished_jobs_bound_admission_until_cancelled() -> None:
 
     assert not manager.admits("u1", 0)
 
-    await manager.cancel_owner("u1")
+    await manager.cancel_owner(U1)
 
     assert settled == ["b"]
-    assert {job.status for job in manager.list_jobs({"u1"})} == {"cancelled"}
+    assert {job.status for job in manager.list_jobs(U1)} == {"cancelled"}
     assert manager.admits("u1", 100)
 
 
@@ -159,6 +160,32 @@ async def test_a_job_queued_past_its_deadline_never_starts() -> None:
     assert final.status == "failed" and ran == []
 
 
+async def test_a_running_job_fails_at_its_next_document_once_its_lease_lapsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every document checks the lease, so a job stops between documents once its grants lapsed."""
+    now = [0.0]
+
+    class Clock(auth.Clock):
+        @override
+        def now(self) -> float:
+            return now[0]
+
+    monkeypatch.setattr(auth, "clock", Clock())
+    manager = JobManager()
+    ran: list[int] = []
+
+    async def work(_ctx: JobContext) -> None:
+        for document in range(2):
+            async with manager.document():
+                ran.append(document)
+                now[0] = 10**10
+
+    _, final = await _settle(manager, work, User("u1", expires_at=100))
+
+    assert final.status == "failed" and ran == [0]
+
+
 async def test_a_request_renews_a_queued_job_if_its_token_holds_the_grants() -> None:
     """A fresh token of the owner lets a job queued past the old one start, a narrower one does not."""
     manager = JobManager(max_concurrency=1)
@@ -194,8 +221,8 @@ async def test_a_request_renews_a_queued_job_if_its_token_holds_the_grants() -> 
     for event in settled.values():
         await event.wait()
 
-    assert manager.list_jobs({"u1"})[0].status == "succeeded"
-    assert manager.list_jobs({"u2"})[0].status == "failed"
+    assert manager.list_jobs(owners["u1"])[0].status == "succeeded"
+    assert manager.list_jobs(owners["u2"])[0].status == "failed"
 
 
 async def test_settled_jobs_are_retained_until_their_retention_passed(
@@ -209,7 +236,7 @@ async def test_settled_jobs_are_retained_until_their_retention_passed(
         first, _ = await _settle(manager, _noop)
         ids.append(first.id)
 
-    assert [job.id for job in manager.list_jobs({"u1"})] == ids[1:]
+    assert [job.id for job in manager.list_jobs(U1)] == ids[1:]
 
 
 async def test_feed_overflow_preserves_the_seed_then_forces_a_refresh() -> None:
@@ -219,7 +246,7 @@ async def test_feed_overflow_preserves_the_seed_then_forces_a_refresh() -> None:
     _, second = await _settle(manager, _noop)
     changed = WorkspaceChanged(("~",), deletes=("~/a.md",))
 
-    async with aclosing(manager.subscribe({"u1"})) as feed:
+    async with aclosing(manager.subscribe(U1)) as feed:
         assert await anext(feed) == first
         manager.publish("u1", changed)
         manager.publish("u1", WorkspaceChanged(("~",)))
@@ -281,13 +308,13 @@ async def test_workspace_change_reaches_the_feed_without_becoming_a_job() -> Non
     manager = JobManager()
     changed = WorkspaceChanged(("@team",))
 
-    async with aclosing(manager.subscribe({"u1"})) as feed:
+    async with aclosing(manager.subscribe(U1)) as feed:
         assert isinstance(await anext(feed), FeedReady)
         manager.notify(lambda _follows: changed)
 
         assert await anext(feed) == changed
 
-    assert manager.list_jobs({"u1"}) == []
+    assert manager.list_jobs(U1) == []
 
 
 async def test_workspace_change_reaches_every_follower_as_it_sees_it() -> None:
@@ -302,14 +329,12 @@ async def test_workspace_change_reaches_every_follower_as_it_sees_it() -> None:
         ("@team/c.md",),
     )
 
+    groups = frozenset({"team"})
+
     async with (
-        aclosing(
-            shared.subscribe({"u1"}, {"user:u1": "~", "group:team": "@team"})
-        ) as u1,
-        aclosing(
-            shared.subscribe({"u2"}, {"user:u2": "~", "group:team": "@team"})
-        ) as u2,
-        aclosing(shared.subscribe({"u3"}, {"user:u3": "~"})) as u3,
+        aclosing(shared.subscribe(User("u1", write_groups=groups))) as u1,
+        aclosing(shared.subscribe(User("u2", read_groups=groups))) as u2,
+        aclosing(shared.subscribe(User("u3"))) as u3,
     ):
         for feed in (u1, u2, u3):
             assert isinstance(await anext(feed), FeedReady)

@@ -71,6 +71,7 @@ from .local_models import local_embedder, local_reranker, warm_up
 from .reach import Reach
 from .security import OperatorUrl
 from .shared.formats import is_image_suffix
+from .store import Workspace
 from .tools.entries import Part
 from .tools.retrieval import SEARCHES, RetrievedChunk, SearchType, search
 
@@ -247,7 +248,15 @@ async def warm_index() -> None:
     )
 
 
-async def prepare_chunks(document_id: UUID, chunks: Sequence[ParsedChunk]) -> Prepared:
+async def _document_index(store: Workspace, document_id: UUID) -> Pgvector[UUID, Chunk]:
+    scope = db_documents.writable_chunks(store, document_id)
+
+    return (await _indexer()).narrow(scope)
+
+
+async def prepare_chunks(
+    store: Workspace, document_id: UUID, chunks: Sequence[ParsedChunk]
+) -> Prepared:
     """The rows of *document_id*'s *chunks*, embedded ahead of :func:`index_document`, outside any lock or transaction.
 
     Each chunk is a :class:`Chunk` row keyed by a generated id, while its
@@ -269,18 +278,17 @@ async def prepare_chunks(document_id: UUID, chunks: Sequence[ParsedChunk]) -> Pr
         for i, c in enumerate(chunks)
     ]
 
-    return await (await _indexer()).prepare(
-        {row.id: row for row in rows}, reuse=Chunk.document_id == document_id
-    )
+    index = await _document_index(store, document_id)
+
+    return await index.prepare({row.id: row for row in rows}, reuse=sa.true())
 
 
 async def index_document(
-    document_id: UUID, prepared: Prepared, *, s: AsyncSession
+    store: Workspace, document_id: UUID, prepared: Prepared, *, s: AsyncSession
 ) -> None:
     """Replace *document_id*'s chunk rows with *prepared* in the transaction of *s*, none for empty rows."""
-    _ = await (await _indexer()).replace_where(
-        Chunk.document_id == document_id, prepared, conn=await s.connection()
-    )
+    index = await _document_index(store, document_id)
+    _ = await index.replace_where(sa.true(), prepared, conn=await s.connection())
 
 
 async def reconcile_index_state() -> None:
@@ -395,11 +403,11 @@ class _Source:
     store_key: str
 
 
-async def _load_sources(documents: Collection[UUID]) -> dict[UUID, _Source]:
-    """The documents of the chunks a search found, by id."""
+async def _load_sources(reach: Reach, documents: Collection[UUID]) -> dict[UUID, _Source]:
+    """The documents still visible and indexed when a search loads their names."""
     async with session() as s:
         rows = await s.execute(
-            sa.select(
+            db_documents.indexed_documents(reach).with_only_columns(
                 Document.id,
                 Document.stem_path,
                 Document.original_suffix,
@@ -424,7 +432,7 @@ def build_search_tool(reach: Reach) -> Tool[ToolResult[list[RetrievedChunk]]]:
         if not hits:
             return []
 
-        sources = await _load_sources({hit.value.document_id for hit in hits})
+        sources = await _load_sources(reach, {hit.value.document_id for hit in hits})
         results: list[RetrievedChunk] = []
 
         for hit in hits:

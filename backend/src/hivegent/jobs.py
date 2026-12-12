@@ -11,8 +11,8 @@ The feed also carries :class:`~hivegent.tools.changes.WorkspaceChanged`,
 :class:`ConversationsChanged`, :class:`SkillsChanged`, and :class:`SourceChanged`, so a client
 learns that its state changed through the one channel it already watches
 instead of a second push mechanism invented per feature.  :meth:`JobManager.publish` reaches every subscription
-of one owner, and a subscription also follows opaque topics, such as the workspaces its owner may
-read, for which :meth:`JobManager.notify` offers each one the event its topics
+of one owner, and a subscription also follows the workspaces its owner may
+read, for which :meth:`JobManager.notify` offers each one the event those
 let it see, whoever caused the change.
 
 The registry is in-memory only: jobs do not survive a process restart.
@@ -25,11 +25,10 @@ can reuse it.
 
 import contextlib
 import logging
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from time import monotonic
-from types import MappingProxyType
 from typing import Literal, TypedDict, Unpack
 from uuid import UUID
 
@@ -39,6 +38,7 @@ from anyio.streams.memory import MemoryObjectSendStream
 from exar.helpers import new_id
 
 from .aio import background
+from .audit import audit
 from .auth import Lease, leases
 from .config import settings
 from .shared.l10n import Localized
@@ -69,14 +69,22 @@ logger = logging.getLogger(__name__)
 ADMINS = "role:admin"
 """The owner of what every admin follows, such as a source's sync, which no user id can name."""
 
+
+def _owners(user: User) -> frozenset[str]:
+    """Whose jobs and events a person may follow or cancel."""
+    user.require_person()
+
+    return frozenset({user.id, ADMINS} if user.is_admin else {user.id})
+
+
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 
 _TERMINAL: frozenset[str] = frozenset({"succeeded", "failed", "cancelled"})
 
 _JOB_FAILED = Localized(en="Job failed", de="Auftrag fehlgeschlagen")
 _AUTHORIZATION_EXPIRED = Localized(
-    en="The sign-in that queued this job expired before it started, please try again",
-    de="Die Anmeldung, die diesen Auftrag eingereiht hat, lief vor seinem Start ab, bitte erneut versuchen",
+    en="The sign-in that queued this job expired, please try again",
+    de="Die Anmeldung, die diesen Auftrag eingereiht hat, ist abgelaufen, bitte erneut versuchen",
 )
 
 
@@ -212,10 +220,10 @@ class _Job:
 
 @dataclass(slots=True, frozen=True, eq=False)
 class _Subscription:
-    """Whose jobs a feed subscription receives, the topics it follows by the names it knows them, and its queue."""
+    """Whose jobs a feed subscription receives, the workspaces it follows, and its queue."""
 
     owners: frozenset[str]
-    follows: Mapping[str, str]
+    follows: frozenset[str]
     send: MemoryObjectSendStream[FeedEvent]
 
     def enqueue(self, event: FeedEvent) -> None:
@@ -276,7 +284,7 @@ class Reservation:
 
 
 _JOB: ContextVar[tuple[_Job, Lease] | None] = ContextVar("_JOB", default=None)
-"""The job the current task runs and the lease of its owner, which its first document slot checks."""
+"""The job the current task runs and the lease of its owner, which each of its document slots checks."""
 
 _SLOT: ContextVar[bool] = ContextVar("_SLOT", default=False)
 """Whether the current task, or the one that started it, holds a document slot."""
@@ -291,7 +299,7 @@ class JobManager:
     Jobs start at once, while ``max_concurrency`` bounds the documents they and
     every source sync process at a time (:meth:`document`), so a job of one file
     and a collection of many share the same slots.  A job reads and writes the
-    workspaces only inside a slot, whose first one checks its lease.
+    workspaces only inside a slot, each of which checks its lease.
     """
 
     max_concurrency: int = field(default_factory=lambda: settings.jobs.max_concurrency)
@@ -331,9 +339,10 @@ class JobManager:
         of *spooled* bytes, which :meth:`admits` counts until then).
         It holds a lease of *owner*'s grants until it settled, which every
         request of *owner* renews (:class:`~hivegent.auth.Lease`), so one
-        still queued once the lease lapsed fails instead of starting on grants
-        no token vouches for.
+        whose lease lapsed fails at its next document instead of acting on
+        grants no token vouches for.
         """
+        owner.require_person()
         self._prune()
         now = monotonic()
         job = _Job(
@@ -362,10 +371,8 @@ class JobManager:
             if owner in subscription.owners:
                 subscription.enqueue(event)
 
-    def notify(
-        self, event_for: Callable[[Mapping[str, str]], FeedEvent | None]
-    ) -> None:
-        """Offer every subscription what *event_for* derives from the topics it follows.
+    def notify(self, event_for: Callable[[frozenset[str]], FeedEvent | None]) -> None:
+        """Offer every subscription what *event_for* derives from the workspaces it follows.
 
         Transient: a reconnecting client re-reads the scopes it holds, so
         nothing missed while disconnected is lost.
@@ -379,23 +386,32 @@ class JobManager:
         """Hold one of the ``max_concurrency`` slots of a document, from reading it through embedding its chunks.
 
         Re-entrant: inside a slot, and in the tasks started there, which work on
-        the same document, it holds no other.  The first slot of a job starts
-        it, unless the lease of its owner lapsed while it was queued, which
-        fails it instead.
+        the same document, it holds no other.  Each slot of a job checks the
+        lease of its owner, so a job whose grants lapsed fails before its next
+        document rather than acting on them, and the first one starts it.
         """
         if _SLOT.get():
             yield
             return
 
         async with self._slots:
-            if (queued := _JOB.get()) is not None and queued[0].view.status == "queued":
-                job, lease = queued
+            if (current := _JOB.get()) is not None:
+                job, lease = current
+                expired = lease.expired
+                audit(
+                    "authorization",
+                    "deny" if expired else "allow",
+                    surface="job",
+                    principal=lease.principal.kind,
+                    operation="lease",
+                )
 
-                if lease.expired:
+                if expired:
                     raise PermissionError(_AUTHORIZATION_EXPIRED.current)
 
-                job.update(status="running")
-                self._publish(job)
+                if job.view.status == "queued":
+                    job.update(status="running")
+                    self._publish(job)
 
             token = _SLOT.set(True)
 
@@ -442,10 +458,14 @@ class JobManager:
         self._publish(job)
         self._prune()
 
-    def cancel(self, owners: Collection[str], job_id: str) -> bool:
-        """Request cancellation of a job of one of *owners*; return whether it was live."""
+    def cancel(self, user: User, job_id: str) -> bool:
+        """Request cancellation of a job visible to *user*, returning whether it was live."""
         job = next(
-            (job for owner in owners if (job := self._jobs.get(owner, {}).get(job_id))),
+            (
+                job
+                for owner in _owners(user)
+                if (job := self._jobs.get(owner, {}).get(job_id))
+            ),
             None,
         )
         if job is None or job.task is None:
@@ -490,9 +510,10 @@ class JobManager:
         """Give back what *reservation* held."""
         self._reservations.remove(reservation)
 
-    async def cancel_owner(self, owner: str) -> None:
+    async def cancel_owner(self, owner: User) -> None:
         """Cancel every unfinished job of *owner* and wait until each settled."""
-        tasks = [job.task for job in self._unfinished(owner) if job.task is not None]
+        owner.require_person()
+        tasks = [job.task for job in self._unfinished(owner.id) if job.task is not None]
 
         for task in tasks:
             task.cancel()
@@ -500,15 +521,13 @@ class JobManager:
         for task in tasks:
             await task.wait()
 
-    def list_jobs(self, owners: Collection[str]) -> list[JobView]:
-        """Return every known job of *owners*, oldest first."""
-        return [job.view for job in self._owners_jobs(owners)]
+    def list_jobs(self, user: User) -> list[JobView]:
+        """Return every known job visible to *user*, oldest first."""
+        return self._snapshots(_owners(user))
 
-    async def subscribe(
-        self, owners: Collection[str], follows: Mapping[str, str] = MappingProxyType({})
-    ) -> AsyncGenerator[FeedEvent]:
-        """Yield the snapshots of *owners*' jobs: every retained job, a :class:`FeedReady`
-        marker, then each change, and what :meth:`notify` offers *follows*.
+    async def subscribe(self, user: User) -> AsyncGenerator[FeedEvent]:
+        """Yield snapshots of the jobs visible to *user*, a :class:`FeedReady`
+        marker, then each change and the events for their workspaces.
 
         Both active and recently-settled jobs are replayed on connect: a client
         that dropped while a job finished would otherwise never receive the
@@ -527,13 +546,15 @@ class JobManager:
         suspension; the ``finally`` unsubscribes when the consumer closes the
         generator (e.g. via :func:`contextlib.aclosing`).
         """
+        owners = _owners(user)
+        follows = frozenset(store.store_key for store in user.workspaces())
         send, receive = anyio.create_memory_object_stream[FeedEvent](self.queue_maxsize)
-        subscription = _Subscription(frozenset(owners), follows, send)
+        subscription = _Subscription(owners, follows, send)
         self._subscribers.append(subscription)
 
         try:
             with send, receive:
-                for snapshot in self.list_jobs(owners):
+                for snapshot in self._snapshots(owners):
                     yield snapshot
 
                 yield FeedReady()
@@ -551,10 +572,12 @@ class JobManager:
             if job.view.status not in _TERMINAL
         ]
 
-    def _owners_jobs(self, owners: Collection[str]) -> list[_Job]:
-        jobs = (job for owner in owners for job in self._jobs.get(owner, {}).values())
+    def _snapshots(self, owners: Collection[str]) -> list[JobView]:
+        views = (
+            job.view for owner in owners for job in self._jobs.get(owner, {}).values()
+        )
 
-        return sorted(jobs, key=lambda job: job.view.created_at)
+        return sorted(views, key=lambda view: view.created_at)
 
     def _publish(self, job: _Job) -> None:
         self.publish(job.owner, job.view)

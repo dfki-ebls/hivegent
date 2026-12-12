@@ -12,7 +12,7 @@ from uuid import uuid4
 from exar.pydantic_ai import traced_events
 from exar.pydantic_ai.compaction import place_compactions
 from fastapi import APIRouter, HTTPException, status
-from pydantic_ai import DeferredToolRequests, DeferredToolResults
+from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolApproved
 from pydantic_ai.conversation import Conversation as RunConversation
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 from pydantic_ai.ui import SSE_CONTENT_TYPE
@@ -31,6 +31,7 @@ from ....agents import (
     turn_usage_limits,
 )
 from ....aio import background, both
+from ....audit import audit
 from ....auth import (
     CurrentPrincipal,
     refuse_expired,
@@ -431,6 +432,17 @@ async def _prepare_turn(
     # Only answers to calls the turn awaits continue it, anything else runs a new one.
     if resumes:
         (CHAT if deferred is None else RESUME).spend(user)
+
+    if deferred is not None:
+        for call_id, answer in deferred.approvals.items():
+            audit(
+                "approval",
+                "allow" if answer is True or isinstance(answer, ToolApproved) else "deny",
+                surface="agent",
+                principal=user.kind,
+                operation="tool",
+                tool_call_id=call_id,
+            )
 
     # The documents of the question the turn answers, the new one's or the one a
     # regenerate, a resumed turn, or a compaction answers again.

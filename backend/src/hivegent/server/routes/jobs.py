@@ -6,7 +6,6 @@ cancellable through these endpoints; the client renders them uniformly
 from the generic :class:`~hivegent.jobs.JobView` shape.
 """
 
-import logging
 from collections.abc import AsyncIterable
 from contextlib import aclosing
 
@@ -14,19 +13,11 @@ from fastapi import APIRouter, status
 from fastapi.sse import EventSourceResponse
 
 from ...auth import CurrentUser, until_expiry
-from ...jobs import ADMINS, FeedEvent, JobView, manager
-from ...store import User
-from ...workspace_events import follows
+from ...jobs import FeedEvent, JobView, manager
 
 __all__ = ["router"]
 
-logger = logging.getLogger(__name__)
 router = APIRouter()
-
-
-def _owners(user: User) -> frozenset[str]:
-    """Whose jobs *user* follows: their own, and an admin's also every admin's."""
-    return frozenset({user.id, ADMINS} if user.is_admin else {user.id})
 
 
 @router.get("/jobs")
@@ -34,7 +25,7 @@ async def list_jobs(
     user: CurrentUser,
 ) -> list[JobView]:
     """List the caller's known jobs, oldest first."""
-    return manager.list_jobs(_owners(user))
+    return manager.list_jobs(user)
 
 
 @router.get("/jobs/events", response_class=EventSourceResponse)
@@ -50,7 +41,7 @@ async def job_events(
     unaffected.  The stream ends when the caller's token expires, so a client
     reconnecting with a fresh one follows only what its grants still reach.
     """
-    async with aclosing(manager.subscribe(_owners(user), follows(user))) as feed:
+    async with aclosing(manager.subscribe(user)) as feed:
         async for snapshot in until_expiry(feed, user.expires_at):
             yield snapshot
 
@@ -64,4 +55,4 @@ async def cancel_job(
 
     Idempotent: unknown and already-finished jobs still return successfully.
     """
-    _ = manager.cancel(_owners(user), job_id)
+    _ = manager.cancel(user, job_id)

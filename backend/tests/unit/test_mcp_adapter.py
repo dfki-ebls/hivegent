@@ -1,10 +1,11 @@
 """The agent's tools served over MCP, from a client's side of the connection."""
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from exar.mcp import Confirmations, server
+from exar.mcp import server
 from exar.policy import allow_all
 from exar.tools import effect
 from fastmcp import Client, FastMCP
@@ -13,6 +14,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken
 from mcp.types import ContentBlock, TextContent
 from pydantic_ai import ModelRetry
+from pydantic_core import from_json
 
 from hivegent.agents import UserDeps, capabilities
 from hivegent.agents.capabilities import invoke_agent_tool
@@ -41,7 +43,7 @@ def _served(user: User) -> FastMCP:
     async def caller(_token: AccessToken | None) -> User:
         return user
 
-    confirmations = Confirmations(key=b"test")
+    confirmations = adapter.ToolConfirmations(key=b"test")
 
     return server(
         adapter.agent_tools(caller, confirmations),
@@ -68,6 +70,8 @@ def applied(
         _gateway: Gateway,
         changeset: Changeset[str],
         approval: WriteApproval | None = None,
+        *,
+        tool_call_id: str | None = None,
     ) -> str:
         approvals.append(approval)
         locations.extend(changeset.locations)
@@ -104,8 +108,12 @@ async def test_a_read_tool_runs_as_the_agent_s_and_tmp_is_out_of_reach(
 
 
 async def test_a_write_asks_then_applies_on_the_confirmed_retry(
-    user: User, applied: list[str], approvals: list[WriteApproval | None]
+    user: User,
+    applied: list[str],
+    approvals: list[WriteApproval | None],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level(logging.INFO, logger="hivegent.audit")
     asked: list[str] = []
 
     async def _answer(
@@ -129,6 +137,21 @@ async def test_a_write_asks_then_applies_on_the_confirmed_retry(
     assert approval is not None
     assert f"Fingerprint: {approval.fingerprint}" in asked[1]
     assert _text(result.content) == "written"
+    events: list[dict[str, str]] = [
+        from_json(record.getMessage())
+        for record in caplog.records
+        if record.name == "hivegent.audit"
+    ]
+
+    assert [
+        event["decision"]
+        for event in events
+        if event["event"] == "approval" and event["operation"] == "tool"
+    ] == ["deny", "allow"]
+    assert all(event["surface"] == "mcp" for event in events)
+    assert all(
+        "report.md" not in str(event) and "hello" not in str(event) for event in events
+    )
 
 
 @pytest.mark.parametrize(

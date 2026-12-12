@@ -102,16 +102,9 @@ async def _holds(
     The row follows a move of its entry, whose rename keeps the stat, while a
     newer write, a delete, or a move to another workspace lets the entry go.
     """
-    location = await db_documents.get_document_location(document_id, s=s)
+    stem = await db_documents.get_document_stem(store, document_id, s=s)
 
-    return (
-        location is not None
-        and location[0] == store.store_key
-        and await anyio.to_thread.run_sync(
-            _stat_of, store.workspace_dir() / Part(location[1], "description").path
-        )
-        == stat
-    )
+    return stem is not None and await description_stat(store, stem) == stat
 
 
 @asynccontextmanager
@@ -131,15 +124,15 @@ class _DocumentTable:
     stat: ContentStat | None
 
     async def replace(self, document_id: UUID, ingested: Ingested, /) -> bool:
-        prepared = await retrieval.prepare_chunks(document_id, ingested.chunks)
+        prepared = await retrieval.prepare_chunks(self.store, document_id, ingested.chunks)
 
         async with _holding(self.store, document_id, self.stat) as s:
             if s is None:
                 return False
 
-            await retrieval.index_document(document_id, prepared, s=s)
+            await retrieval.index_document(self.store, document_id, prepared, s=s)
             await db_documents.set_content_state(
-                document_id, ingested.digest, ingested.chunker, self.stat, s=s
+                self.store, document_id, ingested.digest, ingested.chunker, self.stat, s=s
             )
 
             return True
@@ -238,7 +231,7 @@ def _probe_all(store: Workspace, references: Sequence[str]) -> dict[str, _Probe]
 
     Blocking.  A reference that fails to probe is logged and left out.
     """
-    workspace_dir = store.workspace_dir()
+    workspace_dir = store.path
     listdir = cache(list_names)
     probes: dict[str, _Probe] = {}
 
@@ -310,7 +303,7 @@ async def index_projection(store: Workspace, pending: Pending) -> bool:
         if s is None:
             return False
 
-        await db_documents.set_content_stat(pending.document_id, pending.stat, s=s)
+        await db_documents.set_content_stat(store, pending.document_id, pending.stat, s=s)
 
         return True
 
@@ -335,7 +328,7 @@ async def _derive_entry(
     probed is left to the change that wrote it.  *s* is a transaction under
     the workspace lock.
     """
-    workspace_dir = store.workspace_dir()
+    workspace_dir = store.path
     description = resolved.description_path
 
     if await anyio.to_thread.run_sync(_stat_of, workspace_dir / description) != stat:

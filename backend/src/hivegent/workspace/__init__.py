@@ -6,7 +6,7 @@ public function acquires the per-store async lock so concurrent
 mutations on the same workspace are serialised, then performs the
 workspace and SQL writes in one step.  Writes, edits, moves, and deletes
 are items of one :class:`~hivegent.tools.changes.Changeset`, which
-:func:`~hivegent.workspace.changeset.apply_changeset` commits all or
+:meth:`~hivegent.workspace.changeset.Gateway.apply` commits all or
 nothing, however many items and workspaces it spans, and creating a directory
 is one of those items too.  So is an
 :class:`~hivegent.workspace.operations.Upload`, which only the host builds.
@@ -58,7 +58,6 @@ from .changeset import (
     Gateway,
     IndexingFailed,
     RowChange,
-    apply_changeset,
     plan_changeset,
 )
 from .collections import process_collection, validate_collection_archive
@@ -81,7 +80,6 @@ __all__ = [
     "Root",
     "RowChange",
     "Upload",
-    "apply_changeset",
     "delete_all",
     "delete_asset_description",
     "delete_workspace_root",

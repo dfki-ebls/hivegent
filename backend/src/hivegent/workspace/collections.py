@@ -449,6 +449,7 @@ async def process_collection(
     the other.  The cbrkit companions of a case base, its sidecar included, are
     never imported.
     """
+    store.require_writable()
     validate_collection_archive(archive_path)
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -464,7 +465,7 @@ async def process_collection(
                 ) from exc
 
             plan = await _plan_collection(
-                store.workspace_dir(),
+                store.path,
                 extract_root,
                 [
                     path

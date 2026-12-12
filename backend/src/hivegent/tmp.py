@@ -109,7 +109,7 @@ async def save_result(folder: Path, name: str, content: str) -> str:
     target = render(TMP_PREFIX, f"{RESULTS_DIR}/{name}")
 
     with mutation_errors(Retry):
-        _ = await Gateway((tmp_root(folder),), host=True).apply(
+        _ = await Gateway.for_host((tmp_root(folder),)).apply(
             Changeset((Write(target, content),))
         )
 

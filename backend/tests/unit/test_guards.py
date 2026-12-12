@@ -44,7 +44,6 @@ from hivegent.agents.guards import (
     HOST_GATE,
     INCOMPLETE_TOOL_CALLS,
     LIMIT_NOTES,
-    OFFERED_TOOLS,
     PROMPT_IMAGE_LIMIT,
     TOOL_OUTPUT_FENCE,
     VISIONLESS_IMAGES,
@@ -482,5 +481,7 @@ async def test_a_model_without_vision_is_offered_no_seeing_tool() -> None:
     blind = UserDeps(User("u"), "read", llm=LlmConfig(model="m", provider=PROVIDER))
     sighted = replace(blind, llm=LlmConfig(model="m", provider=PROVIDER, vision=True))
 
-    assert await OFFERED_TOOLS.prepare_tools(run_context(blind), seeing) == []
-    assert await OFFERED_TOOLS.prepare_tools(run_context(sighted), seeing) == seeing
+    for deps, expected in ((blind, []), (sighted, seeing)):
+        shown = await in_run(deps, HOST_GATE.prepare_tools(run_context(deps), seeing))
+
+        assert shown == expected

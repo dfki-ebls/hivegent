@@ -629,7 +629,7 @@ async def write_document(
         request.content,
         mode=request.mode,
     )
-    await workspace.apply_changeset((write,))
+    await workspace.Gateway().apply_items((write,))
 
 
 def _tmp_file(conversation: OwnedConversation, filepath: str) -> Path | None:
@@ -688,7 +688,7 @@ async def _apply(
 
     items = tuple(op.operation(at) for op in operations)
 
-    return (await workspace.apply_changeset(items)).changed
+    return (await workspace.Gateway().apply_items(items)).changed
 
 
 @router.post("/changes", dependencies=[UPLOAD_LIMIT])

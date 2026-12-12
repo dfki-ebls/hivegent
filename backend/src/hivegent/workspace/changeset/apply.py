@@ -123,8 +123,10 @@ from .rules import changed_meanwhile, changed_since_approved
 
 __all__ = [
     "AppliedChangeset",
+    "ApprovalRefused",
     "IndexingFailed",
     "RowChange",
+    "Wipe",
     "apply_changeset",
     "commit_change",
     "logger",
@@ -245,6 +247,10 @@ async def _converted(store: Workspace, effect: _Converting) -> _Converted:
 
 type RowChange = Callable[[AsyncSession], Awaitable[object]]
 """One row write, run inside the changeset's single transaction."""
+
+
+class ApprovalRefused(ChangeRefused):
+    """A missing or invalid approval for the resolved changeset."""
 
 
 class IndexingFailed(Exception):
@@ -855,6 +861,28 @@ async def commit_change[S, T](
     return await shielded(commit())
 
 
+@dataclass(slots=True, frozen=True)
+class Wipe:
+    """A direct request to clear a workspace together with its companion folders and rows."""
+
+    roots: tuple[Root, ...]
+    changed: WorkspaceChanged
+    rows: tuple[RowChange, ...]
+
+    async def commit(self) -> AppliedChangeset:
+        """Park all folders until their rows commit."""
+
+        async def wipe(
+            journal: Journal, _: None
+        ) -> tuple[tuple[AppliedChangeset, WorkspaceChanged], tuple[RowChange, ...]]:
+            for root in self.roots:
+                await anyio.to_thread.run_sync(journal.remove, root.path)
+
+            return (AppliedChangeset((), self.changed), self.changed), self.rows
+
+        return await commit_change(self.roots, lambda _: None, wipe)
+
+
 async def _drop_stale(store: Workspace, stem: str, held: ContentStat | None) -> None:
     """Delete the description of the entry at *stem* of *store* with the chunks of it and its assets, while it is the one stated at *held*.
 
@@ -896,6 +924,7 @@ async def _commit(
     record: RowChange | None,
     fingerprint: str | None,
     revision: CaseRevision[Location] | None,
+    on_commit: Callable[[], None] | None,
 ) -> AppliedChangeset:
     roots = [location.root for location in locations(items)]
     scopes = tuple(
@@ -915,7 +944,7 @@ async def _commit(
         if fingerprint is not None and (
             await anyio.to_thread.run_sync(fingerprint_of, resolved, plan) != fingerprint
         ):
-            raise ChangeRefused(
+            raise ApprovalRefused(
                 status_code=409, detail=changed_since_approved().current
             )
 
@@ -943,6 +972,9 @@ async def _commit(
         roots, lambda journal: _stage_all(converted, journal), install
     )
 
+    if on_commit is not None:
+        on_commit()
+
     # Outside the locks, which each landing takes again only for its write.
     failure = await _index_all(installed.pending, rows_to_index)
 
@@ -962,6 +994,7 @@ async def apply_changeset(
     record: RowChange | None = None,
     fingerprint: str | None = None,
     revision: CaseRevision[Location] | None = None,
+    on_commit: Callable[[], None] | None = None,
 ) -> AppliedChangeset:
     """Commit *items* all or nothing, see the module docstring for the phases.
 
@@ -977,6 +1010,7 @@ async def apply_changeset(
             :func:`~hivegent.workspace.changeset.report.fingerprint`, which
             the items must still have under the locks.
         revision: The case folder snapshot to verify under the locks.
+        on_commit: Report success after the transaction and before indexing.
 
     Returns:
         The reports and how the workspaces changed.
@@ -991,6 +1025,9 @@ async def apply_changeset(
         if record is not None:
             async with db_engine.session() as s:
                 await record(s)
+
+            if on_commit is not None:
+                on_commit()
 
         return AppliedChangeset((), WorkspaceChanged(()))
 
@@ -1012,7 +1049,9 @@ async def apply_changeset(
 
     # Indexing what committed runs to completion too, which the startup
     # reconcile would only catch up on otherwise.
-    return await shielded(_commit(items, converted, host, record, fingerprint, revision))
+    return await shielded(
+        _commit(items, converted, host, record, fingerprint, revision, on_commit)
+    )
 
 
 def _converts(op: Item) -> bool:

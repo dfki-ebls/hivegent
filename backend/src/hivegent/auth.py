@@ -17,7 +17,7 @@ from collections.abc import (
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, LiteralString
 
 import anyio
 import httpx2
@@ -39,12 +39,13 @@ from joserfc.jws import extract_compact
 from joserfc.jwt import ClaimsOption, JWTClaimsRegistry
 from pydantic import ValidationError
 
+from .audit import audited
 from .config import ADMIN_ROLE, sanitize_group_id, sanitize_user_id, settings
 from .db.groups import list_group_ids
 from .http_client import get_trusted_http_client
 from .security import OperatorUrl, UnsafeUrlError, origin
 from .shared.l10n import Localized
-from .store import AccessDenied, User
+from .store import AccessDenied, PrincipalKind, User
 
 __all__ = [
     "ASYMMETRIC_ALGORITHMS",
@@ -58,6 +59,7 @@ __all__ = [
     "Lease",
     "Leases",
     "authenticate",
+    "authorize",
     "build_discovery_url",
     "check_kind",
     "clock",
@@ -760,8 +762,6 @@ def _unexpected_principal(expected: str) -> Localized[str]:
 EXPECTED_PRINCIPAL_HEADER = "X-Hivegent-Principal"
 """The header with which a client declares the kind of principal its token must be."""
 
-type PrincipalKind = Literal["person", "service"]
-
 
 def check_kind(principal: User, expected: PrincipalKind | None) -> None:
     """Refuse a principal of another kind than its client declared, if it declared one.
@@ -979,6 +979,21 @@ type CurrentPrincipal = Annotated[User, Depends(get_current_principal)]
 """The authenticated principal, a service too, only for the routes a service may reach."""
 
 
+@contextmanager
+def authorize(
+    principal: User,
+    operation: LiteralString,
+    *,
+    effect: Literal["read", "write"] | None = None,
+) -> Generator[None]:
+    """Record a REST grant check and translate a refused grant into HTTP 403."""
+    try:
+        with audited("rest", principal.kind, operation, effect=effect):
+            yield
+    except AccessDenied as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+
+
 async def get_current_user(principal: CurrentPrincipal) -> User:
     """FastAPI dependency to get the current authenticated person.
 
@@ -988,10 +1003,8 @@ async def get_current_user(principal: CurrentPrincipal) -> User:
     Raises:
         HTTPException: 403 for a service principal.
     """
-    try:
+    with authorize(principal, "person"):
         principal.require_person()
-    except AccessDenied as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
 
     return principal
 
@@ -1016,6 +1029,7 @@ async def require_admin(user: CurrentUser) -> User:
     Admin status is the ``User.is_admin`` property: the fixed ``admin``
     role present in the request's ``roles`` claim.  Non-admins receive 403.
     """
-    user.require_admin()
+    with authorize(user, "admin"):
+        user.require_admin()
 
     return user

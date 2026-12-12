@@ -469,7 +469,7 @@ async def rechunk(store: Workspace, safe: str) -> None:
     Only reading it and upserting its row hold the lock, see :mod:`hivegent.workspace.indexing`.
     """
     async with locked_transaction(Root.of(store)) as s:
-        file_path = store.workspace_dir() / safe
+        file_path = store.path / safe
         shown = store.scope.render(safe)
         decoded = await anyio.to_thread.run_sync(_editable_text, file_path, shown)
 

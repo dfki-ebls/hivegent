@@ -2,6 +2,7 @@
 
 import dataclasses
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from fastapi import HTTPException
@@ -76,15 +77,6 @@ def test_workspaces_carry_the_token_grant_in_scope_order() -> None:
     ]
 
 
-def test_only_an_admin_writes_the_global_workspace() -> None:
-    admin = User(id="root", roles=frozenset({"admin"}))
-
-    assert resolve_workspace_path(_USER, "/srv/a.md")[0] == HostGrant().workspace(
-        GlobalScope()
-    )
-    assert resolve_workspace_path(admin, "/srv/a.md", write=True)[0].writable
-
-
 def test_a_grant_is_minted_only_by_a_user_or_the_host() -> None:
     store = _USER.workspace("@readers")
 
@@ -101,6 +93,7 @@ def test_a_service_sees_the_global_workspace_alone() -> None:
     )
 
     assert bot.scopes() == (GlobalScope(),)
+    assert not bot.roles and not bot.write_groups
     assert bot.workspaces(writable=True) == ()
 
     with pytest.raises(AccessDenied):
@@ -131,7 +124,7 @@ async def test_a_read_grant_is_refused_by_every_write_path() -> None:
         db_documents._writable_filter(readers)
 
     with pytest.raises(AccessDenied):
-        db_documents._writable_key(readers)
+        db_documents.writable_chunks(readers, UUID(int=1))
 
     async with locks.locked(Root.of(_USER.workspace("@team", writable=True))):
         pass

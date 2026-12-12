@@ -28,7 +28,7 @@ from itertools import compress
 from exar.errors import Retry
 from exar.memory.mounts import strip
 from exar.pydantic_ai import ToolOptions
-from exar.typing import Tool
+from exar.typing import Decision, Tool
 from pydantic_ai import DeferredToolRequests, RunContext
 from pydantic_ai.exceptions import ApprovalRequired
 from pydantic_ai.tools import ToolDefinition
@@ -79,25 +79,37 @@ def _search_paths(roots: Sequence[Root]) -> tuple[SearchPath, ...]:
     return tuple(root.search_path for root in roots)
 
 
-def _asks(
-    deps: UserDeps, gateway: workspace.Gateway, changeset: Changeset[str]
-) -> bool:
-    """Whether *changeset* waits for the user, by the policy of each root it changes."""
-    return any(map(deps.asks, gateway.policies(changeset)))
+def _gateway(deps: UserDeps, roots: tuple[Root, ...]) -> workspace.Gateway:
+    return workspace.Gateway(
+        roots, asks=deps.asks, principal=deps.user.kind, surface=deps.surface
+    )
 
 
 async def _authorize(
     ctx: RunContext[UserDeps], gateway: workspace.Gateway, changeset: Changeset[str]
 ) -> WriteApproval | None:
     """Return this call's approval or ask the user to review its plan."""
+
+    def review(decision: Decision) -> None:
+        ctx.deps.audit(
+            "approval",
+            decision,
+            operation="review",
+            effect="write",
+            tool_call_id=ctx.tool_call_id,
+        )
+
     if ctx.tool_call_approved:
         if (approval := approved_changes(ctx)) is None:
+            review("deny")
             raise Retry("This call needs a fresh review of its changes. Ask again.")
 
         return approval
 
-    if _asks(ctx.deps, gateway, changeset):
-        ask(await gateway.plan(changeset))
+    if any(map(gateway.asks, gateway.policies(changeset))):
+        summary = await gateway.plan(changeset)
+        review("ask")
+        ask(summary)
 
     return None
 
@@ -159,7 +171,7 @@ def _program_commit(deps: UserDeps, gateway: workspace.Gateway) -> CommitChanges
             policies = gateway.policies(changeset)
             persistent = tuple(not isinstance(policy, Direct) for policy in policies)
 
-            if any(map(deps.asks, policies)):
+            if any(map(gateway.asks, policies)):
                 summary = await gateway.plan(changeset)
                 changeset_id = await staging.stage(_conversation(deps), changeset)
 
@@ -189,7 +201,7 @@ def program_writes(deps: UserDeps) -> ProgramWrites:
     roots = _program_roots(deps)
 
     return ProgramWrites(
-        _search_paths(roots), _program_commit(deps, workspace.Gateway(roots))
+        _search_paths(roots), _program_commit(deps, _gateway(deps, roots))
     )
 
 
@@ -213,7 +225,9 @@ def _apply_changes(gateway: workspace.Gateway) -> Tool:
         try:
             with mutation_errors(Retry, _RERUN):
                 approval = await _authorize(ctx, gateway, staged)
-                applied = await gateway.apply(staged, approval)
+                applied = await gateway.apply(
+                    staged, approval, tool_call_id=ctx.tool_call_id
+                )
         except ApprovalRequired:
             waiting = True
             raise
@@ -269,12 +283,12 @@ def write_tools(ctx: RunContext[UserDeps]) -> list[Tool | Hooked]:
     deps = ctx.deps
     roots = deps.writable_roots()
     paths = _search_paths(roots)
-    gateway = workspace.Gateway(roots)
+    gateway = _gateway(deps, roots)
 
     async def commit(call: RunContext[UserDeps], changeset: Changeset[str]) -> str:
         approval = await _authorize(call, gateway, changeset)
 
-        return await gateway.commit(changeset, approval)
+        return await gateway.commit(changeset, approval, tool_call_id=call.tool_call_id)
 
     return [
         edit_document(paths, hint=_run_python_pointer, commit=commit),

@@ -1,21 +1,21 @@
 """Shared helpers for the agents package."""
 
 import math
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
 from functools import cache
-from typing import Self, TypedDict, override
+from typing import Literal, LiteralString, Self, TypedDict, override
 
 import anyio
 import anyio.to_thread
 from exar.agents import RunConfig
 from exar.helpers import get_name
 from exar.memory.mounts import Mount
-from exar.pydantic_ai import ToolOptions, run_context, toolset
+from exar.pydantic_ai import ToolOptions, definition_action, run_context, toolset
 from exar.tools.web import WebSession
-from exar.typing import JsonEntry, Policy, Tool
+from exar.typing import Decision, Effect, JsonEntry, Policy, Tool
 from pydantic_ai import FunctionToolset, RunContext
 from pydantic_ai.capabilities import AbstractCapability, WrapModelRequestHandler
 from pydantic_ai.messages import ModelResponse
@@ -24,10 +24,11 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import DynamicToolset
 
 from ..aio import both
+from ..audit import ToolSurface, audit
 from ..auth import PROBE
 from ..config import model_settings, settings
 from ..db.conversations import OwnedConversation
-from ..llm_config import LlmConfig
+from ..llm_config import LlmConfig, turn_llm
 from ..prompts import format_document_scope
 from ..reach import Reach
 from ..shared.l10n import DEFAULT_LANGUAGE, Language
@@ -43,7 +44,14 @@ from ..tools.base import (
 )
 from ..types import WRITABLE_MODES, DocumentFilter, Mode
 from ..workspace.operations import Root
-from .policy import HOST_FLAGS, ToolFlags, host_policy, root_asks, writable
+from .policy import (
+    HOST_FLAGS,
+    ToolFlags,
+    host_policy,
+    model_decision,
+    root_asks,
+    writable,
+)
 
 __all__ = [
     "ASK_USER_TOOL",
@@ -194,6 +202,7 @@ class UserDeps:
     skill_roots: tuple[SearchPath, ...] | None = field(default=None, compare=False)
     # The date this turn reports, shared with subagents.
     today: date = field(default_factory=lambda: datetime.now(UTC).date())
+    surface: ToolSurface = "agent"
 
     def __post_init__(self) -> None:
         if self.conversation is not None and self.conversation.owner != self.user.id:
@@ -206,6 +215,13 @@ class UserDeps:
     def can_write(self) -> bool:
         """Whether this run may mutate workspace content."""
         return self.mode in WRITABLE_MODES
+
+    @property
+    def vision(self) -> bool:
+        """Whether the selected model sees images, assumed when none is configured."""
+        llm = turn_llm(self.llm)
+
+        return llm is None or llm.vision
 
     def asks(self, policy: CommitPolicy) -> bool:
         """Whether a change to a root of *policy* waits for the user in this run."""
@@ -243,6 +259,37 @@ class UserDeps:
         """
         return host_policy(
             self.mode, withheld=self.withheld_tools, service=self.user.is_service
+        )
+
+    def audit(
+        self,
+        event: Literal["authorization", "approval"],
+        decision: Decision,
+        *,
+        operation: LiteralString,
+        effect: Effect | None = None,
+        tool_call_id: str | None = None,
+    ) -> None:
+        """Log a decision of this run with its surface, principal, and mode, see :func:`audit`."""
+        audit(
+            event,
+            decision,
+            surface=self.surface,
+            principal=self.user.kind,
+            operation=operation,
+            effect=effect,
+            mode=self.mode,
+            tool_call_id=tool_call_id,
+        )
+
+    def lists_any(self, tools: Iterable[ToolDefinition]) -> bool:
+        """Whether the model can use any tool of a feature or subagent."""
+        policy = self.policy
+        vision = self.vision
+
+        return any(
+            model_decision(policy, definition_action(tool), vision=vision) != "deny"
+            for tool in tools
         )
 
     @property

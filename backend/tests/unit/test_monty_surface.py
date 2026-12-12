@@ -30,7 +30,7 @@ from pydantic_monty import AsyncMonty
 from hivegent import llm
 from hivegent.agents.capabilities import check_tool_settings
 from hivegent.agents.common import Completions, UserDeps, static_tools
-from hivegent.agents.policy import listed
+from hivegent.agents.policy import model_decision
 from hivegent.agents.tools.explore import explore_toolset
 from hivegent.agents.tools.python import (
     INJECTABLE_TOOL_NAMES,
@@ -319,8 +319,10 @@ class TestPlacement:
     ) -> None:
         configure(tools={"sandbox_only": ["query_table"]})
 
-        assert deps.policy(tool_action("query_table", "read")) == "allow"
-        assert not listed(deps.policy, tool_action("query_table", "read"))
+        action = tool_action("query_table", "read")
+
+        assert deps.policy(action) == "allow"
+        assert model_decision(deps.policy, action, vision=deps.vision) == "deny"
         assert "query_table" in sandbox_surface(run_context(deps)).functions
 
     def test_a_disabled_tool_reaches_neither_surface(

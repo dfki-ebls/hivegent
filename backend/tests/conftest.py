@@ -112,7 +112,7 @@ def index(
         "get_entry_states",
         "update_entry",
         "upsert_document",
-        "get_document_location",
+        "get_document_stem",
         "set_content_state",
         "set_content_stat",
         "drop_pending_chunks",

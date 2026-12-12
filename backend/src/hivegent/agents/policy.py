@@ -6,7 +6,7 @@ derives the host's `exar.typing.Policy` (:func:`host_policy`), which denies the
 tools a mode does not offer (:func:`offered`) or a run withholds and asks before
 the calls that wait for the user, the policy of every exar run over a run's deps,
 which ``guards.HOST_GATE`` applies to every tool of the run, which tools a model, an MCP client, and a program see
-(:func:`listed`), and when a change to a root waits for the user (:func:`root_asks`).  What the MCP server
+(:func:`model_decision`), and when a change to a root waits for the user (:func:`root_asks`).  What the MCP server
 announces and what an external server's tool may do are exar's mapping between
 effects and MCP annotations (`exar.mcp`).
 
@@ -33,7 +33,7 @@ __all__ = [
     "ToolFlags",
     "flags_of",
     "host_policy",
-    "listed",
+    "model_decision",
     "offered",
     "root_asks",
     "writable",
@@ -108,13 +108,14 @@ def root_asks(policy: CommitPolicy, mode: Mode) -> bool:
             return True
 
 
-def listed(policy: Policy, action: Action, /) -> bool:
-    """Whether the model or an MCP client is shown the tool of *action*.
+def model_decision(policy: Policy, action: Action, /, *, vision: bool) -> Decision:
+    """Apply the run policy and the visibility rules shared by models and MCP."""
+    if action.name in settings.tools.sandbox_only or (
+        not vision and flags_of(action.metadata).seeing
+    ):
+        return "deny"
 
-    What *policy* does not deny, but a ``settings.tools.sandbox_only`` tool,
-    which only a program is handed.
-    """
-    return policy(action) != "deny" and action.name not in settings.tools.sandbox_only
+    return policy(action)
 
 
 def host_policy(

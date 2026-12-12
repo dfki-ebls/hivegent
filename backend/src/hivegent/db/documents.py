@@ -50,11 +50,13 @@ __all__ = [
     "delete_subtree",
     "drop_pending_chunks",
     "get_document",
+    "get_document_stem",
     "get_entries_metadata",
     "get_entry_metadata",
     "get_entry_state",
     "get_entry_states",
     "get_line_counts",
+    "indexed_documents",
     "list_document_paths",
     "move_document",
     "move_subtree",
@@ -64,6 +66,7 @@ __all__ = [
     "unindex",
     "update_entry",
     "upsert_document",
+    "writable_chunks",
 ]
 
 
@@ -144,15 +147,11 @@ def _writable_filter(store: Workspace) -> sa.ColumnElement[bool]:
     return _workspace_filter(store)
 
 
-def _writable_key(store: Workspace) -> str:
-    """The workspace key of a row inserted or moved into *store*, refusing a grant short of writing it.
-
-    Raises:
-        AccessDenied: When *store* is not granted :attr:`~hivegent.store.Grant.WRITE`.
-    """
-    store.require_writable()
-
-    return store.store_key
+def writable_chunks(store: Workspace, document_id: UUID) -> sa.ColumnElement[bool]:
+    """Limit embedding reuse and replacement to one document of a writable workspace."""
+    return Chunk.document_id.in_(
+        select(Document.id).where(_writable_filter(store), Document.id == document_id)
+    )
 
 
 # ─── Row → Pydantic ────────────────────────────────────────────────────
@@ -190,7 +189,9 @@ def _document_from_row(
     )
 
 
-def _chunks_of(doc_id: UUID) -> sa.Select[int, str, int, int, int, int, int]:
+def _chunks_of(
+    store: Workspace, doc_id: UUID
+) -> sa.Select[int, str, int, int, int, int, int]:
     """Select a document's chunks in idx order, none while it is pending (:func:`_pending`)."""
     return (
         select(
@@ -203,14 +204,19 @@ def _chunks_of(doc_id: UUID) -> sa.Select[int, str, int, int, int, int, int]:
             Chunk.end_line,
         )
         .join(Document, Document.id == Chunk.document_id)
-        .where(Chunk.document_id == doc_id, sa.not_(_pending()))
+        .where(
+            _workspace_filter(store), Chunk.document_id == doc_id, sa.not_(_pending())
+        )
         .order_by(Chunk.idx)
     )
 
 
-async def _load_chunks(s: AsyncSession, doc_id: UUID) -> list[ChunkData]:
+async def _load_chunks(
+    s: AsyncSession, store: Workspace, doc_id: UUID
+) -> list[ChunkData]:
     """Load a document's chunks in idx order, reading text from ``chunks.text``."""
-    rows = (await s.execute(_chunks_of(doc_id))).all()
+    rows = (await s.execute(_chunks_of(store, doc_id))).all()
+
     return [
         ChunkData(
             text=text,
@@ -256,7 +262,7 @@ async def get_document(store: Workspace, reference: str) -> DocumentMetadata | N
         row = await _find(s, store, stem_path)
         if row is None:
             return None
-        return _document_from_row(row, await _load_chunks(s, row.id))
+        return _document_from_row(row, await _load_chunks(s, store, row.id))
 
 
 async def get_entry_metadata(
@@ -268,19 +274,15 @@ async def get_entry_metadata(
     return _entry_from_row(row) if row is not None else None
 
 
-async def get_document_location(
-    document_id: UUID, *, s: AsyncSession
-) -> tuple[str, str] | None:
-    """The workspace key and stem a document has now, which a move changes, ``None`` once it is gone."""
-    row = (
-        await s.execute(
-            select(Document.workspace_key, Document.stem_path).where(
-                Document.id == document_id
-            )
+async def get_document_stem(
+    store: Workspace, document_id: UUID, *, s: AsyncSession
+) -> str | None:
+    """The document's current stem, absent after deletion or a move out of *store*."""
+    return await s.scalar(
+        select(Document.stem_path).where(
+            _workspace_filter(store), Document.id == document_id
         )
-    ).one_or_none()
-
-    return None if row is None else (row.workspace_key, row.stem_path)
+    )
 
 
 async def get_entries_metadata(
@@ -442,6 +444,11 @@ def accessible_documents(reach: Reach) -> sa.Select[UUID]:
     return select(Document.id).where(sa.or_(sa.false(), *map(visible, reach.stores)))
 
 
+def indexed_documents(reach: Reach) -> sa.Select[UUID]:
+    """The visible documents whose chunks still represent their contents."""
+    return accessible_documents(reach).where(sa.not_(_pending()))
+
+
 def accessible_chunks(reach: Reach) -> sa.ColumnElement[bool]:
     """Match the chunks of the documents *reach* admits, unless pending (:func:`_pending`).
 
@@ -449,7 +456,7 @@ def accessible_chunks(reach: Reach) -> sa.ColumnElement[bool]:
     (:func:`accessible_documents`), so the scan never ranks a chunk of another
     owner or one the conversation hides.
     """
-    return Chunk.document_id.in_(accessible_documents(reach).where(sa.not_(_pending())))
+    return Chunk.document_id.in_(indexed_documents(reach))
 
 
 # ─── Writes ────────────────────────────────────────────────────────────
@@ -514,12 +521,10 @@ async def upsert_document(
         "line_count": line_count,
     }
 
-    await ensure_workspace(s, store.scope)
+    await ensure_workspace(s, store)
     stmt = (
         pg_insert(Document)
-        .values(
-            workspace_key=_writable_key(store), stem_path=entry.stem_path, **mutable
-        )
+        .values(workspace_key=store.store_key, stem_path=entry.stem_path, **mutable)
         .on_conflict_do_update(
             index_elements=[Document.workspace_key, Document.stem_path],
             set_={
@@ -560,6 +565,7 @@ async def update_entry(
 
 
 async def set_content_state(
+    store: Workspace,
     document_id: UUID,
     content_digest: str,
     chunker: str,
@@ -570,7 +576,7 @@ async def set_content_state(
     """Stamp a document's content digest, chunker fingerprint, and stat, in the transaction of its chunks."""
     await s.execute(
         update(Document)
-        .where(Document.id == document_id)
+        .where(_writable_filter(store), Document.id == document_id)
         .values(
             content_digest=content_digest,
             chunker=chunker,
@@ -581,12 +587,12 @@ async def set_content_state(
 
 
 async def set_content_stat(
-    document_id: UUID, stat: ContentStat | None, *, s: AsyncSession
+    store: Workspace, document_id: UUID, stat: ContentStat | None, *, s: AsyncSession
 ) -> None:
     """Stamp a document's stat alone, for content its chunks were already made from."""
     await s.execute(
         update(Document)
-        .where(Document.id == document_id)
+        .where(_writable_filter(store), Document.id == document_id)
         .values(**_stat_columns(stat), updated_at=func.now())
     )
 
@@ -734,6 +740,18 @@ async def delete_subtree(
     return affected_rows(result)
 
 
+async def _move_source(
+    s: AsyncSession, src: Workspace, dst: Workspace
+) -> sa.ColumnElement[bool]:
+    """Authorize both ends and ensure the destination exists for a cross-workspace move."""
+    source = _writable_filter(src)
+
+    if src != dst:
+        await ensure_workspace(s, dst)
+
+    return source
+
+
 async def move_document(
     src_store: Workspace,
     src_stem: str,
@@ -752,19 +770,15 @@ async def move_document(
     rename.  A cross-store move re-homes the same rows and vectors by
     pointing them at another workspace, again with no re-embed.
     """
-    cross_store = src_store != dst_store
-    if not cross_store and src_stem == dst_stem:
+    if src_store == dst_store and src_stem == dst_stem:
         return False
 
-    workspace_key = _writable_key(dst_store)
-
-    if cross_store:
-        await ensure_workspace(s, dst_store.scope)
+    source = await _move_source(s, src_store, dst_store)
 
     result = await s.execute(
         update(Document)
-        .where(_writable_filter(src_store), Document.stem_path == src_stem)
-        .values(stem_path=dst_stem, workspace_key=workspace_key)
+        .where(source, Document.stem_path == src_stem)
+        .values(stem_path=dst_stem, workspace_key=dst_store.store_key)
     )
 
     return affected_rows(result) > 0
@@ -787,22 +801,18 @@ async def move_subtree(
     document (stem equal to *src_prefix*) is left alone.  Move it
     explicitly via :func:`move_document`.
     """
-    cross_store = src_store != dst_store
-    if not src_prefix or (not cross_store and src_prefix == dst_prefix):
+    if not src_prefix or (src_store == dst_store and src_prefix == dst_prefix):
         return
 
-    workspace_key = _writable_key(dst_store)
-
-    if cross_store:
-        await ensure_workspace(s, dst_store.scope)
+    source = await _move_source(s, src_store, dst_store)
 
     await s.execute(
         update(Document)
-        .where(_writable_filter(src_store), stem_subtree_filter(src_prefix))
+        .where(source, stem_subtree_filter(src_prefix))
         .values(
             stem_path=func.concat(
                 dst_prefix, func.substr(Document.stem_path, len(src_prefix) + 1)
             ),
-            workspace_key=workspace_key,
+            workspace_key=dst_store.store_key,
         )
     )

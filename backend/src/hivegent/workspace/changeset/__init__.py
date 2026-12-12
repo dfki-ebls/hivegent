@@ -56,11 +56,11 @@ change is refused with a 409 when the file moved on since, and
 ``Write(mode="create")`` is the basis of a file that must not exist yet.
 
 :func:`~hivegent.workspace.changeset.resolve.plan_changeset` plans a changeset and
-:func:`~hivegent.workspace.changeset.apply.apply_changeset` commits it, see their
+:meth:`~hivegent.workspace.changeset.gateway.Gateway.apply` commits it, see their
 modules for the phases.
 """
 
-from .apply import AppliedChangeset, IndexingFailed, RowChange, apply_changeset
+from .apply import AppliedChangeset, IndexingFailed, RowChange
 from .gateway import Gateway
 from .resolve import plan_changeset
 
@@ -69,6 +69,5 @@ __all__ = [
     "Gateway",
     "IndexingFailed",
     "RowChange",
-    "apply_changeset",
     "plan_changeset",
 ]

@@ -25,7 +25,7 @@ from ..store import Workspace
 from ..tools.changes import ChangeRefused, Changeset, Delete, Write
 from ..tools.entries import Part, asset_ref_for, stem_path_from_reference
 from ..types import AssetEntry
-from .changeset import apply_changeset, plan_changeset
+from .changeset import Gateway, plan_changeset
 from .describe import build_image_description
 from .operations import Location, Root
 
@@ -96,7 +96,7 @@ def _resolve_asset(store: Workspace, safe: str, asset_name: str) -> _Asset:
     Rejects a path that escapes the entry's ``.assets`` directory, and 404s
     when the asset itself is absent.
     """
-    workspace = store.workspace_dir()
+    workspace = store.path
     assets_path = workspace / Part(stem_path_from_reference(safe), "assets").path
 
     try:
@@ -116,7 +116,8 @@ def _resolve_asset(store: Workspace, safe: str, asset_name: str) -> _Asset:
 
 
 async def _commit_as_host(item: Write[Location] | Delete[Location]) -> None:
-    await apply_changeset((item,), host=True)
+    # A user's request, whose host flag only lets it write the host-managed asset companions.
+    await Gateway(host=True).apply_items((item,))
 
 
 async def update_asset_description(

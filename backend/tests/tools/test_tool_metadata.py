@@ -1,5 +1,5 @@
 import pytest
-from exar.mcp import Confirmations, server
+from exar.mcp import server
 from exar.policy import allow_all
 from exar.tools.files import GrepContextArg, GrepPatternArg, LsMaxDepthArg, LsPathArg
 from exar.tools.table import TableLimitArg
@@ -14,7 +14,7 @@ from hivegent.agents.common import SELF_BOUNDED, AgentTools, UserDeps, probe_con
 from hivegent.agents.tools import explore_toolset, python_toolset
 from hivegent.auth import PROBE
 from hivegent.config import model_settings
-from hivegent.mcp.adapter import agent_tools
+from hivegent.mcp.adapter import ToolConfirmations, agent_tools
 from hivegent.store import User
 from hivegent.tools.python import CodeArg, PythonScriptPathArg
 from hivegent.tools.retrieval import SearchTypeArg
@@ -35,7 +35,9 @@ async def _mcp_tool(name: str) -> McpTool:
         return PROBE
 
     tool = await server(
-        agent_tools(caller, Confirmations(key=b"test")), name="probe", policy=allow_all
+        agent_tools(caller, ToolConfirmations(key=b"test")),
+        name="probe",
+        policy=allow_all,
     ).get_tool(name)
 
     assert tool is not None

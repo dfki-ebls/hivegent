@@ -16,9 +16,9 @@ from ..db.workspaces import delete_workspace
 from ..files import remove_path
 from ..store import Workspace
 from ..tools.changes import WorkspaceChanged
-from .changeset.apply import RowChange, commit_change
+from .changeset import Gateway, RowChange
+from .changeset.apply import Wipe
 from .operations import Root
-from .paths import Journal
 
 __all__ = [
     "delete_all",
@@ -27,7 +27,10 @@ __all__ = [
 
 
 async def delete_all(
-    store: Workspace, *beside: Root, rows: Sequence[RowChange] = ()
+    store: Workspace,
+    *beside: Root,
+    rows: Sequence[RowChange] = (),
+    gateway: Gateway | None = None,
 ) -> None:
     """Wipe every trace of a workspace: its files and its row, with the folders of *beside* and the changes of *rows*.
 
@@ -38,19 +41,13 @@ async def delete_all(
     journal of the change, so they return when the rows are not changed, and
     go with the staging area otherwise.
     """
-    roots = [Root.of(store), *beside]
-
-    async def wipe(
-        journal: Journal, _: None
-    ) -> tuple[tuple[None, WorkspaceChanged], list[RowChange]]:
-        for root in roots:
-            await anyio.to_thread.run_sync(journal.remove, root.path)
-
-        changed = WorkspaceChanged((store.scope.prefix,))
-
-        return (None, changed), [lambda s: delete_workspace(store, s=s), *rows]
-
-    await commit_change(roots, lambda _: None, wipe)
+    await (gateway or Gateway()).wipe(
+        Wipe(
+            (Root.of(store), *beside),
+            WorkspaceChanged((store.scope.prefix,)),
+            (lambda s: delete_workspace(store, s=s), *rows),
+        )
+    )
 
 
 async def delete_workspace_root() -> None:

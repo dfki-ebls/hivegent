@@ -56,10 +56,11 @@ def test_no_read_path_serves_the_chunks_of_a_pending_document() -> None:
     """They hold text its files no longer do, such as redacted text."""
     reach = Reach(_USER, {UserScope("u"): DocumentFilter(frozenset())})
 
-    for query in (accessible_chunks(reach), _chunks_of(_DOCUMENT)):
+    for query in (accessible_chunks(reach), _chunks_of(_USER.home, _DOCUMENT)):
         sql = str(query.compile(dialect=postgresql.dialect()))
 
         assert "documents.content_digest IS NOT NULL" in sql
+        assert "documents.workspace_key" in sql
 
 
 async def test_index_document_replaces_the_document_s_chunks_by_uuid(
@@ -77,7 +78,7 @@ async def test_index_document_replaces_the_document_s_chunks_by_uuid(
             conn: AsyncConnection | None = None,
         ) -> Collection[UUID]:
             assert isinstance(data, Prepared)
-            calls.append((where, data, conn))
+            calls.append((self.scoped(where), data, conn))
 
             return []
 
@@ -96,7 +97,7 @@ async def test_index_document_replaces_the_document_s_chunks_by_uuid(
 
     monkeypatch.setattr(retrieval, "_indexer", indexer)
     prepared = await retrieval.prepare_chunks(
-        _DOCUMENT, [ParsedChunk(text="t", start=0, end=1, tokens=1)]
+        _USER.home, _DOCUMENT, [ParsedChunk(text="t", start=0, end=1, tokens=1)]
     )
 
     joined = storage.engine.connect()
@@ -105,13 +106,12 @@ async def test_index_document_replaces_the_document_s_chunks_by_uuid(
         return joined
 
     monkeypatch.setattr(AsyncSession, "connection", connection)
-    await retrieval.index_document(_DOCUMENT, prepared, s=AsyncSession())
+    await retrieval.index_document(_USER.home, _DOCUMENT, prepared, s=AsyncSession())
 
     ((where, data, conn),) = calls
 
-    assert _compiled(where) == (
-        "chunks.document_id = %(document_id_1)s::UUID",
-        {"document_id_1": _DOCUMENT},
-    )
+    sql, params = _compiled(where)
+    assert "chunks.document_id IN (SELECT documents.id" in sql
+    assert params == {"workspace_key_1": _USER.home.store_key, "id_1": _DOCUMENT}
     assert conn is joined
     assert all(isinstance(row["id"], UUID) for row in data.rows)

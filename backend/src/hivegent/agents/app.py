@@ -29,7 +29,6 @@ from .guards import (
     HOST_GATE,
     INCOMPLETE_TOOL_CALLS,
     LIMIT_NOTES,
-    OFFERED_TOOLS,
     PROMPT_IMAGE_LIMIT,
     SPILL_TOOLS,
     TOOL_OUTPUT_FENCE,
@@ -120,7 +119,6 @@ def user_agent[O](
         capabilities=[
             _window,
             *guards,
-            OFFERED_TOOLS,
             HOST_GATE,
             LenientArguments(),
             VISIONLESS_IMAGES,

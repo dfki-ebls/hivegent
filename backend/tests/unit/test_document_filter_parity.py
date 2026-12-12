@@ -1,16 +1,19 @@
 """The SQL a ``DocumentFilter`` compiles to hides exactly what the filter hides."""
 
 from collections.abc import Iterator
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from hivegent import retrieval
 from hivegent.db.documents import accessible_documents
 from hivegent.db.models import Document
 from hivegent.reach import Reach
 from hivegent.shared.formats import DOCUMENT_EXTENSION
-from hivegent.store import User, WorkspaceScope
+from hivegent.store import GlobalScope, User, WorkspaceScope
 from hivegent.types import DocumentFilter
 from tests.helpers import doc, folder
 
@@ -98,3 +101,26 @@ def test_sql_filter_matches_the_python_filter(
         admitted = set(connection.scalars(accessible_documents(Reach(USER, filters))))
 
     assert admitted == _expected(engine, filters)
+
+
+async def test_search_enrichment_rechecks_current_visibility(
+    engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only indexed hits still in reach get a source, even if all IDs were found."""
+    user = User("other")
+    reach = Reach(user, {GlobalScope(): DocumentFilter(frozenset({doc("ab.md")}))})
+
+    with engine.connect() as connection:
+        _ = connection.execute(
+            sa.update(Document)
+            .where(Document.stem_path.in_(("a", "ab")))
+            .values(content_digest="indexed")
+        )
+        ids = list(connection.scalars(sa.select(Document.id)))
+        session = AsyncMock(spec=AsyncSession)
+        session.execute.side_effect = connection.execute
+        session.__aenter__.return_value = session
+        monkeypatch.setattr(retrieval, "session", lambda: session)
+        sources = await retrieval._load_sources(reach, ids)
+
+    assert [(s.store_key, s.stem_path) for s in sources.values()] == [("global", "a")]

@@ -51,6 +51,7 @@ __all__ = [
     "Grant",
     "GroupScope",
     "HostGrant",
+    "PrincipalKind",
     "Scope",
     "ScopeKind",
     "SourceScope",
@@ -58,7 +59,6 @@ __all__ = [
     "UserScope",
     "Workspace",
     "WorkspaceScope",
-    "audience",
     "parse_scope",
     "split_scope_path",
 ]
@@ -219,15 +219,6 @@ _IDENTIFIED: Mapping[str, type[GroupScope | UserScope | SourceScope]] = (
 )
 
 
-def audience(groups: Collection[str]) -> tuple[Scope, ...]:
-    """The scopes whose members see what is shared with *groups*, everyone's when there are none.
-
-    >>> audience(["team"]), audience([])
-    ((GroupScope(id='team'),), (GlobalScope(),))
-    """
-    return tuple(GroupScope(group) for group in groups) or (GlobalScope(),)
-
-
 def parse_scope(key: str) -> WorkspaceScope:
     """Parse a scope's :attr:`~_ScopeBase.key` back into the scope.
 
@@ -382,6 +373,7 @@ class Workspace:
         Contains source files, markdown companions, and recursive
         asset directories.  No other on-disk artifacts live here.
         """
+        self.require_writable()
         path = self.path
         path.mkdir(parents=True, exist_ok=True)
         return path
@@ -402,7 +394,7 @@ class HostGrant:
         return Workspace._granted(scope, Grant.WRITE)
 
 
-type _PrincipalKind = Literal["person", "service"]
+type PrincipalKind = Literal["person", "service"]
 """A person signs in, a service (the Teams bridge) acts for many people at once."""
 
 
@@ -444,8 +436,39 @@ class User:
     write_groups: frozenset[str] = field(default_factory=frozenset)
     group_labels: Mapping[str, str] = field(default_factory=dict, compare=False)
     roles: frozenset[str] = field(default_factory=frozenset)
-    kind: _PrincipalKind = "person"
+    kind: PrincipalKind = "person"
     expires_at: float | None = field(default=None, compare=False)
+    grants: Mapping[str, Workspace] = field(init=False, repr=False, compare=False)
+    """The token's workspaces by canonical prefix, in scope order."""
+
+    def __post_init__(self) -> None:
+        if self.is_service:
+            object.__setattr__(self, "read_groups", frozenset())
+            object.__setattr__(self, "write_groups", frozenset())
+            object.__setattr__(self, "group_labels", {})
+            object.__setattr__(self, "roles", frozenset())
+
+        grants = {store.scope.prefix: store for store in self._workspaces()}
+        object.__setattr__(self, "grants", MappingProxyType(grants))
+
+    def _workspaces(self) -> Iterator[Workspace]:
+        if not self.id:
+            return
+
+        if not self.is_service:
+            yield Workspace._granted(UserScope(self.id), Grant.WRITE)
+
+            for group in sorted(self.all_groups):
+                grant = Grant.WRITE if group in self.write_groups else Grant.READ
+                yield Workspace._granted(GroupScope(group), grant)
+
+        yield Workspace._granted(
+            GlobalScope(), Grant.WRITE if self.is_admin else Grant.READ
+        )
+
+        for source_id, source in settings.sources.items():
+            if self.sees(source.groups):
+                yield Workspace._granted(SourceScope(source_id), Grant.READ)
 
     def holds(self, other: User) -> bool:
         """Whether this principal holds every grant of *other*, so it may continue what *other* started.
@@ -458,9 +481,12 @@ class User:
         return (
             self.id == other.id
             and self.kind == other.kind
-            and other.all_groups <= self.all_groups
-            and other.write_groups <= self.write_groups
             and other.roles <= self.roles
+            and all(
+                (held := self.grants.get(prefix)) is not None
+                and (held.writable or not requested.writable)
+                for prefix, requested in other.grants.items()
+            )
         )
 
     @property
@@ -471,12 +497,12 @@ class User:
     @property
     def all_groups(self) -> frozenset[str]:
         """Return all groups the principal belongs to, none for a service."""
-        return frozenset() if self.is_service else self.read_groups | self.write_groups
+        return self.read_groups | self.write_groups
 
     @property
     def is_admin(self) -> bool:
         """Whether a person holds the fixed admin role."""
-        return not self.is_service and ADMIN_ROLE in self.roles
+        return ADMIN_ROLE in self.roles
 
     def require_admin(self) -> None:
         """Refuse a principal that is no :attr:`is_admin`.
@@ -502,53 +528,21 @@ class User:
         The one resolution of visibility that every scoped resource reuses, in
         the order a more specific scope precedes a broader one.
         """
-        if self.is_service:
-            return (GlobalScope(),)
-
-        return (
-            UserScope(self.id),
-            *(GroupScope(group_id) for group_id in sorted(self.all_groups)),
-            GlobalScope(),
+        return tuple(
+            store.scope
+            for store in self.grants.values()
+            if not isinstance(store.scope, SourceScope)
         )
 
     def sees(self, groups: Collection[str]) -> bool:
-        """Whether the principal is in the :func:`audience` of *groups*."""
-        return not set(audience(groups)).isdisjoint(self.scopes())
-
-    def _writes(self, scope: Scope) -> bool:
-        """Whether the token grants writing *scope*, one of :meth:`scopes`."""
-        match scope:
-            case GlobalScope():
-                return self.is_admin
-            case GroupScope(id=group_id):
-                return group_id in self.write_groups
-            case UserScope():
-                return True
-
-    def _sources(self) -> Iterator[Workspace]:
-        """The mirror of every source whose audience the principal is in.
-
-        A source with no ``groups`` is the global scope's.  A source is
-        read-only by design, so the principal only ever reads its mirror,
-        which the host's sync alone changes.
-        """
-        for source_id, source in settings.sources.items():
-            if self.sees(source.groups):
-                yield Workspace._granted(SourceScope(source_id), Grant.READ)
+        """Whether the principal sees what is shared with *groups*, everyone when there are none."""
+        return bool(self.id) and (not groups or not self.all_groups.isdisjoint(groups))
 
     def workspaces(self, *, writable: bool = False) -> tuple[Workspace, ...]:
         """The workspace of every scope and source the principal sees, or with *writable* only those it changes."""
-        granted = (
-            *(
-                Workspace._granted(
-                    scope, Grant.WRITE if self._writes(scope) else Grant.READ
-                )
-                for scope in self.scopes()
-            ),
-            *self._sources(),
+        return tuple(
+            store for store in self.grants.values() if not writable or store.writable
         )
-
-        return tuple(store for store in granted if store.writable or not writable)
 
     def workspace(self, prefix: str, *, writable: bool = False) -> Workspace:
         """The workspace whose paths lead with *prefix*, as the token grants it.
@@ -557,13 +551,13 @@ class User:
             AccessDenied: When the principal does not see it, or *writable*
                 asks for a grant it only holds for reading.
         """
-        store = next((s for s in self.workspaces() if s.scope.prefix == prefix), None)
+        store = self.grants.get(prefix)
 
         if store is None:
             raise AccessDenied(_NOT_VISIBLE.current)
 
-        if writable and not store.writable:
-            raise AccessDenied(_READ_ONLY.current)
+        if writable:
+            store.require_writable()
 
         return store
 

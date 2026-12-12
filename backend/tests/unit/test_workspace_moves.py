@@ -576,12 +576,10 @@ async def test_plan_summarizes_what_a_person_approves(layout: Ws) -> None:
 
 
 async def test_applied_paths_reach_every_client_of_the_agent(
-    layout: Ws, user_store: Workspace
+    layout: Ws,
 ) -> None:
     """Every client following the store follows the move to where it resolved, from one event."""
-    follows = {user_store.store_key: user_store.scope.prefix}
-
-    feed = workspace_events.manager.subscribe(["testuser"], follows)
+    feed = workspace_events.manager.subscribe(_USER)
 
     async with aclosing(feed) as events:
         assert isinstance(await anext(events), FeedReady)

@@ -213,7 +213,7 @@ async def build_tree_response(store: Workspace) -> DirectoryTreeResponse:
     """
     return await anyio.to_thread.run_sync(
         _build_tree,
-        store.workspace_dir(),
+        store.path,
         await list_document_paths(store),
         abandon_on_cancel=True,
     )

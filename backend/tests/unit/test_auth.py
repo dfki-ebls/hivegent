@@ -343,12 +343,18 @@ async def test_a_cancelled_stream_lets_its_source_close(clock: FakeClock) -> Non
 
 async def test_a_lease_is_renewed_only_by_a_token_holding_its_grants() -> None:
     eng = frozenset({"eng"})
+    roles = frozenset({"reviewer"})
+    owner = User("a", write_groups=eng, roles=roles, expires_at=NOW + 10)
 
-    with auth.leases.hold(User("a", read_groups=eng, expires_at=NOW + 10)) as lease:
-        auth.leases.renew(User("a", expires_at=NOW + 3600))
+    with auth.leases.hold(owner) as lease:
+        auth.leases.renew(User("a", read_groups=eng, roles=roles))
+        auth.leases.renew(User("a", write_groups=eng))
+        auth.leases.renew(User("b", write_groups=eng, roles=roles))
         assert lease.current.expires_at == NOW + 10
 
-        auth.leases.renew(User("a", read_groups=eng, expires_at=NOW + 3600))
+        auth.leases.renew(
+            User("a", write_groups=eng, roles=roles, expires_at=NOW + 3600)
+        )
         assert lease.current.expires_at == NOW + 3600
 
 

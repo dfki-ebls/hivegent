@@ -9,6 +9,7 @@ regenerated with ``UPDATE_FIXTURES=1``.
 """
 
 import base64
+import logging
 import os
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -38,7 +39,7 @@ from pydantic_ai.models.function import (
     DeltaToolCalls,
     FunctionModel,
 )
-from pydantic_core import to_json
+from pydantic_core import from_json, to_json
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
@@ -48,6 +49,7 @@ from hivegent.db.conversations import OwnedConversation
 from hivegent.runs import runs
 from hivegent.server.routes.conversations import compaction, history, turn
 from hivegent.server.vercel import TURN_CHUNK_TYPE, UI_MESSAGES
+from hivegent.shared.text import sha256
 from hivegent.store import User
 from hivegent.types import ChatRequest
 from tests.helpers import OVERFLOW, label_id, owned, png_bytes, sse_chunks
@@ -437,6 +439,55 @@ async def test_a_continued_turn_ends_as_it_reloads(tree: _Tree) -> None:
     initial = [*(await tree.messages())[:-1], paused]
     chunks = await tree.turn(prefix, paused, messageId=paused["id"])
     _record("approval-continued", initial, chunks)
+
+
+async def test_two_approval_answers_correlate_with_their_calls(
+    tree: _Tree, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def writes(messages: Sequence[ModelMessage]) -> Stream:
+        if _answered(messages):
+            yield "Done."
+            return
+
+        yield {
+            i: DeltaToolCall("write", '{"value":"private"}', tool_call_id=call_id)
+            for i, call_id in enumerate(("first-call", "second-call"))
+        }
+
+    caplog.set_level(logging.INFO, logger="hivegent.audit")
+    prefix = tree.prefix(writes)
+    await tree.turn(prefix, _prompt("Write both.", "both"))
+    paused = (await tree.messages())[-1]
+
+    for part in paused["parts"]:
+        if part.get("state") == "approval-requested":
+            part["state"] = "approval-responded"
+            part["approval"]["approved"] = part["toolCallId"] == "first-call"
+
+    await tree.turn(prefix, paused, messageId=paused["id"])
+    events: list[dict[str, str]] = [
+        from_json(record.getMessage())
+        for record in caplog.records
+        if record.name == "hivegent.audit"
+    ]
+    answers = {
+        event["call_id"]: event["decision"]
+        for event in events
+        if event["event"] == "approval" and event["operation"] == "tool"
+    }
+
+    assert answers == {
+        sha256("first-call")[:24]: "allow",
+        sha256("second-call")[:24]: "deny",
+    }
+    assert answers.keys() <= {
+        event["call_id"]
+        for event in events
+        if event["event"] == "authorization" and event["operation"] == "tool"
+    }
+    assert all(
+        value not in str(events) for value in ("first-call", "second-call", "private")
+    )
 
 
 async def test_an_overtaken_approval_reloads_as_it_was_left(tree: _Tree) -> None:

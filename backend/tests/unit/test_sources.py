@@ -22,7 +22,7 @@ from hivegent.store import (
 )
 from hivegent.tools.changes import Write
 from hivegent.tools.entries import Part
-from hivegent.workspace import Location, Root, apply_changeset, directories
+from hivegent.workspace import Gateway, Location, Root, directories
 from hivegent.workspace.documents import rechunk
 from tests.helpers import FakeIndex, entry
 
@@ -464,10 +464,15 @@ async def test_a_mirror_is_changed_by_no_principal(
         _ = admin.workspace("/mnt/wiki", writable=True)
 
     mirror = admin.workspace("/mnt/wiki")
-    mirror.workspace_dir().joinpath("a.md").write_text("# A")
+
+    with pytest.raises(AccessDenied):
+        mirror.workspace_dir()
+
+    host = HostGrant().workspace(mirror.scope)
+    host.workspace_dir().joinpath("a.md").write_text("# A")
 
     for change in (
-        apply_changeset((Write(Location(Root.of(mirror), "a.md"), "# B"),)),
+        Gateway().apply_items((Write(Location(Root.of(mirror), "a.md"), "# B"),)),
         directories.delete_all(mirror),
         rechunk(mirror, "a.md"),
     ):

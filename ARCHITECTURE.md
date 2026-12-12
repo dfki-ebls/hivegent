@@ -121,7 +121,7 @@ flowchart LR
 - REST under `/api/v1` for documents, conversations, and settings, with typed bodies, idempotent methods wherever a retry lands the same state, and RFC 9457 problems for every error.
 - Vercel AI Data Stream Protocol for chat, Server-Sent Events for job progress, workspace changes, and conversation list changes.
 - A chat turn runs apart from its request, so a client that leaves only stops following it, follows it again at `GET /api/v1/conversations/{id}/stream`, and stops it with `DELETE` there.
-  It stops on its own once no request of its user renewed its authorization with a fresh token holding its grants, as a queued document job fails instead of starting then.
+  It stops on its own once no request of its user renewed its authorization with a fresh token holding its grants, as a document job fails at its next document then.
   The conversation list includes conversations whose first turn still runs.
 - The store holds pydantic-ai messages only, each carrying the id of the UI message it shows in, and their projection to UI messages is the one transcript: `GET .../messages` answers it, and every turn's stream ends on the stored turn, which the client swaps in for what it streamed.
 - Chat configuration (model, reasoning effort, mode, document filters, tools) travels with each chat request.

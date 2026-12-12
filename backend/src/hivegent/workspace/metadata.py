@@ -100,9 +100,7 @@ async def resolve_entry(store: Workspace, reference: str) -> EntryPaths:
             return await db_documents.get_entry_metadata(store, reference, s=s)
 
     resolved, metadata = await both(
-        anyio.to_thread.run_sync(
-            lambda: resolve_entry_paths(store.workspace_dir(), reference)
-        ),
+        anyio.to_thread.run_sync(resolve_entry_paths, store.path, reference),
         row(),
     )
 

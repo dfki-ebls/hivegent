@@ -12,6 +12,7 @@ from ..agents import RunPrefix, UserDeps, build_capabilities
 from ..agents.compaction import summary_compaction
 from ..agents.integrations import integration_capabilities
 from ..agents.subagents import delegation
+from ..auth import authorize
 from ..config import model_settings, parse_uuid, sanitize_document_path
 from ..conversation_files import delete_conversations
 from ..db.conversations import OwnedConversation
@@ -23,7 +24,6 @@ from ..prompts import compose_instructions
 from ..shared.l10n import Localized, current_language
 from ..skills import LibraryGrant, library
 from ..store import (
-    AccessDenied,
     User,
     Workspace,
     WorkspaceScope,
@@ -119,8 +119,6 @@ def parse_document_scope(
         The canonical paths to name to the model, and one filter per scope
         the excluded list names.
     """
-    visible = {store.scope.prefix: store.scope for store in user.workspaces()}
-
     def scoped(
         entries: Sequence[FilterEntry],
     ) -> Iterator[tuple[WorkspaceScope, FilterEntry]]:
@@ -131,8 +129,8 @@ def parse_document_scope(
             except ValueError:
                 continue
 
-            if (scope := visible.get(prefix)) is not None:
-                yield scope, replace(entry, path=local)
+            if (store := user.grants.get(prefix)) is not None:
+                yield store.scope, replace(entry, path=local)
 
     relevant = frozenset(
         scope.render_filter_entry(local.path, directory=local.directory)
@@ -239,10 +237,8 @@ def resolve_workspace_path(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    try:
+    with authorize(user, "grant", effect="write" if write else "read"):
         store = user.workspace(prefix, writable=write)
-    except AccessDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     return store, safe_path(local) if local else ""
 
@@ -260,16 +256,20 @@ def resolve_workspace(user: User, scope: str, *, write: bool = False) -> Workspa
     return store
 
 
-async def delete_scope_data(granted: LibraryGrant, *rows: RowChange) -> None:
+async def delete_scope_data(
+    granted: LibraryGrant, *rows: RowChange, gateway: workspace.Gateway
+) -> None:
     """Delete the workspace and skills of *granted*'s scope with *rows*, announcing the emptied workspace.
 
     All of it is one change under the locks of both folders, so no write of the
     scope lands in the middle of it.
     """
-    await workspace.delete_all(granted.store, library(granted.scope), rows=rows)
+    await workspace.delete_all(
+        granted.store, library(granted.scope), rows=rows, gateway=gateway
+    )
 
 
-async def delete_user_data(user: User) -> None:
+async def delete_user_data(user: User, *, gateway: workspace.Gateway) -> None:
     """Delete everything *user* owns.
 
     Their jobs and the conversations (turns, rows, and folders) go first, so
@@ -278,8 +278,8 @@ async def delete_user_data(user: User) -> None:
     in one change, which cascades to memory, so no write of theirs lands in the
     middle of it.  The user re-materialises lazily on the next request.
     """
-    await manager.cancel_owner(user.id)
+    await manager.cancel_owner(user)
     await delete_conversations(user)
     await delete_scope_data(
-        LibraryGrant(user.home), lambda s: delete_user(user.id, s=s)
+        LibraryGrant(user.home), lambda s: delete_user(user.id, s=s), gateway=gateway
     )

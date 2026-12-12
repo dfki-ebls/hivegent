@@ -12,15 +12,10 @@ from collections.abc import Collection, Mapping
 from dataclasses import replace
 
 from .jobs import SkillsChanged, manager
-from .store import Scope, User, Workspace, split_scope_path
+from .store import Scope, Workspace, split_scope_path
 from .tools.changes import WorkspaceChanged
 
-__all__ = ["announce_skills_changed", "announce_workspace_changed", "follows"]
-
-
-def follows(user: User) -> Mapping[str, str]:
-    """The topics a feed of *user* follows, every workspace it may read by ``store_key`` and prefix."""
-    return {store.store_key: store.scope.prefix for store in user.workspaces()}
+__all__ = ["announce_skills_changed", "announce_workspace_changed"]
 
 
 def announce_workspace_changed(
@@ -47,7 +42,7 @@ def announce_skills_changed(scope: Scope) -> None:
 
 
 def _visible(
-    changed: WorkspaceChanged, keys: Mapping[str, str], followed: Mapping[str, str]
+    changed: WorkspaceChanged, keys: Mapping[str, str], followed: frozenset[str]
 ) -> WorkspaceChanged | None:
     """What a client following *followed* sees of *changed*, nothing when none of it.
 

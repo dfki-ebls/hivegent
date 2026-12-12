@@ -3,8 +3,10 @@
 import inspect
 import threading
 from pathlib import Path
+from time import time
 from typing import Any
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from cbrkit.model import Changes
@@ -25,7 +27,7 @@ from hivegent.server.routes.cases import (
     query_case_base,
 )
 from hivegent.store import User
-from hivegent.tools.base import Direct, SearchPath
+from hivegent.tools.base import Reviewed, SearchPath
 from hivegent.tools.cases import (
     Bindings,
     CaseHost,
@@ -36,7 +38,13 @@ from hivegent.tools.cases import (
     similar_cases,
 )
 from hivegent.tools.cases.casebase import CaseBase, Listing
-from hivegent.tools.changes import ChangeReason, ChangeRefused, Changeset, Write
+from hivegent.tools.changes import (
+    ChangeReason,
+    ChangeRefused,
+    Changeset,
+    Write,
+    WriteApproval,
+)
 from hivegent.tools.changeset import AppliedChanges, ChangesetOutcome
 from hivegent.workspace import Gateway
 from hivegent.workspace.operations import Root
@@ -316,7 +324,7 @@ async def test_staged_duplicate_removal_depends_on_the_whole_folder(
     for name in ("a.json", "b.json"):
         (folder / name).write_text('{"price": 100}')
 
-    path = SearchPath.of(tmp_path, "~", policy=Direct())
+    path = SearchPath.of(tmp_path, "~", policy=Reviewed())
     gateway = Gateway((Root(path),))
     base, listing = await casebase.open_listed((path,), "~/cars", _host())
     removal = Remove(key="b.json", reason="duplicate")
@@ -334,10 +342,15 @@ async def test_staged_duplicate_removal_depends_on_the_whole_folder(
 
     assert summary.reasons == (ChangeReason("remove", "b.json", "duplicate"),)
 
+    with pytest.raises(ChangeRefused) as missing:
+        await gateway.apply(staged)
+
+    assert missing.value.status_code == 403
+    approval = WriteApproval(uuid4(), int(time()) + 60, summary.fingerprint)
     (folder / changed).write_text('{"price": 2500}')
 
     with pytest.raises(ChangeRefused) as exc:
-        await gateway.apply(staged)
+        await gateway.apply(staged, approval)
 
     assert exc.value.status_code == 409
     assert (folder / "b.json").read_text() == '{"price": 100}'

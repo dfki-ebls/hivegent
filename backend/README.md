@@ -50,9 +50,11 @@ The discovery document must name the configured issuer, and its `jwks_uri` must 
 A refused token answers 401 naming at most the claim, while the log names the reason.
 The principal carries its token's expiry (`User.expires_at`), so whatever outlives a request trusts its grants no longer than that.
 A stream (`/jobs/events`, `/conversations/{id}/stream`) ends then (`auth.until_expiry`), so its client reconnects with a fresh one and the grants are read again.
-Work outliving its request, a chat turn or a queued job, holds a lease (`auth.Lease`) in the process's registry (`auth.leases`), which every token `authenticate` verifies renews for its principal while it holds the grants the work acts with, lapsing a minute past the latest such expiry.
-A turn whose lease lapsed stops, and a job fails instead of starting, so either runs on while any client of its user makes requests.
-A job starts with its first document slot (`jobs.JobManager.document`), which checks the lease, and it reads its payload and the workspaces only inside a slot, which bounds the documents in flight from reading their bytes through embedding their chunks.
+A chat turn or queued job holds an `auth.Lease` until one minute past the token's expiry.
+A verified token can extend that lease only for the same principal id and kind with at least the original roles and workspace grants (`User.holds`).
+Narrower grants leave the existing deadline in place.
+A turn stops when its lease lapses, and a job fails at its next document slot.
+A job starts with its first document slot (`jobs.JobManager.document`), and every slot checks the lease, and it reads its payload and the workspaces only inside a slot, which bounds the documents in flight from reading their bytes through embedding their chunks.
 The slot is re-entrant, so the conversion and indexing inside it, and the tasks they start, take no other.
 Every response is `Cache-Control: no-store` (`server.no_store`), since one URL names another account's data for the next caller, and the client fetches with `cache: "no-store"` alike.
 
@@ -140,7 +142,7 @@ Every secret setting is a `SecretStr`, unwrapped by `config.reveal` only where a
 
 A conversation may switch models between turns, so a model without `vision` may inherit a history holding images, attached or read on another.
 `agents.guards.VISIONLESS_IMAGES` (`exar.pydantic_ai.guards.VisionlessImages` with the vision of the run's LLM config) sends it every image as a short note on the wire only, so the stored conversation keeps them for a later model that can see, and a new attachment to it is refused outright.
-It is offered no tool flagged `seeing` either (`read_binary_document`, `AgentTools.seeing`), which `agents.guards.OFFERED_TOOLS` withholds on every agent, since what such a tool returns would only reach it as notes.
+The shared tool gate also withholds tools flagged `seeing` (`read_binary_document`, `AgentTools.seeing`) when the model cannot see images.
 
 ### Operator endpoints are typed
 
@@ -260,15 +262,19 @@ The global prefix is `store.GLOBAL_PREFIX` and nowhere else on the server, the p
 A path leading with `/`, `~`, or `@` that names no known root is refused with the roots named (`tools.base.workspace_root_hint`), so an unknown group is never written under `~`.
 The grammar is stated once per surface (`WORKSPACE_PATH_INSTRUCTIONS`, also the FastMCP `instructions`), and messages always render canonical paths (`workspace.paths._shown`, `store.scope.render`).
 
-Access derives from the request's `User` alone (`User.scopes`, `User.workspaces`, `User.workspace`), and `UserDeps` holds that `User` rather than stores, so no route, run, or subagent can reach a workspace the token does not grant.
+Each principal has one read-only mapping from canonical prefixes to granted workspaces (`User.grants`).
+REST routes, agents, MCP calls and jobs use that same mapping through `User.workspace` and `User.workspaces`.
 A scope is `GlobalScope`, `GroupScope`, or `UserScope` (`store.Scope`), each declaring its `kind`, and its key, the kind with its id if it has one (`global`, `group:<id>`, `user:<id>`), names the workspace directory and its SQL row, parsed back by `store.parse_scope`, and its prefix addresses its paths, split off by `store.split_scope_path`.
-`User.scopes` is the one visibility rule (global, the groups, the user, in that order) that later scoped resources reuse.
+`User.scopes` lists the personal scope, groups in sorted order and the global scope.
 HTTP and MCP build the `User` through the same `auth.user_from_claims`.
 Writes span the personal workspace, the writable groups, and for an admin the global workspace, reads every visible one.
 The global grant is the admin role, decided in `User` where every grant is, so no route or UI decides it.
 Every workspace is a `workspaces` row keyed by its scope's key, the global one included, which names the user, group, or source it belongs to, if any, and goes with it, so a document names its workspace by `documents.workspace_key` alone, unique by its stem there, and deleting an owner takes its documents along.
 A document write materialises that row and its parent first (`db.workspaces.ensure_workspace`), and the `workspaces.parent` check derives the key from the parent, so a row can neither claim another scope's key nor name two parents.
-A `Workspace` carries a `store.Grant`, `READ`, always for a source's mirror, or `WRITE`, and the workspace lock (`workspace.locks.locked`) and every document row write (`db.documents._writable_filter`) refuse anything short of `WRITE` with `AccessDenied` (403), the global workspace's included, which only an admin's `User` grants.
+A `Workspace` carries a `store.Grant` of `READ` or `WRITE`.
+`workspace.Gateway`, `Workspace.workspace_dir`, workspace locks and document row writes require `WRITE`.
+Read paths use `Workspace.path` without creating a directory.
+Document and vector operations stay scoped to the granted workspace even when looking up a document by UUID.
 A `Workspace` has no public constructor, and neither `dataclasses.replace` nor a copy changes its grant, so a grant comes only from a `User` or from a `store.HostGrant`, which only the CLI, the startup, a source's sync, and the admin reconciliation build and hand down (`reconcile.reconcile_all`, `sources.sync.sync_source`, `hivegent reset group`).
 Owned rows are named through one predicate per table (`_workspace_filter`, `_owned`), and the conversation and memory repositories take a `User` or an `OwnedConversation` rather than an id string.
 
@@ -279,9 +285,11 @@ A `User` is the one principal, built only by `auth` (`auth.CurrentUser` in every
 Every function acting on a user's data takes their `User`, never an id string.
 An `OwnedConversation` is the proof of a conversation, built only by the checks in `db.conversations`, and it names its owner by id without acting for them, so code that needs authority takes the `User` beside it, and `UserDeps` refuses a conversation that is not its user's.
 A conversation is its owner and id together, which equality and hashing compare, so state kept per conversation, such as the running turns, is keyed by that value and is per owner without a check, while an id alone addresses nothing.
-State kept per user in the process is partitioned by owner, as the job registry is, so a lookup by id cannot reach another owner's entry.
+The job manager uses the caller's `User` to list and cancel owned jobs and to filter workspace events for subscribers.
 No route acts for another principal: wiping another user's or a group's data is `hivegent reset {user,group} <id>` on the host, which builds that user with no groups or roles, as no token is held for them.
-A service principal (`User.kind == "service"`, the Teams bridge, built from a token of `auth.service_client_id`) has its capabilities by construction: `User.scopes` yields the global scope alone, it is never admin and writes nothing, `UserDeps` refuses it any mode but `read` and `build_run_prefix` forces that mode, `agents.policy.host_policy` denies the tools flagged `people_only` (memory, conversations) on every agent, the memory and conversation repositories refuse it (`User.require_person`), the MCP endpoint refuses it, and every route but the chat route sits behind `auth.get_current_user`, which refuses it.
+A service principal (`User.kind == "service"`) discards role and group claims at construction.
+It can use chat in read mode with read access to global content and sources open to everyone.
+Memory, conversations, job management, MCP and tools marked `people_only` require a person.
 Its one identity holds every Teams user's conversations, which is why nothing that lists or reads them by id is reachable for it.
 Deleting conversations stops their turns first (`conversation_files`), so no caller can forget it.
 A `Workspace` carries its grant and a request derives it from its `User` alone, and an `OwnedConversation` has no public constructor either.
@@ -333,17 +341,25 @@ Every `SearchPath` carries its `mount`, the one path abstraction, `exar.memory.m
 ### Effects and approval derive from declarations
 
 Every tool declares its effect with `exar.tools.effect`, which `exar.pydantic_ai.toolset` puts on its definition (`"effect"` metadata), and a plugin tool without one is refused: `read` changes nothing beyond `/tmp`, `write` persists inside Hivegent, `execute` performs an action outside it.
-Running code is no `execute` of itself, so `run_python` is a `read`, as its effects stay in `/tmp`.
-`agents/policy.py` derives everything else in one place, the host's `exar` policy (`host_policy`) among it.
-Read mode offers only reads and the tools of a toolset built with `gateway=True` (`write`, `python`), whose writes land through the changeset gateway and are narrowed to `/tmp` by `writable`, and a feature is offered only in the modes that offer all its tools, so no instruction names a withheld tool.
-`host_policy` denies what a mode does not offer and asks before any write that is not a gateway write, which is `Reviewed` and how every memory write asks, and before every `execute` tool.
-It is the policy of every exar run over a run's deps (`UserDeps.run_config`), which allows the agent invocations the host makes itself, and one `exar.pydantic_ai.EffectGate`, `guards.HOST_GATE`, applies the policy of the exar run it runs in on every agent, and `guards.DIRECT_CALL` the policy of the deps on `invoke_agent_tool` (through `exar.pydantic_ai.call_tool`) and on the MCP endpoint, to the built-in, plugin, and external MCP tools alike: it hides what the policy denies and raises `ApprovalRequired` for what it asks, deferred by pydantic-ai once the arguments validated.
-A tool marks a gateway toolset by its `gateway` metadata, which the policy reads off the `Action` the gate builds.
-A gateway write is allowed by the policy and asks per item by its root's policy in its argument validator (`agents/tools/write.py`), which plans the changeset first and shows its summary.
-A program is handed only reads, and the MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) follow the effect.
+`run_python` has the `read` effect because its persistent changes go through the workspace gateway separately.
+`agents.policy.host_policy` decides which tools a run may use and requires approval for external actions and writes outside the gateway.
+In read mode the gateway only exposes the conversation's `/tmp` for writing.
+
+`guards.HOST_GATE` checks listings and calls for agents, MCP and the debug console.
+Calls use the active exar run policy.
+MCP listings use the caller's policy before a run exists.
+`agents.policy.model_decision` applies vision and `sandbox_only` restrictions to both listing and calling tools on the agent and MCP surfaces.
+The debug console uses the run policy directly.
+
+`hivegent.audit` logs authorization decisions and approval transitions as JSON, including the surface, principal kind, operation and decision.
+Events can include effect, mode, the active trace id and a hash of the tool call id to connect deferred approvals across traces.
+Tool events cover invocations and omit listings, tool names, arguments, content and approval tokens.
+Commit events retain the originating surface and record success before indexing starts.
+An empty changeset only produces a success event if it consumes an approval.
+
 `/tmp` commits through the same changeset gateway as a `workspace.operations.Root` without store (`tmp.tmp_root`), so occupancy, chains, basis checks, and rollback exist once.
 `/tmp` is writable in every mode, so the `write` feature is offered in every mode, while `WRITE_INSTRUCTIONS` and `apply_changes` are limited to modes that may write the workspaces and to runs with a conversation.
-A move between `/tmp` and a workspace is refused by the gateway, since no one commit spans both.
+A changeset can update both a workspace and `/tmp` atomically, though a move between them is refused.
 
 `settings.tmp.max_bytes` caps a folder through its `Quota`, charged with what a changeset adds, so a refused change writes nothing and an over-cap folder may still shrink.
 `GET /api/v1/documents/{filepath}` reads a `/tmp` path when given a `conversation_id` the user owns.
@@ -361,7 +377,8 @@ The write receipt for a `/tmp` `.py` points at `run_python`'s `script_path` thro
 ### Notifications
 
 Every workspace change reaches clients as one `tools.changes.WorkspaceChanged` on the SSE feed, carrying the changed scopes plus moves and deletes, so a client can follow the paths it keeps.
-`apply_changeset` announces one per commit, whoever commits (a route, a job, the agent, MCP), and every other mutation (rechunk, wipes, reconciliation) announces through `workspace_events`, or clients stay stale.
+`commit_change` announces each committed changeset or workspace wipe once.
+Rechunking and reconciliation announce through `workspace_events`.
 A feed follows the `store_key` of every workspace its user may read, so a group change reaches every connected member and the acting tab alike, with no client excluded.
 Each follower sees only the scopes and paths it can read, a move out of its sight arriving as a delete.
 Jobs stay per owner, so only the submitter sees an upload's progress, while everyone sees its entries land.
@@ -383,7 +400,7 @@ A future shell tool will run native commands in an isolated session, and an expl
 - TODO(shell): run against an isolated copy or overlay of `/workspace`, so the workspace lock is never held while commands run, with a copy-based fallback for macOS. `/tmp` is written directly, as the Python sandbox does.
 - TODO(shell): compute the session diff in trusted runner code, surface it for approval, and make checkpoints explicit.
   `exar.pydantic_ai.snapshot` and `changes` compare the files of any pydantic-ai workspace before and after a session by their digests, and the changes map onto the operations of `tools.changes`.
-- TODO(shell): fold the diff back through `workspace.apply_changeset`, reusing the entry rules of `tools.changeset.stage_changes`.
+- TODO(shell): fold the diff back through `workspace.Gateway.apply`.
 - TODO(shell): keep an entry whose sync failed out of retrieval, retain its dirty state for retry, and report the checkpoint unsettled until every entry succeeds.
 - TODO(shell): decide which shell-created binaries and converter-backed formats become entries at fold-back.
 - TODO(shell): keep all workspace access behind `Workspace.workspace_dir` and all `/tmp` access behind `tmp.tmp_dir`, so each mount root is injected in one place.
@@ -835,7 +852,9 @@ Every file resolves through the search paths, so the document filters hold, and 
 Its resolver opens the case base at the `path` argument (visibility, limits, bindings, stats-keyed cache) and returns a `Resolved` whose `Commit` is the host's write, so the tools take the path first and the cases as JSON objects that the models of the resolved system validate, and `exar.tools.as_tool` gives them the names, wording, and the default dry run the model knows.
 The inferred configuration retains every solution in a writable case base but has no `maintain` section, so `Definition.bind` refuses maintenance until configurations persist again.
 Each plans with cbrkit's `System.retain` or `System.maintain` as a dry run over the cases in memory, which never write the cached system, and the `Commit` renders the planned `Changes` with `io.render` into the bytes of every file they change in the format of the case base, which land as writes and deletes, each with the stat the file had when it was read, so a change made since is refused on commit.
-The changeset lands like a `run_python` program's (`agents.tools.write.program_writes`): at once where no root asks, else staged for `apply_changes`, whose approval shows the diff of every changed file.
+The changeset follows the same path as a `run_python` change through `agents.tools.write.program_writes` and `Gateway.apply`.
+A change that needs review waits for `apply_changes`.
+For a folder, the gateway verifies the revision of the entire visible case listing under lock, including untouched files.
 The changeset carries cbrkit's reason for every planned change (`tools.changes.ChangeReason`, its case key, action, and reason), which the stored changeset keeps and `Gateway.plan` copies into the `ChangesetSummary` the approval shows.
 Both default to a dry run that only returns cbrkit's plan, every change with its rule and reason, CSV, JSON, and JSON Lines files and folders of JSON files can store cases, and a maintenance run compares at most `Limits.max_maintained` cases pairwise, which `System.from_loaded` hands to the `Maintainer` that refuses a larger case base.
 
@@ -938,7 +957,10 @@ A known file is lost when a complete listing lacks it, when a listing keeps it t
 The brake applies to every lost file, the held ones from before included: deleting them all, or the mirror, or more than `max_sweep_share` of it and more than `SWEEP_FLOOR` files, or any file held already, holds them, so they stay mirrored and are marked `source_items.held` while the downloads and moves land and the cursor advances.
 A held file the source lists again is released, the held count is `count(*) where held` and shows in `GET /admin/sources`, and `POST /admin/sources/{id}/sync?confirm_deletes=true` deletes every held file still lost after listing the source in full, the only forced full listing, since an outage or a share unmounted lists like a mass deletion.
 Deletes and moves land in one changeset, every download in one of its own, an upload of origin `synced` with the local stat as its basis, so a slow or failing file holds up none of the others, all as the host, so the mirror is converted, chunked, and indexed like any upload, in the document slots of the jobs (`jobs.max_concurrency`), and announced once per commit.
-`sources` holds each source's cursor, last sync, error, and requested sync, and `source_items` its remote id to path and version and whether its deletion is held, written in the transaction of the changeset that lands the files (`apply_changeset(record=...)`) as array parameters, so the items never disagree with the mirror's rows and no number of files outgrows the driver's placeholders, and a sync with failed files or refused paths keeps its cursor so the next one tries them again.
+`sources` records each cursor, last sync, error and requested sync.
+`source_items` tracks remote ids, paths, versions and held deletions.
+Source sync uses its host grant and calls the internal `apply_changeset` executor with a row callback, so the file changes and their tracking rows commit together.
+A sync with failed files or refused paths retains its cursor for the next run.
 A file the mirror lost behind the sync's back, its copy or its row gone, is downloaded again from a full listing (`sources.sync._drifted`), and the reconcile removes a mirrored file no item names.
 The housekeeping, in the background of the boot and then every `conversations.sweep_interval_hours`, removes the partial file of an interrupted `exar.helpers.atomic_write` anywhere in the data directory once it is an hour old, so a write in progress is spared and no boot waits on the walk (`workspace.sweep_partials`).
 A remote path is mirrored at its Unicode NFC spelling and read at its own, and two that fold onto one are named in the source's error.
@@ -971,7 +993,8 @@ It returns an `exar.typing.ToolResult[T]` built as `ToolResult(data=..., text=..
 `T` names that data, which pydantic-ai publishes as the return schema the sandbox declares, and `agents.guards.ConversationSpill` wraps it into the `data-tool-output` chunk stamped with the call's id (`agents.output.with_data_chunk`).
 `agents.common.AgentTools` builds a feature's tools per run from the run's deps and serves them through `exar.pydantic_ai.toolset` with their effects as metadata, which `HOST_GATE` holds to `host_policy`, installing the per-call hooks a tool declares by wrapping it with its `exar.pydantic_ai.ToolOptions` in `Hooked` (an argument validator, a `prepare` hook) and the typed `ToolFlags` of the host (gateway, people-only, seeing) as one metadata entry that `host_policy` and the guards read back with `flags_of`, while `static_tools` lists their definitions once, as a probe principal (`auth.PROBE`) in `write` mode is offered them, so nothing built for listing can be called.
 `AgentTools.build` builds a run's tools for every surface, the agents and their subagents, the sandbox, MCP, and the debug console, and `HOST_GATE` holds them to the run's policy (`UserDeps.policy`).
-The app's MCP endpoint serves the same tools through `mcp.adapter`, which serves them with `exar.pydantic_ai.serve.mcp_tools` under `guards.DIRECT_CALL` and `guards.OFFERED_TOOLS`, resolving the run context of each caller with the turn's usage limits and asking about a write through `exar.mcp.Confirmations` that describe the changes and bind the retry to them.
+The MCP endpoint serves the same tools under `guards.DIRECT_CALL`, which includes the shared gate.
+`exar.mcp.Confirmations` binds a retry to the reviewed changes.
 `tools/__init__.py` re-exports nothing, so importing the layout loads no tool.
 
 Read tools serve the markdown projection, which retrieval and citation anchors build on.
@@ -1034,8 +1057,10 @@ A Qwen3-Embedding style model embeds documents as they are and instructs its que
 
 ### Mutations
 
-Every write, edit, move, delete, new directory, and upload is an item of one changeset committed by the one gateway in `workspace.changeset`, the HTTP routes included.
-Operations are generic over the location type, `str` where tools and staged programs spell paths, and `workspace.Location` once `workspace.operations.route` sent them to their root.
+`workspace.Gateway` enforces write grants and approval for user mutations, including workspace wipes (`Gateway.wipe`), uploads, asset descriptions and case changes.
+Direct requests supply resolved locations (`Gateway.apply_items`), and `Gateway.for_host` labels the changes the host makes on its own.
+Tool calls supply canonical paths (`Gateway.apply`) that the gateway routes against the run's writable roots and filters.
+The gateway checks every affected workspace, including both ends of a move, before conversion begins.
 Items apply at once, like a diff of two states: sources and bases name the workspace as it is, destinations and targets as it ends up, so chains, swaps, rotations, overwrites, and case-only renames fit in one changeset.
 
 `plan_changeset` resolves sources into units (an entry with its description, original, and assets, or a directory tree) and checks the final state rather than an order: each unit is claimed once, each final path filled once, every destination is free or vacated, and a new original's stem holds no other entry.
@@ -1087,9 +1112,10 @@ The tools respell through `Mount.canonical` (`exar.memory.mounts.canonical`) bef
 A basis is a content hash or a `tools.entries.ContentStat`, which includes the inode, since a same-size replacement with a preserved mtime is the one change `(mtime, size)` misses.
 
 The agent's mutation tools are list-first (`moves`, `paths`, `edits`) except `write_document`, and no argument is a glob, so the user approves exactly the paths that change.
-`workspace.Gateway` binds the roots a surface may write, its filters, and the user it tells.
-Each validator in `agents/tools/write.py` goes through `_gate`, which plans the changeset when an item routes to a workspace and raises one `ApprovalRequired` carrying the `ChangesetSummary` with canonical paths.
-The commit is one changeset over the run's roots, so a batch spanning a workspace and `/tmp` lands whole or not at all.
+`agents.tools.write._authorize` plans a change that requires review and raises `ApprovalRequired` with its summary.
+`Gateway.apply` checks the root policies again at commit.
+The executor compares the approved fingerprint with the resolved changes under lock and spends the approval nonce in the same transaction as the changes.
+A mixed batch spanning a workspace and `/tmp` commits as a unit.
 
 ### The image cap belongs to the gateway, not to the reader
 
@@ -1134,7 +1160,7 @@ A tool is either in the model's initial context or not registered for the run, a
 A model whose tool list lacks a name works around a pointer to it rather than searching for it, and `OpenAIChatModel` has no wire-level deferral.
 `settings.tools.disabled` is the operator's list of tool names, the only way to withhold one, since a request or a user cannot.
 Offering is decided by the deps alone, `UserDeps.policy` (the `host_policy` of the run): a withheld name, and a people-only tool for a service principal.
-`HOST_GATE` applies it to every agent's tools, `OFFERED_TOOLS` hides the `sandbox_only` ones from the model and from MCP, so the main agent, every subagent, the extra toolsets, the sandbox, MCP, and the debug console hold to one rule, and `build_capabilities` drops a feature none of whose tools is offered, with its instruction block.
+`HOST_GATE` enforces this policy and `build_capabilities` drops a feature and its instructions when none of its tools is offered.
 The list also takes the delegation tools and the subagent names: withholding `delegate_task` drops `SubAgents`, and a subagent is dropped when its name or every one of its tools is withheld.
 The lists are held to `capabilities.KNOWN_TOOL_NAMES` at startup, since a misspelt name withholds nothing.
 It defaults to empty, and `check_tool_settings` refuses an entry that matches nothing at startup.

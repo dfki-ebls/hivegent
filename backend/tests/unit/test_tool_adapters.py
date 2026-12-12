@@ -1,5 +1,6 @@
 """How plain tools are served to pydantic-ai: the toolset, the data channel, and argument repair."""
 
+import logging
 from dataclasses import asdict
 from typing import Annotated
 
@@ -14,6 +15,7 @@ from pydantic_ai.messages import ToolCallPart
 from pydantic_ai.tool_manager import ToolManager
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.ui.vercel_ai.response_types import BaseChunk
+from pydantic_core import from_json
 
 from hivegent.agents.common import AgentTools, Hooked, UserDeps, run_context
 from hivegent.agents.guards import HOST_GATE
@@ -87,9 +89,10 @@ async def _gate(tool_def: ToolDefinition) -> dict[str, str]:
     )
 
 
-async def test_the_gate_hides_what_a_mode_does_not_offer_and_asks_before_a_write() -> (
-    None
-):
+async def test_the_gate_hides_what_a_mode_does_not_offer_and_asks_before_a_write(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="hivegent.audit")
     built = AgentTools(factory=_tools).build(_context())
     tool_defs = [tool.tool_def for tool in built.tools.values()]
     read = run_context(UserDeps(user=User(id="u"), mode="read"))
@@ -99,6 +102,21 @@ async def test_the_gate_hides_what_a_mode_does_not_offer_and_asks_before_a_write
 
     with pytest.raises(ApprovalRequired):
         await _gate(built.tools["save"].tool_def)
+
+    (record,) = (r for r in caplog.records if r.name == "hivegent.audit")
+    event: dict[str, str] = from_json(record.getMessage())
+    event.pop("trace_id", None)
+
+    assert event == {
+        "event": "authorization",
+        "decision": "ask",
+        "surface": "agent",
+        "principal": "person",
+        "operation": "tool",
+        "effect": "write",
+        "mode": "interactive",
+    }
+    assert event.items() <= vars(record).items()
 
 
 async def test_a_gateway_write_is_asked_about_by_its_validator_not_the_gate() -> None:

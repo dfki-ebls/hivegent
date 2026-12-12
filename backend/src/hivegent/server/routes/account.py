@@ -13,6 +13,7 @@ from ...db.users import update_preferences
 from ...shared.l10n import Localized
 from ...tmp import clear_tmp
 from ...types import MemoryPage, Preferences, TmpClearedResponse
+from ...workspace import Gateway
 from ..common import delete_user_data, user_preferences
 from ..export import ExportPart, build_export, export_filename
 from ..operations import zip_response
@@ -105,4 +106,4 @@ async def delete_all_user_data(
     user: CurrentUser,
 ) -> None:
     """Delete all data for the authenticated user (:func:`delete_user_data`)."""
-    await delete_user_data(user)
+    await delete_user_data(user, gateway=Gateway())

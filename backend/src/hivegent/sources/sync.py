@@ -65,7 +65,8 @@ from ..tools.entries import (
     is_reserved_path,
     stem_path_from_reference,
 )
-from ..workspace import IndexingFailed, Location, RowChange, Upload, apply_changeset
+from ..workspace import IndexingFailed, Location, RowChange, Upload
+from ..workspace.changeset.apply import apply_changeset
 from ..workspace.operations import Item, Root
 from . import catalog
 from .catalog import CLIENTS, MirroredSource

@@ -5,15 +5,20 @@ it lies, while a text original's rewrite regenerates its markdown projection
 through the upload conversion.
 """
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from time import time
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from exar.ingest import BINARY_MEDIA_TYPES
 from exar.memory import digest
 
 from hivegent import workspace
+from hivegent.db import confirmations
 from hivegent.pipelines import DEFAULT_CHUNKING, chunker_fingerprint
 from hivegent.server.operations import reads
 from hivegent.shared.text import content_hash
@@ -26,6 +31,7 @@ from hivegent.tools.changes import (
     Operation,
     TextEdit,
     Write,
+    WriteApproval,
 )
 from hivegent.tools.entries import ContentStat
 from hivegent.workspace import Gateway, Root
@@ -125,6 +131,57 @@ async def test_text_changes_land_and_report_the_canonical_path(
 
 async def test_a_group_receipt_carries_the_group_prefix(space: Space) -> None:
     assert "'@team/notes.md'" in await space.commit(Write("@team/notes.md", "hi"))
+
+
+async def test_commit_is_audited_once_even_if_indexing_fails(
+    space: Space, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="hivegent.audit")
+    space.index.failing.add("doc")
+
+    with pytest.raises(workspace.IndexingFailed):
+        await space.commit(Write("~/doc.md", "saved"))
+
+    with pytest.raises(ChangeRefused) as conflict:
+        await space.commit(Write("~/doc.md", "another", "create"))
+
+    assert conflict.value.status_code == 409
+    assert space.files() == {"doc.md": b"saved"}
+    (record,) = (r for r in caplog.records if r.name == "hivegent.audit")
+
+    assert {
+        "event": "authorization",
+        "decision": "allow",
+        "surface": "rest",
+        "operation": "commit",
+    }.items() <= vars(record).items()
+
+
+async def test_empty_changeset_only_audits_a_spent_approval(
+    space: Space, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.INFO, logger="hivegent.audit")
+    spend = AsyncMock(return_value=True)
+    monkeypatch.setattr(confirmations, "spend", spend)
+    gateway = Gateway(space.gateway.roots, surface="mcp")
+    empty = Changeset[str](())
+    summary = await gateway.plan(empty)
+    approval = WriteApproval(uuid4(), int(time()) + 60, summary.fingerprint)
+    await gateway.apply(empty, tool_call_id="call-1")
+    applied = await gateway.apply(empty, approval, tool_call_id="call-1")
+
+    spend.assert_awaited_once()
+    assert space.index.outcomes == ["committed"]
+    assert not applied.changed.scopes and not applied.reports
+    (record,) = (r for r in caplog.records if r.name == "hivegent.audit")
+
+    assert {
+        "event": "approval",
+        "decision": "allow",
+        "surface": "mcp",
+        "call_id": digest("call-1")[:24],
+        "operation": "commit",
+    }.items() <= vars(record).items()
 
 
 _BINARY_NAMES = [f"notes{suffix}" for suffix in sorted(BINARY_MEDIA_TYPES)]

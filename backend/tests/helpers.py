@@ -398,29 +398,36 @@ class FakeIndex:
 
         return self.rows[key].id, self.rows[key].state
 
-    async def get_document_location(
-        self, document_id: UUID, *, s: FakeSession
-    ) -> tuple[str, str] | None:
-        """The store key and stem of the row *document_id*, if it still exists."""
+    async def get_document_stem(
+        self, store: Workspace, document_id: UUID, *, s: FakeSession
+    ) -> str | None:
+        """The stem of *document_id*, if it still exists in *store*."""
         _ = s
+
         return next(
-            (key for key, row in self.rows.items() if row.id == document_id), None
+            (
+                stem
+                for (key, stem), row in self.rows.items()
+                if key == store.store_key and row.id == document_id
+            ),
+            None,
         )
 
     async def prepare_chunks(
-        self, document_id: UUID, chunks: Sequence[Chunk]
+        self, store: Workspace, document_id: UUID, chunks: Sequence[Chunk]
     ) -> Prepared:
         """The chunks of a document, which need no embedding here."""
+        store.require_writable()
         _ = document_id, chunks
 
         return Prepared([])
 
     async def index_document(
-        self, document_id: UUID, prepared: Prepared, *, s: FakeSession
+        self, store: Workspace, document_id: UUID, prepared: Prepared, *, s: FakeSession
     ) -> None:
         """Write the chunks of a document, which fails for a stem of :attr:`failing`."""
         _ = prepared, s
-        metadata = self._row(document_id).state.metadata
+        metadata = self._row(store, document_id).state.metadata
 
         if metadata.stem_path in self.failing:
             raise RuntimeError("chunks failed to write")
@@ -429,6 +436,7 @@ class FakeIndex:
 
     async def set_content_state(
         self,
+        store: Workspace,
         document_id: UUID,
         content_digest: str,
         chunker: str,
@@ -438,7 +446,7 @@ class FakeIndex:
     ) -> None:
         """Stamp a document as indexed."""
         _ = s
-        row = self._row(document_id)
+        row = self._row(store, document_id)
         row.state = replace(
             row.state,
             content_digest=content_digest,
@@ -447,11 +455,11 @@ class FakeIndex:
         )
 
     async def set_content_stat(
-        self, document_id: UUID, stat: ContentStat | None, *, s: FakeSession
+        self, store: Workspace, document_id: UUID, stat: ContentStat | None, *, s: FakeSession
     ) -> None:
         """Stamp the stat of a document alone."""
         _ = s
-        row = self._row(document_id)
+        row = self._row(store, document_id)
         row.state = replace(row.state, content_stat=stat)
 
     def _pending_within(
@@ -613,8 +621,14 @@ class FakeIndex:
         )
         self.rows[store.store_key, stem] = row
 
-    def _row(self, document_id: UUID) -> _Row:
-        return next(row for row in self.rows.values() if row.id == document_id)
+    def _row(self, store: Workspace, document_id: UUID) -> _Row:
+        store.require_writable()
+
+        return next(
+            row
+            for (key, _), row in self.rows.items()
+            if key == store.store_key and row.id == document_id
+        )
 
 
 @dataclass(slots=True)

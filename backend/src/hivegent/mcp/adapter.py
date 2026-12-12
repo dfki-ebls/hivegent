@@ -12,7 +12,7 @@ every call, as it does in a chat.
 
 `exar.pydantic_ai.serve.mcp_tools` serves the tools, and each request lists and
 calls what the caller's deps offer: the tools of the features built for them
-that their ``prepare`` hooks, their policy, and ``guards.OFFERED_TOOLS`` leave,
+that their ``prepare`` hooks and ``guards.HOST_GATE`` leave,
 so a tool a hook withholds, such as ``apply_changes`` without a conversation,
 is never served.
 The output bound and the leaving out of the structured data are the server's
@@ -21,26 +21,35 @@ The output bound and the leaving out of the structured data are the server's
 
 from collections.abc import Awaitable, Callable, Mapping
 from copy import replace
+from typing import override
 
 from exar.mcp import Confirmations, ToolFactory, describe_call
 from exar.pydantic_ai import run_context
 from exar.pydantic_ai.serve import mcp_tools
+from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken
+from mcp.types import InputRequiredResult
 from pydantic import TypeAdapter
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import CombinedCapability
 from pydantic_ai.toolsets import CombinedToolset
 
 from ..agents import UserDeps
 from ..agents.app import turn_usage_limits
 from ..agents.approval import approval_metadata
 from ..agents.capabilities import FEATURES, PLUGIN_FEATURE_IDS, Feature
-from ..agents.guards import DIRECT_CALL, OFFERED_TOOLS
+from ..agents.guards import DIRECT_CALL
+from ..audit import audit, audited
 from ..auth import user_from_claims
 from ..store import User
 from ..tools.changes import ChangesetSummary
 
-__all__ = ["SERVED_FEATURES", "Caller", "agent_tools", "token_user"]
+__all__ = [
+    "SERVED_FEATURES",
+    "Caller",
+    "ToolConfirmations",
+    "agent_tools",
+    "token_user",
+]
 
 _FEATURES = frozenset({"explore", "write"})
 """The built-in features served, the ones that need neither a conversation nor a sandbox.
@@ -74,14 +83,17 @@ async def token_user(token: AccessToken | None) -> User:
         raise RuntimeError("No authenticated user in MCP context")
 
     user = user_from_claims(token.claims)
-    # A service answers many people at once and reaches the chat route alone.
-    user.require_person()
+
+    with audited("mcp", user.kind, "person"):
+        user.require_person()
 
     return user
 
 
 async def _context(caller: Caller, token: AccessToken | None) -> RunContext[UserDeps]:
-    deps = await UserDeps(user=await caller(token), mode=_MODE).with_roots()
+    deps = await UserDeps(
+        user=await caller(token), mode=_MODE, surface="mcp"
+    ).with_roots()
 
     return run_context(deps, usage_limits=turn_usage_limits)
 
@@ -107,7 +119,31 @@ async def _question(
     )
 
 
-def agent_tools(caller: Caller, confirm: Confirmations) -> ToolFactory:
+class ToolConfirmations(Confirmations):
+    """Record the client's answer once exar has checked and consumed it."""
+
+    @override
+    async def __call__(
+        self, name: str, arguments: Mapping[str, object], description: str, /
+    ) -> InputRequiredResult | None:
+        """Ask the person at the client and audit only a settled response."""
+        try:
+            question = await super().__call__(name, arguments, description)
+        except ToolError:
+            audit(
+                "approval", "deny", surface="mcp", principal="person", operation="tool"
+            )
+            raise
+
+        if question is None:
+            audit(
+                "approval", "allow", surface="mcp", principal="person", operation="tool"
+            )
+
+        return question
+
+
+def agent_tools(caller: Caller, confirm: ToolConfirmations) -> ToolFactory:
     """The tools of :data:`SERVED_FEATURES` served to each request, every one called as the *caller* its access token names.
 
     A write the gate asks about asks the user through *confirm*, which describes it by its changes
@@ -125,5 +161,5 @@ def agent_tools(caller: Caller, confirm: Confirmations) -> ToolFactory:
         lambda token: _context(caller, token),
         confirmations=replace(confirm, describe=_question, carry=approval_metadata),
         config=lambda deps: deps.run_config,
-        capability=CombinedCapability([DIRECT_CALL, OFFERED_TOOLS]),
+        capability=DIRECT_CALL,
     )

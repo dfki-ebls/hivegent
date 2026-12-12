@@ -8,7 +8,7 @@ that parent or a wipe of the workspace, taking its documents along.
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..store import GlobalScope, GroupScope, SourceScope, UserScope, WorkspaceScope
+from ..store import GlobalScope, GroupScope, SourceScope, UserScope
 from ..store import Workspace as Store
 from ._common import ensure_row
 from .engine import session
@@ -25,8 +25,11 @@ __all__ = [
 ]
 
 
-async def ensure_workspace(s: AsyncSession, scope: WorkspaceScope) -> None:
-    """Materialise the row of *scope*'s workspace, and its parent's, before a document lands in it."""
+async def ensure_workspace(s: AsyncSession, store: Store) -> None:
+    """Materialise the writable workspace and its parent before a document lands in it."""
+    store.require_writable()
+    scope = store.scope
+
     match scope:
         case GlobalScope():
             await ensure_row(s, Workspace, key=scope.key)
