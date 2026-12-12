@@ -71,7 +71,7 @@ def test_content_after_tool_call_starts_a_new_text_part() -> None:
         response=httpx2.Response(200),
         client=AsyncOpenAI(api_key="test"),
     )
-    response = model._streamed_response_cls(
+    response = model.streamed_response_cls(
         model_request_parameters=ModelRequestParameters(),
         _model_name=model.model_name,
         _model_profile=model.profile,

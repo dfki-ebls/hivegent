@@ -119,6 +119,8 @@ src = ["src"]
 [tool.uv]
 conflicts = [[{ group = "cpu" }, { group = "cuda" }]]
 default-groups = ["cpu", "dev"]
+# pydantic-ai-slim[mcp] caps fastmcp-slim, which would otherwise hold pydantic-ai back.
+constraint-dependencies = ["fastmcp-slim<4.2.6"]
 
 # The distribution is named for the artifact it ships, the import package for
 # the system it belongs to, so the module has to be named rather than derived.

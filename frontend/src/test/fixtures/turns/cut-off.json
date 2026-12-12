@@ -30,16 +30,12 @@
       "inputTextDelta": "{\"term\":\"a\"}"
     },
     {
-      "type": "tool-input-available",
+      "type": "tool-input-error",
       "toolCallId": "x1",
       "toolName": "lookup",
       "input": {
         "term": "a"
-      }
-    },
-    {
-      "type": "tool-output-error",
-      "toolCallId": "x1",
+      },
       "errorText": "Tool execution was interrupted by an error."
     },
     {
