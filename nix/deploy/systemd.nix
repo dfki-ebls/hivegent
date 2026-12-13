@@ -81,6 +81,8 @@ let
     [
       "-/etc/hosts"
       "-/etc/localtime"
+      # HTTP clients with trust_env disabled ignore SSL_CERT_FILE.
+      "${caBundle}:/etc/ssl/certs/ca-certificates.crt"
     ]
     ++ (
       if service.hostResolver then

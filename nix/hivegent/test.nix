@@ -18,6 +18,7 @@
             import http.server
             import os
             import pathlib
+            import ssl
             import sys
             import tomllib
 
@@ -38,6 +39,9 @@
             device = os.environ.get(
                 "HIVEGENT_COMPUTE__DEVICE", settings["compute"]["device"]
             )
+            bundle = pathlib.Path("/etc/ssl/certs/ca-certificates.crt")
+            assert bundle.samefile(os.environ["SSL_CERT_FILE"])
+            assert ssl.create_default_context(cafile=bundle).get_ca_certs()
 
             if command == "fetch":
                 assert device == "cpu"
