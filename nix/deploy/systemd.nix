@@ -52,11 +52,6 @@ let
     RestrictSUIDSGID = true;
     # A unit binds only its own port, `SocketBindAllow`.
     SocketBindDeny = "any";
-    RestrictAddressFamilies = [
-      "AF_INET"
-      "AF_INET6"
-      "AF_UNIX"
-    ];
     SystemCallArchitectures = "native";
     # Decoder workers cap their own address space (`RLIMIT_AS`), which libc
     # issues as `setrlimit` or `prlimit64`, the only calls allowed back out
@@ -159,6 +154,13 @@ let
         # Only the writer manages directory ownership.
         BindReadOnlyPaths = hostFiles service ++ lib.catAttrs "path" volumes.right;
 
+        # The proxies enumerate local interfaces to reject connections to themselves.
+        RestrictAddressFamilies = [
+          "AF_INET"
+          "AF_INET6"
+          "AF_UNIX"
+        ]
+        ++ lib.optional service.internet "AF_NETLINK";
         SocketBindAllow = lib.optional (service.port != null) "tcp:${toString service.port}";
         IPAddressAllow = lib.optional service.loopback "localhost" ++ service.allowedAddresses;
         IPAddressDeny =
