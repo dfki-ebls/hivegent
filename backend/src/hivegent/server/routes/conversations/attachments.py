@@ -3,7 +3,8 @@
 from collections.abc import Iterable, Iterator, Sequence
 
 from exar.helpers import run_in_executor, task_group
-from exar.ingest import WorkerCrashed, normalize
+from exar.ingest.executors import WorkerCrashed
+from exar.ingest.media import normalize
 from exar.text import plural, truncate_middle
 from fastapi import HTTPException
 from pydantic_ai import BinaryContent
@@ -88,7 +89,7 @@ async def _accept_attachment(item: UserContent) -> None:
 
     Raises :class:`HTTPException` for anything but an image within the
     size cap, so no URL is ever fetched for a prompt.  The image is encoded
-    anew in an isolated worker (:func:`exar.ingest.normalize`), upright,
+    anew in an isolated worker (:func:`exar.ingest.media.normalize`), upright,
     within the size a vision model reads, and without metadata, as
     ``read_binary_document`` encodes an image read off disk, and the provider
     metadata a client may send along is dropped.

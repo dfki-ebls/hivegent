@@ -6,7 +6,7 @@ fetch` loads them without the rest of the configuration.
 
 from cbrkit.typing import EmbeddingFunc, NumpyArray, RerankFunc
 from exar.helpers import task_group
-from exar.ingest import limit_threads
+from exar.ingest.executors import limit_threads
 
 from .config import model_settings
 from .config.retrieval import LocalEmbeddingSettings, LocalRerankSettings

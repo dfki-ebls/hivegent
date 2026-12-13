@@ -32,7 +32,7 @@ from typing import Annotated
 import anyio
 import anyio.to_thread
 from exar.helpers import gather
-from exar.pydantic_ai import Read, ToolNote, latest_read
+from exar.pydantic_ai.notes import Read, ToolNote, latest_read
 from exar.tools import effect
 from exar.typing import Tool
 from pydantic import Field

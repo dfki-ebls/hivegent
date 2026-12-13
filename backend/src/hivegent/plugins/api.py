@@ -12,7 +12,7 @@ A plugin imports exar and cbrkit directly, at the versions Hivegent ships.
 A tool is an ``exar.typing.Tool``, a plain typed function that declares its effect with
 ``exar.tools.effect`` and raises ``exar.errors.Retry`` for input the model can fix.
 A converter or chunker is a ``Pipeline``, an exar parser or chunker built by
-``exar.ingest.offloaded`` or any callable of the same signature, synchronous or asynchronous.
+``exar.ingest.host.offloaded`` or any callable of the same signature, synchronous or asynchronous.
 """
 
 from collections.abc import Callable, Mapping, Sequence

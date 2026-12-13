@@ -3,7 +3,9 @@
 from dataclasses import dataclass
 from typing import Annotated
 
-from exar.ingest import CorefMerge, MarkdownChunker, Offloaded, prepare
+from exar.ingest.chunkers import MarkdownChunker
+from exar.ingest.coref import CorefMerge
+from exar.ingest.host import Offloaded, prepare
 from exar.typing import Chunk
 from pydantic import Field
 

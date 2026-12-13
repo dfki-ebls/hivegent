@@ -11,7 +11,12 @@ from mimetypes import MimeTypes
 from pathlib import Path
 from types import MappingProxyType
 
-from exar.ingest import BINARY_MEDIA_TYPES, MARKUP_SUFFIXES, VISION_MEDIA_TYPES
+from exar.ingest.model import (
+    BINARY_MEDIA_TYPES,
+    MARKUP_SUFFIXES,
+    VISION_MEDIA_TYPES,
+    ZIP_CONTAINER_EXTENSIONS,
+)
 from exar.tools.formats import DELIMITERS, TABULAR_SUFFIXES
 
 __all__ = [
@@ -75,10 +80,10 @@ IMAGE_MEDIA_TYPES: Mapping[str, str] = MappingProxyType(
 )
 """Extension → media type for every image format recognised here, those a vision model is shown.
 
-The image half of :data:`exar.ingest.VISION_MEDIA_TYPES`, declared there rather
+The image half of :data:`exar.ingest.model.VISION_MEDIA_TYPES`, declared there rather
 than looked up so the answer cannot vary with whichever ``mime.types`` registry
 the host happens to ship.  exar encodes each anew before a model sees it
-(:func:`exar.ingest.normalize`).
+(:func:`exar.ingest.media.normalize`).
 """
 
 IMAGE_EXTENSIONS = frozenset(IMAGE_MEDIA_TYPES)
@@ -127,9 +132,6 @@ The image half is composed from :data:`IMAGE_MEDIA_TYPES`
 so the two cannot drift apart.
 """
 
-ZIP_CONTAINER_EXTENSIONS = frozenset({".docx", ".pptx", ".xlsx", ".epub", ".odt"})
-"""Zip-based document containers, binary however their parts are written."""
-
 _ARCHIVE_EXTENSIONS = frozenset(
     {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".7z", ".rar"}
 )
@@ -154,7 +156,7 @@ def projection_for(filename: str) -> EntryProjection:
     """Return which projection *filename* gets, by extension.
 
     The one routing table for every path that turns a file into an entry.  An
-    SVG is converted, since its markup is text (:data:`exar.ingest.MARKUP_SUFFIXES`).
+    SVG is converted, since its markup is text (:data:`exar.ingest.model.MARKUP_SUFFIXES`).
 
     >>> projection_for("diagram.svg") is EntryProjection.CONVERTIBLE
     True

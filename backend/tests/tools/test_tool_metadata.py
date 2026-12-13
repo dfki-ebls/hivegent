@@ -1,8 +1,9 @@
 import pytest
 from exar.mcp import server
 from exar.policy import allow_all
-from exar.tools.files import GrepContextArg, GrepPatternArg, LsMaxDepthArg, LsPathArg
-from exar.tools.table import TableLimitArg
+from exar.tools.files.grep import GrepContextArg, GrepPatternArg
+from exar.tools.files.ls import LsMaxDepthArg, LsPathArg
+from exar.tools.table.tool import TableLimitArg
 from fastmcp.server.auth import AccessToken
 from fastmcp.tools import Tool as McpTool
 from pydantic import TypeAdapter

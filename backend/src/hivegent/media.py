@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from exar.ingest import ProcessPool, limit_worker, preload_workers
+from exar.ingest.executors import ProcessPool, limit_worker, preload_workers
 
 from .config import model_settings, settings
 from .shared.formats import media_type

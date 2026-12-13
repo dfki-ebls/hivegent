@@ -10,7 +10,7 @@ from unittest.mock import ANY
 import anyio
 import pytest
 from exar.errors import Retry
-from exar.tools.files import DocumentRead
+from exar.tools.files.read import DocumentRead
 from fastapi import HTTPException
 from pydantic_monty import AsyncMonty
 

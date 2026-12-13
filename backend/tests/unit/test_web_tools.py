@@ -7,21 +7,16 @@ import httpx2
 import pytest
 from exar.errors import Retry
 from exar.tools import BatchData, ItemFailure
-from exar.tools.web import (
-    HostClient,
-    HostSession,
-    KnownUrls,
-    SearchBackend,
-    Searxng,
-    WebFetch,
+from exar.tools.web import HostClient, WebFetch, WebSearch
+from exar.tools.web.backends import SearchBackend, Searxng
+from exar.tools.web.models import (
     WebPage,
     WebQuery,
     WebRead,
-    WebSearch,
     WebSearchHit,
     WebSearchResults,
-    WebSession,
 )
+from exar.tools.web.session import HostSession, KnownUrls, WebSession
 from exar.typing import Tool, ToolResult
 from pydantic_ai.messages import (
     ModelRequest,

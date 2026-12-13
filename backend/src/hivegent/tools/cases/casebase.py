@@ -136,37 +136,6 @@ class CaseHost:
     cache: CaseBaseCache
 
 
-@dataclass(slots=True, frozen=True)
-class CaseBase:
-    """A case base as a system over its cases, with the configuration inferred from its data.
-
-    Attributes:
-        path: Its full workspace path.
-        system: What ranks and plans over its cases, whose embedders keep the vectors of its texts
-            as long as the case base is cached, so its cases are embedded once rather than on every query.
-        loaded: What it was loaded as, which the cache shares and which keeps its cases and the schema of its queries.
-    """
-
-    path: str
-    system: System[FileKey, CaseValue]
-    loaded: Loaded[CaseValue]
-
-    @property
-    def cases(self) -> Casebase[FileKey, CaseValue]:
-        """The cases by their keys."""
-        return self.loaded.cases
-
-    @property
-    def config(self) -> Config:
-        """The configuration a query is ranked by."""
-        return self.system.specification
-
-    @property
-    def graphs(self) -> bool:
-        """Whether its cases are graphs."""
-        return self.config.source.graphs
-
-
 type _Stats = tuple[tuple[str, ContentStat | None], ...]
 
 
@@ -249,29 +218,61 @@ class Listing:
         """
         return {name: self._read(path) for name, (path, _) in self.files.items()}
 
-    def changeset(
-        self, case_base: CaseBase, changes: Changes[FileKey, CaseValue]
-    ) -> Changeset[str]:
+
+@dataclass(slots=True, frozen=True)
+class CaseBase:
+    """A system over the cases loaded from one workspace listing.
+
+    The cache shares the loaded cases and their schema and embeddings.
+    The listing pins any changes derived from the cases to the same files.
+    """
+
+    listing: Listing
+    system: System[FileKey, CaseValue]
+    loaded: Loaded[CaseValue]
+
+    @property
+    def path(self) -> str:
+        """The full workspace path."""
+        return self.listing.canonical
+
+    @property
+    def cases(self) -> Casebase[FileKey, CaseValue]:
+        """The cases by their keys."""
+        return self.loaded.cases
+
+    @property
+    def config(self) -> Config:
+        """The configuration a query is ranked by."""
+        return self.system.specification
+
+    @property
+    def graphs(self) -> bool:
+        """Whether its cases are graphs."""
+        return self.config.source.graphs
+
+    def changeset(self, changes: Changes[FileKey, CaseValue]) -> Changeset[str]:
         """Render the patch and compare only files it may replace.  Blocking."""
+        listing = self.listing
         # A single file needs its original bytes to preserve untouched records.
-        original = None if self.folder else self._read(self.absolute)
-        root = Path(self.absolute.name)
+        original = None if listing.folder else listing._read(listing.absolute)
+        root = Path(listing.absolute.name)
         rendered = render(
-            root, case_base.config.source, case_base.cases, changes.patch(None), original
+            root, self.config.source, self.cases, changes.patch(None), original
         )
         operations: list[Operation[str]] = []
 
         for path, data in sorted(rendered.items()):
-            name = path.relative_to(root).as_posix() if self.folder else root.name
-            target = f"{self.canonical}/{name}" if self.folder else self.canonical
+            name = path.relative_to(root).as_posix() if listing.folder else root.name
+            target = f"{self.path}/{name}" if listing.folder else self.path
 
-            match data, self.files.get(name):
+            match data, listing.files.get(name):
                 case None, (_, stat):
                     operations.append(Delete(target, stat))
                 case bytes(), None:
                     operations.append(Write(target, data.decode(), "create"))
                 case bytes(), (member, stat):
-                    current = self._read(member) if original is None else original
+                    current = listing._read(member) if original is None else original
 
                     if current != data:
                         operations.append(Write(target, data.decode(), "replace", stat))
@@ -281,7 +282,7 @@ class Listing:
             for change in changes.items
         )
 
-        return Changeset(tuple(operations), reasons, self.revision)
+        return Changeset(tuple(operations), reasons, listing.revision)
 
 
 def _resolve(paths: tuple[SearchPath, ...], path: str) -> tuple[SearchPath, str, Path]:
@@ -340,7 +341,7 @@ def matches_revision(sp: SearchPath, revision: CaseRevision[str]) -> bool:
     """Check folder membership and member stats with the caller's current filters."""
     try:
         listing = _listing((sp,), revision.folder, Limits(max_cases=LIMITS.max_cases))
-    except (Error, Retry, OSError):
+    except Error, Retry, OSError:
         return False
 
     return listing.revision == revision
@@ -355,17 +356,22 @@ def _unbound(path: str, exc: Unbound) -> str:
     )
 
 
-async def open_listed(
+async def open_case_base(
     paths: tuple[SearchPath, ...], path: str, host: CaseHost
-) -> tuple[CaseBase, Listing]:
-    """The case base at *path* with its listing, whose files are read only if the cache holds no case base of their stats.
+) -> CaseBase:
+    """Load the case base at *path*, reading its files only on a cache miss.
+
+    Args:
+        paths: The search paths it is resolved against.
+        path: Its full workspace path.
+        host: What it may cost, its model bindings, and where loaded case bases are kept.
 
     Raises:
         Retry: When it is no accessible case base, too large, or cannot be read or bound.
     """
     bound = await host.bind()
 
-    def build() -> tuple[CaseBase, Listing]:
+    def build() -> CaseBase:
         listing = _listing(paths, path, host.limits)
         loaded = load(
             listing.read,
@@ -378,7 +384,7 @@ async def open_listed(
 
         system = System.from_loaded(loaded, bound.embedders, bound.models, host.limits)
 
-        return CaseBase(listing.canonical, system, loaded), listing
+        return CaseBase(listing, system, loaded)
 
     try:
         return await anyio.to_thread.run_sync(build)
@@ -386,21 +392,3 @@ async def open_listed(
         raise Retry(_unbound(path, exc)) from exc
     except Error as exc:
         raise Retry(f"'{path}' cannot be read as a case base: {exc}") from exc
-
-
-async def open_case_base(
-    paths: tuple[SearchPath, ...], path: str, host: CaseHost
-) -> CaseBase:
-    """Load the case base at *path* with its effective configuration, writing nothing.
-
-    Args:
-        paths: The search paths it is resolved against.
-        path: Its full workspace path.
-        host: What it may cost and the embedders and language models its configuration may name,
-            the embedder an inferred configuration compares long texts with being the one named :data:`EMBEDDER`,
-            and where loaded case bases are kept.
-
-    Raises:
-        Retry: When it is no accessible case base, too large, or cannot be read or bound.
-    """
-    return (await open_listed(paths, path, host))[0]

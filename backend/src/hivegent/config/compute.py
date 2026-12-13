@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, time
 
-from exar.ingest import Device
+from exar.ingest.host import Device
 from pydantic import Field, PositiveFloat, PositiveInt
 
 from .common import ProviderEndpoint, Section
@@ -84,7 +84,7 @@ class ComputeSettings(Section):
 
 
 class RemoteOcrSettings(ProviderEndpoint):
-    """The OCR model of `exar.ingest.RemoteOcr`, served by the ``llm.providers`` entry ``endpoint`` names.
+    """The OCR model of `exar.ingest.host.RemoteOcr`, served by the ``llm.providers`` entry ``endpoint`` names.
 
     ``preset`` is Docling's preset of the model, such as ``lightonocr3_4b``,
     while ``model`` and ``concurrency`` default to exar's.
@@ -103,7 +103,7 @@ class OcrSettings(Section):
     through ``TESSDATA_PREFIX`` (wired up by the nix package and dev
     shell).  ``skip_native_text`` drops OCR for born-digital PDFs that
     already carry an extractable text layer (classified by pdf-inspector
-    inside `exar.ingest.Docling`), while image-only or scanned PDFs fall
+    inside `exar.ingest.parsers.Docling`), while image-only or scanned PDFs fall
     through to OCR unchanged.  ``model`` reads the pages that need OCR in
     place of Tesseract, and only those reach its provider, unless
     pdf-inspector rates the whole PDF as scanned or cannot classify it.
@@ -135,7 +135,7 @@ class ConversionSettings(Section):
     ``extract_macros`` has every conversion append the macros and scripts a
     document embeds, such as the VBA of an Office file, Python in Excel, or
     the Basic of an OpenDocument file, as code blocks under a ``Macros``
-    heading (`exar.ingest.WithMacros`), read without running them.
+    heading (`exar.ingest.parsers.WithMacros`), read without running them.
     """
 
     ocr: OcrSettings = OcrSettings()
@@ -181,7 +181,7 @@ class JobSettings(Section):
 class IsolationSettings(Section):
     """Single-use isolation-worker tunables (see `hivegent.media.ISOLATED`).
 
-    These size the single-use, timeout-supervised `exar.ingest.ProcessPool`,
+    These size the single-use, timeout-supervised `exar.ingest.executors.ProcessPool`,
     separate from and additive to the persistent pool
     (:attr:`ComputeSettings.worker_processes`).
 

@@ -4,7 +4,7 @@ The date, the mode, the document selection, and the user's own instructions
 change only between turns, so each is an ``on_change='append'`` instruction whose change
 extends the cached prefix instead of rewriting it (see "Run state appends its
 changes" in the README).
-Each is an `exar.pydantic_ai.RunNote`, rendered once per run, the document
+Each is an `exar.pydantic_ai.notes.RunNote`, rendered once per run, the document
 scope in a worker thread since it resolves paths on disk.
 The user's instructions carry their authority, so pydantic-ai sends them
 framed in the user's turn and never in the system prompt.
@@ -12,7 +12,7 @@ framed in the user's turn and never in the system prompt.
 
 from collections.abc import Mapping
 
-from exar.pydantic_ai import RunNote
+from exar.pydantic_ai.notes import RunNote
 from pydantic_ai import RunContext
 
 from ..prompts import (

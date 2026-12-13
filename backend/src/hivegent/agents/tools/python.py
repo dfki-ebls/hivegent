@@ -23,7 +23,7 @@ from exar.agents import call
 from exar.errors import Retry
 from exar.helpers import effect_of, get_name
 from exar.memory import digest
-from exar.pydantic_ai import ToolOptions
+from exar.pydantic_ai.tools import ToolOptions
 from exar.tools import tool_action
 from exar.typing import Decide, Question, Tool, ToolResult
 from pydantic_ai import RunContext

@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from exar.ingest import BINARY_MEDIA_TYPES
+from exar.ingest.model import BINARY_MEDIA_TYPES
 from exar.memory import digest
 
 from hivegent import workspace

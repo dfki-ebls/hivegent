@@ -21,7 +21,7 @@ import anyio
 import anyio.to_thread
 import logfire
 from exar.helpers import gather
-from exar.ingest import Ingested, index_document
+from exar.ingest.pipeline import Ingested, index_document
 from exar.memory import digest
 from exar.text import NOT_TEXT_REASON, decode
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -118,7 +118,7 @@ async def _holding(
 
 @dataclass(frozen=True, slots=True)
 class _DocumentTable:
-    """The chunk table as an `exar.ingest.ChunkStore`, landing while the entry holds *stat*."""
+    """The chunk table as an `exar.ingest.pipeline.ChunkStore`, landing while the entry holds *stat*."""
 
     store: WritableWorkspace
     stat: ContentStat | None

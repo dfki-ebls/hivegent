@@ -22,7 +22,8 @@ import anyio
 import anyio.to_thread
 import httpx2
 import yaml
-from exar.pydantic_ai import tool_effect, toolset
+from exar.pydantic_ai import toolset
+from exar.pydantic_ai.tools import tool_effect
 from exar.tools.http import OpenApi, OpenApiDocument
 from exar.tools.sql import HostEngine, Sql
 from exar.tools.web import HostClient

@@ -15,7 +15,7 @@ and chunking takes `DEFAULT_CHUNKING`.
 
 import logging
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from concurrent.futures import Executor
 from dataclasses import replace
 from functools import cache, partial
@@ -23,43 +23,48 @@ from pathlib import PurePosixPath
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from exar.ingest import (
-    Anydoc,
-    AsyncWithFallback,
-    Docling,
-    Email,
-    Host,
-    Json,
-    Kreuzberg,
-    LazyPool,
+from exar.ingest.chunkers import (
     MarkdownChunker,
-    MarkItDown,
-    Offloaded,
-    Pandoc,
-    PdfInspector,
-    PdfOxide,
-    Pdftotext,
-    PlainText,
-    ProcessPool,
     RecursiveChunker,
-    Registry,
-    RemoteOcr,
     SemanticChunker,
     SentenceChunker,
     TableChunker,
     TokenChunker,
     Whole,
-    WithMacros,
-    configure,
-    failed,
-    fingerprint,
-    garbled,
+)
+from exar.ingest.executors import (
+    LazyPool,
+    ProcessPool,
     limit_worker,
-    match_extension,
-    offloaded,
-    prepare,
     release_device_memory,
 )
+from exar.ingest.host import (
+    Host,
+    Offloaded,
+    RemoteOcr,
+    configure,
+    fingerprint,
+    offloaded,
+    prepare,
+)
+from exar.ingest.parsers import (
+    Anydoc,
+    AsyncWithFallback,
+    Docling,
+    Email,
+    Json,
+    Kreuzberg,
+    MarkItDown,
+    Pandoc,
+    PdfInspector,
+    PdfOxide,
+    Pdftotext,
+    PlainText,
+    WithMacros,
+    failed,
+    garbled,
+)
+from exar.ingest.registry import Registry, match_extension
 from exar.typing import Chunker, Parsed, Parser, SyncParser
 
 from ..config import model_settings, reveal
@@ -376,7 +381,7 @@ CONVERTERS: Registry[ConverterPipeline] = _registry(
                 de="JSON und JSON Lines als Tabellen, eine Zeile je Objekt und eine Spalte je Schlüssel",
             ),
             build=_light(Json),
-            extensions=frozenset({".json", ".jsonl", ".ndjson"}),
+            extensions=Json.extensions,
         ),
         "llm": Pipeline(
             label=Localized(en="LLM", de="LLM"),
@@ -583,28 +588,18 @@ def _failed_or_garbled(outcome: Parsed | Exception) -> bool:
 
 
 _RECOVERY: Mapping[
-    str,
-    Sequence[
-        tuple[
-            Callable[[SyncParser], SyncParser | None],
-            Callable[[Parsed | Exception], bool],
-        ]
-    ],
+    str, tuple[Callable[[], SyncParser], Callable[[Parsed | Exception], bool]]
 ] = {
     # Office files docling refuses, crashes on, or times out on, which anydoc reads leniently and in whole.
-    **dict.fromkeys(
-        ANYDOC_EXTENSIONS & DOCLING_EXTENSIONS, ((lambda _: Anydoc(), _raised),)
-    ),
-    ".pdf": (
-        # Malformed PDFs, and legacy ones without a ToUnicode map, whose text poppler rebuilds from the glyph names.
-        (lambda _: Pdftotext(), _failed_or_garbled),
-    ),
+    **dict.fromkeys(ANYDOC_EXTENSIONS & DOCLING_EXTENSIONS, (Anydoc, _raised)),
+    # Malformed PDFs, and legacy ones without a ToUnicode map, whose text poppler rebuilds from the glyph names.
+    ".pdf": (Pdftotext, _failed_or_garbled),
 }
-"""The fallbacks of AUTO by extension, each built from the first choice, with what outcome before it triggers it.
+"""The fallback of AUTO by extension and the outcome that triggers it.
 
 A fallback is only triggered where it cannot drop content, so pdftotext,
 which reads only the native text of a PDF, never replaces a conversion
-`exar.ingest.cut_short`, which fails for a retry instead.
+`exar.ingest.parsers.cut_short`, which fails for a retry instead.
 """
 
 
@@ -614,25 +609,6 @@ def _offloaded(parser: SyncParser, executor: Executor | None) -> Parser:
         parser = WithMacros(parser=parser)
 
     return Offloaded(parser, executor)
-
-
-def _recovering(
-    primary: SyncParser, executor: Executor | None, filename: str
-) -> Parser:
-    """*primary* in *executor* with the fallbacks of AUTO for *filename*, each wrapping the ones before."""
-    recovering = _offloaded(primary, executor)
-
-    for build, triggers in _RECOVERY.get(PurePosixPath(filename).suffix.lower(), ()):
-        fallback = build(primary)
-
-        if fallback is not None and fallback != primary:
-            recovering = AsyncWithFallback(
-                primary=recovering,
-                fallback=_offloaded(fallback, executor),
-                trigger=triggers,
-            )
-
-    return recovering
 
 
 def get_converter(
@@ -675,14 +651,25 @@ def get_converter(
     if not isinstance(converter, Offloaded):
         return converter
 
-    if pipeline != AUTO:
-        return _offloaded(converter.func, converter.executor)
+    primary = _offloaded(converter.func, converter.executor)
+    suffix = PurePosixPath(filename).suffix.lower()
 
-    return _recovering(converter.func, converter.executor, filename)
+    if pipeline == AUTO and (recovery := _RECOVERY.get(suffix)) is not None:
+        build, trigger = recovery
+        fallback = build()
+
+        if fallback != converter.func:
+            return AsyncWithFallback(
+                primary=primary,
+                fallback=_offloaded(fallback, converter.executor),
+                trigger=trigger,
+            )
+
+    return primary
 
 
 def converter_fingerprint(converter: Parser | SyncParser) -> str | None:
-    """The fingerprint of *converter*, of the one AUTO routed to for one with its fallback, see `exar.ingest.fingerprint`.
+    """The fingerprint of *converter*, of the one AUTO routed to for one with its fallback, see `exar.ingest.host.fingerprint`.
 
     None for a converter pydantic cannot dump, such as a plugin's of an arbitrary class.
     """
@@ -706,7 +693,7 @@ def plain_text() -> PlainText:
 
 @cache
 def chunker_fingerprint(pipeline: str) -> str:
-    """The fingerprint of the chunker *pipeline* names with the operator's options, see `exar.ingest.fingerprint`."""
+    """The fingerprint of the chunker *pipeline* names with the operator's options, see `exar.ingest.host.fingerprint`."""
     return fingerprint(get_chunker(pipeline))
 
 

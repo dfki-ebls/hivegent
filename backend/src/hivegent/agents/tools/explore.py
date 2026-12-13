@@ -3,22 +3,17 @@
 from collections.abc import Callable, Container, Mapping
 from concurrent.futures import Executor
 
-from exar.ingest import MAX_FRAMES, binary_media_type
+from exar.ingest.model import MAX_FRAMES, binary_media_type
 from exar.memory.mounts import Mounts
 from exar.tools import BatchData
-from exar.tools.files import (
-    DocumentRange,
-    DocumentSummary,
-    Grep,
-    GrepMatch,
-    Jq,
-    JqResult,
-    Ls,
-    Read,
-    Ripgrep,
-)
+from exar.tools.files import Grep, Jq, Ls, Read
+from exar.tools.files.engines import GrepMatch, Ripgrep
+from exar.tools.files.jq import JqResult
+from exar.tools.files.ls import DocumentSummary
+from exar.tools.files.read import DocumentRange
 from exar.tools.media import BinaryReadResult, View
-from exar.tools.table import Table, TableResult
+from exar.tools.table import Table
+from exar.tools.table.result import TableResult
 from exar.typing import Tool, ToolResult
 from pydantic_ai import RunContext
 

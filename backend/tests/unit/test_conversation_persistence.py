@@ -13,10 +13,10 @@ from typing import TypedDict, Unpack
 
 import anyio
 import pytest
-from exar.agents import RunConfig
 from exar.policy import allow_all
-from exar.pydantic_ai import traced_events
+from exar.pydantic_ai.agent import traced_events
 from exar.pydantic_ai.compaction import is_compaction
+from exar.typing import RunConfig
 from fastapi import HTTPException
 from pydantic import ValidationError
 from pydantic_ai import Agent, BinaryContent, DeferredToolRequests, RunContext

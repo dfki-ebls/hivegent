@@ -13,7 +13,7 @@ from pathlib import Path
 
 import anyio
 import anyio.to_thread
-from exar.ingest import contexts as occurrences
+from exar.ingest.assets import contexts as occurrences
 from exar.text import decode
 
 from ..config import sanitize_document_path

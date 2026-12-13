@@ -282,6 +282,8 @@ def test_the_fetch_path_reads_the_model_settings_alone(tmp_path: Path) -> None:
         '[conversion.ocr.model]\nendpoint = "gpu"\npreset = "lightonocr3_4b"\n'
     )
     code = (
+        "import sys\n"
+        "sys.path[:] = sys.argv[1:]\n"
         "import hivegent.cli, hivegent.config, hivegent.local_models\n"
         "from hivegent.pipelines import CHUNKERS, CONVERTERS, get_chunker, get_converter\n"
         "from hivegent.plugins.loader import plugins\n"
@@ -297,7 +299,7 @@ def test_the_fetch_path_reads_the_model_settings_alone(tmp_path: Path) -> None:
         if not name.startswith("HIVEGENT_") and name != "CREDENTIALS_DIRECTORY"
     }
     result = subprocess.run(
-        [sys.executable, "-I", "-c", code],
+        [sys.executable, "-I", "-c", code, *sys.path],
         capture_output=True,
         text=True,
         env={**env, CONFIG_FILE_ENV_VAR: str(config)},

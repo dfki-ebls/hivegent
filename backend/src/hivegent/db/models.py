@@ -418,13 +418,13 @@ class Document(Timestamped, Base):
 
     pipeline: Mapped[str]
     # The digest of the indexed text and the fingerprint of the chunker that
-    # made its chunks (`exar.ingest.fingerprint`), stamped in the transaction
+    # made its chunks (`exar.ingest.host.fingerprint`), stamped in the transaction
     # of the chunks, so either differing from the current one marks the row for
     # re-indexing.
     content_digest: Mapped[str | None]
     chunker: Mapped[str | None]
     # The fingerprint of the converter the original was routed to for the
-    # markdown (`exar.ingest.fingerprint`), none for markdown no converter made.
+    # markdown (`exar.ingest.host.fingerprint`), none for markdown no converter made.
     converter: Mapped[str | None]
     # Line count of the markdown, written eagerly at row insert (a pure function
     # of the content) and surfaced to the frontend so a coverage map can place

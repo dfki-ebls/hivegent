@@ -19,7 +19,7 @@ notes in the run's language and supplies what only Hivegent knows:
   run it runs in, the host policy of its deps (``UserDeps.run_config``), the built-in, plugin, and external MCP tools alike:
   it hides what the mode does not offer and the run withholds (the withheld
   names, people-only tools from a service principal), failing closed for a
-  tool that declares no effect unless `exar.pydantic_ai.DeclaredEffects`
+  tool that declares no effect unless `exar.pydantic_ai.tools.DeclaredEffects`
   declares it, and asks before each call the policy asks about.
   It also hides from the model every tool only a program is handed
   (``settings.tools.sandbox_only``), and from a model without vision every tool
@@ -57,7 +57,6 @@ from exar.agents import policy_decision
 from exar.errors import Retry
 from exar.memory import digest
 from exar.memory.mounts import render
-from exar.pydantic_ai import EffectGate, as_return, from_return
 from exar.pydantic_ai.guards import (
     IncompleteToolCallGuard,
     LenientArguments,
@@ -66,6 +65,7 @@ from exar.pydantic_ai.guards import (
     ToolOutputFence,
     VisionlessImages,
 )
+from exar.pydantic_ai.tools import EffectGate, as_return, from_return
 from exar.text import plural, truncate_middle
 from exar.typing import Action, Decision, Policy
 from pydantic_ai.capabilities import (

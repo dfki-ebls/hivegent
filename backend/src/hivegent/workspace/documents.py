@@ -15,7 +15,7 @@ from pathlib import Path
 
 import anyio
 import anyio.to_thread
-from exar.ingest import binary_media_type
+from exar.ingest.model import binary_media_type
 from exar.text import Decoded, decode, plural, replace_once
 
 from ..shared.formats import BINARY_WRITE_REASON

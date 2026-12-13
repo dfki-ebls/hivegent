@@ -3,7 +3,7 @@
 import io
 
 import pytest
-from exar.ingest import MAX_DIMENSION
+from exar.ingest.model import MAX_DIMENSION
 from fastapi import HTTPException
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo

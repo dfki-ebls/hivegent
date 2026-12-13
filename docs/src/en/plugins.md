@@ -143,8 +143,8 @@ def plugin(host: Host) -> Plugin:
   The MCP endpoint serves the same tools under the same rules, asking an MCP client's user in its place.
 - Feature ids, tool names, converter, chunker, and connector ids, and skill names must be unique among Hivegent's and every enabled plugin's, so choose distinctive ones.
 - Raise `Retry` for a refusal the model can correct, the message reaches it.
-- `Plugin` also takes `converters` and `chunkers` by id, each a `Pipeline` with a label, a description, and a `build` function such as `exar.ingest.offloaded(MyParser)` for a synchronous exar parser or chunker.
-  Their options come from `conversion.pipelines.<id>` and `chunking.pipelines.<id>`, which `configure` validates against the fields of the component together with the facts of the `exar.ingest.Host` it has a field for, such as `threads` or `device`.
+- `Plugin` also takes `converters` and `chunkers` by id, each a `Pipeline` with a label, a description, and a `build` function such as `exar.ingest.host.offloaded(MyParser)` for a synchronous exar parser or chunker.
+  Their options come from `conversion.pipelines.<id>` and `chunking.pipelines.<id>`, which `configure` validates against the fields of the component together with the facts of the `exar.ingest.host.Host` it has a field for, such as `threads` or `device`.
 - `skills` lists read-only directories of global skills on disk as `Path` objects, each folder in them holding a `SKILL.md`, for example `Path(__file__).parent / "skills"`, checked when the plugin loads.
   A global skill of the operator's `skills.dir` with the same name takes precedence.
 

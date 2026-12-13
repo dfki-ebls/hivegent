@@ -19,6 +19,7 @@ from exar.helpers import get_name
 from exar.typing import ToolResult
 from fastapi import HTTPException
 from pydantic import BaseModel, JsonValue
+from pydantic_core import to_jsonable_python
 
 from hivegent import staging
 from hivegent.server.routes import cases as routes
@@ -113,6 +114,8 @@ async def test_ranks_records_by_example_without_writing_and_caches_by_content(
     assert _keys(output) == [0, 2]
     assert "| 1 | 0 | 0.97 | 20000 (0.94) | petrol (1.00) | Golf |" in output.text
     assert _keys(keyed) == [0]
+    assert "| query |" in keyed.text and "Passat" in keyed.text
+    assert "20000 (0.17)" in keyed.text and "petrol (1.00)" in keyed.text
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cars.csv"]
 
     first = await open_case_base(paths, "cars.csv", host)
@@ -176,19 +179,19 @@ async def test_the_route_ranks_by_the_same_tools_and_shows_the_query_graph(
     (tmp_path / "query.bpmn").write_text(_BPMN.format(task="Ship orders"))
 
     host = _host()
-    monkeypatch.setattr(routes, "_paths", lambda user: (SearchPath.of(tmp_path),))
+    paths = (SearchPath.of(tmp_path),)
+    monkeypatch.setattr(routes, "_paths", lambda user: paths)
     monkeypatch.setattr(routes, "case_host", lambda: host)
     loads: list[str] = []
-    open_listed = casebase.open_listed
 
     async def counting(
         paths: tuple[SearchPath, ...], path: str, host: CaseHost
-    ) -> tuple[CaseBase, Listing]:
+    ) -> CaseBase:
         loads.append(path)
 
-        return await open_listed(paths, path, host)
+        return await open_case_base(paths, path, host)
 
-    monkeypatch.setattr(casebase, "open_listed", counting)
+    monkeypatch.setattr(routes, "open_case_base", counting)
 
     graphs = await query_case_base(
         "flows", CaseQueryRequest(query_path="query.bpmn"), User("u")
@@ -200,8 +203,9 @@ async def test_the_route_ranks_by_the_same_tools_and_shows_the_query_graph(
         "flows", CaseQueryRequest(query_key="ship.bpmn"), User("u")
     )
     records = await query_case_base(
-        "cars.csv", CaseQueryRequest(query={"price": 21000}, limit=1), User("u")
+        "cars.csv", CaseQueryRequest(query_key="2", limit=1), User("u")
     )
+    tool = await similar_cases(paths, host)("cars.csv", query_key="2", limit=1)
 
     assert graphs.matches[0].key == "ship.bpmn"
     assert graphs.matches[0].explanation is not None
@@ -209,6 +213,16 @@ async def test_the_route_ranks_by_the_same_tools_and_shows_the_query_graph(
     assert isinstance(graphs.query, dict) and "nodes" in graphs.query
     assert keyed.matches == [] and isinstance(keyed.query, dict)
     assert [match.key for match in records.matches] == [0] and records.query is None
+    assert isinstance(tool.data, Outcome)
+    [hit] = tool.data.hits
+    [match] = records.matches
+    assert (match.key, match.value, match.score, match.explanation) == (
+        hit.key,
+        to_jsonable_python(hit.value),
+        float(hit.score),
+        hit.explanation,
+    )
+    assert "| query |" in tool.text and "Passat" in tool.text
 
     with pytest.raises(HTTPException, match="unknown attributes"):
         await query_case_base(
@@ -271,20 +285,24 @@ async def test_refuses_an_empty_query_and_notes_what_no_case_can_match(
     assert "Note: price 9 is above the largest value 2 of the records." in output
 
 
-async def test_retains_a_solution_as_a_planned_write(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("index")
+async def test_retains_a_solution_through_the_workspace_gateway(tmp_path: Path) -> None:
     cars = _CARS.replace("20000", "20000.50")
-    (tmp_path / "cars.csv").write_text(cars)
-    paths = (SearchPath.of(tmp_path),)
+    path = tmp_path / "cars.csv"
+    path.write_text(cars)
+    paths = (SearchPath.of(tmp_path, "~", implied=True),)
+    gateway = Gateway((Root(paths[0]),))
+    host = _host()
     committed: list[Changeset[str]] = []
 
     async def commit(changeset: Changeset[str]) -> ChangesetOutcome:
         committed.append(changeset)
+        applied = await gateway.apply(changeset)
 
-        return AppliedChanges(("wrote cars.csv",))
+        return AppliedChanges(applied.reports)
 
     tools = {
-        get_name(tool): tool
-        for tool in case_changes(paths, commit=commit, host=_host())
+        get_name(tool): tool for tool in case_changes(paths, commit=commit, host=host)
     }
     tool = tools["retain_cases"]
     parameters = inspect.signature(tool).parameters
@@ -298,17 +316,25 @@ async def test_retains_a_solution_as_a_planned_write(tmp_path: Path) -> None:
 
     assert committed == []
     assert "add (solution)" in planned.text
+    assert path.read_text() == cars
 
-    await tool("cars.csv", query={"price": 12000}, solutions=[solution], dry_run=False)
+    applied = await tool(
+        "cars.csv", query={"price": 12000}, solutions=[solution], dry_run=False
+    )
     [write] = committed[0].operations
     [reason] = committed[0].reasons
 
     assert isinstance(write, Write)
     assert reason == ChangeReason("add", None, reason.reason)
     assert reason.reason
-    assert write.target == "cars.csv"
-    assert write.content == cars + "Up,12000,petrol\n"
-    assert (tmp_path / "cars.csv").read_text() == cars
+    assert write.target == "~/cars.csv"
+    assert path.read_text() == write.content == cars + "Up,12000,petrol\n"
+    assert "Applied 1 change" in applied.text
+    ranked = await similar_cases(paths, host)(
+        "cars.csv", query={"price": 12000}, limit=1
+    )
+
+    assert _keys(ranked) == [3]
 
     with pytest.raises(Retry, match="does not enable maintain"):
         await tools["maintain_case_base"]("cars.csv")
@@ -327,11 +353,11 @@ async def test_staged_duplicate_removal_depends_on_the_whole_folder(
 
     path = SearchPath.of(tmp_path, "~", policy=Reviewed())
     gateway = Gateway((Root(path),))
-    base, listing = await casebase.open_listed((path,), "~/cars", _host())
+    base = await open_case_base((path,), "~/cars", _host())
     removal = Remove[FileKey](key="b.json", reason="duplicate")
     read = Mock(wraps=casebase.read_bytes_or_retry)
     monkeypatch.setattr(casebase, "read_bytes_or_retry", read)
-    changes = listing.changeset(base, Changes[FileKey, CaseValue](items=(removal,)))
+    changes = base.changeset(Changes[FileKey, CaseValue](items=(removal,)))
     read.assert_not_called()
 
     conversation = owned("c1")

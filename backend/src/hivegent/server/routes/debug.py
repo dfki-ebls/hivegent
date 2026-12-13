@@ -18,9 +18,9 @@ from typing import Annotated, Any
 
 import anyio
 import anyio.to_thread
-from exar.agents import RunConfig
 from exar.policy import allow_all
-from exar.pydantic_ai import traced_events
+from exar.pydantic_ai.agent import traced_events
+from exar.typing import RunConfig
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
 from pydantic_ai.exceptions import ModelRetry

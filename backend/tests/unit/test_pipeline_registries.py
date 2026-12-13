@@ -8,7 +8,9 @@ from importlib.util import find_spec
 from typing import Any
 
 import pytest
-from exar.ingest import Offloaded, RecursiveChunker, Registry
+from exar.ingest.chunkers import RecursiveChunker
+from exar.ingest.host import Offloaded
+from exar.ingest.registry import Registry
 from exar.typing import Chunk
 from pydantic import SecretStr
 
@@ -30,6 +32,7 @@ def test_pipeline_metadata_and_auto_routing_load_no_implementation() -> None:
     """The registries stay dependency-free, which only a fresh interpreter can show."""
     code = (
         "import sys\n"
+        "sys.path[:] = sys.argv[1:]\n"
         "from hivegent.pipelines import chunking_pipelines, conversion_pipelines, get_converter\n"
         "chunking_pipelines()\n"
         "conversion_pipelines()\n"
@@ -37,7 +40,10 @@ def test_pipeline_metadata_and_auto_routing_load_no_implementation() -> None:
         "print([m for m in ('chonkie', 'docling', 'anydoc') if m in sys.modules])\n"
     )
     result = subprocess.run(
-        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+        [sys.executable, "-I", "-c", code, *sys.path],
+        capture_output=True,
+        text=True,
+        check=True,
     )
 
     assert result.stdout.strip() == "[]"

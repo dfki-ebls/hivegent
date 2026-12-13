@@ -14,7 +14,7 @@ from exar.text import LineClip, hint_suffix, number_lines
 from exar.tools import MAX_BATCH_ITEMS, effect
 from exar.tools.batch import batch_field
 from exar.tools.common import FullLinesArg, line_clip
-from exar.tools.files import BLOCK_SEP
+from exar.tools.files.grep import BLOCK_SEP
 from exar.typing import Hit, Memory, Tool, ToolResult
 from pydantic import Field
 

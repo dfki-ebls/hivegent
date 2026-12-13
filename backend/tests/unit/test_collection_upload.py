@@ -41,14 +41,13 @@ def _make_zip(directory: Path, files: dict[str, bytes]) -> Path:
 class Progress:
     """The counts a collection import reports."""
 
-    currents: list[int] = field(default_factory=list[int])
+    counts: list[tuple[int, int]] = field(default_factory=list)
 
     def set_stage(self, stage: str) -> None:
         _ = stage
 
     def set_progress(self, current: int, total: int) -> None:
-        _ = total
-        self.currents.append(current)
+        self.counts.append((current, total))
 
 
 async def _run(
@@ -152,7 +151,7 @@ async def test_progress_seeds_zero_before_the_first_conversion(
     progress = Progress()
     _ = await _run(user_store, archive, progress)
 
-    assert progress.currents == [0, 1, 2]
+    assert progress.counts == [(0, 2), (1, 2), (2, 2)]
 
 
 async def test_companion_original_is_dropped_when_its_owning_markdown_fails(
@@ -161,9 +160,11 @@ async def test_companion_original_is_dropped_when_its_owning_markdown_fails(
     """No orphan original is left on disk with no SQL row."""
     landing.fails = True
     archive = _make_zip(tmp_path, {"M.md": b"# body", "M.pdf": b"%PDF-1.4"})
+    progress = Progress()
 
-    complete = await _run(user_store, archive)
+    complete = await _run(user_store, archive, progress)
 
+    assert progress.counts == [(0, 2), (2, 2)]
     assert _failures(complete) == {
         "M.md": collections._REASON_CONVERSION.en,
         "M.pdf": collections._REASON_OWNER_FAILED.en,
@@ -193,9 +194,14 @@ async def test_a_stem_has_one_original_which_a_markdown_adopts(
     landed: set[str],
 ) -> None:
     archive = _make_zip(tmp_path, {name: b"x" for name in members})
+    progress = Progress()
 
-    complete = await _run(user_store, archive)
+    complete = await _run(user_store, archive, progress)
 
+    assert progress.counts == [
+        (len(failed), len(members)),
+        (len(members), len(members)),
+    ]
     assert _failures(complete) == dict.fromkeys(
         failed, collections._REASON_NAME_CONFLICT.en
     )
@@ -239,10 +245,14 @@ def test_a_unix_member_must_say_it_is_a_regular_file(tmp_path: Path, mode: int) 
     archive = tmp_path / "collection.zip"
     info = zipfile.ZipInfo("doc.md")
     info.create_system = 3
-    info.external_attr = mode << 16
+    # Keep a DOS archive bit so zipfile leaves the Unix mode zero intact.
+    info.external_attr = (mode << 16) | 0x20
 
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr(info, b"# body")
+
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.getinfo("doc.md").external_attr >> 16 == mode
 
     with pytest.raises(ChangeRefused):
         collections.validate_collection_archive(archive)

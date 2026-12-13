@@ -7,9 +7,9 @@ in this file rather than at each call site.
 
 from collections.abc import Sequence
 
-from exar.pydantic_ai import DeclaredEffects
 from exar.pydantic_ai.compaction import CompactionWindow
 from exar.pydantic_ai.guards import LenientArguments
+from exar.pydantic_ai.tools import DeclaredEffects
 from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.output import OutputSpec

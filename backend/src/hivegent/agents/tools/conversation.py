@@ -6,7 +6,7 @@ from typing import Annotated
 from uuid import UUID
 
 from exar.tools import effect
-from exar.tools.files import BLOCK_SEP
+from exar.tools.files.grep import BLOCK_SEP
 from exar.typing import ToolResult
 from pydantic import Field
 from pydantic_ai import RunContext

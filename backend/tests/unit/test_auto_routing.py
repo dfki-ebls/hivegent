@@ -5,19 +5,18 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from exar.ingest import (
+from exar.ingest import registry
+from exar.ingest.executors import WorkerCrashed
+from exar.ingest.host import IncompleteConversion, Offloaded
+from exar.ingest.parsers import (
     Anydoc,
     AsyncWithFallback,
     Docling,
-    IncompleteConversion,
-    Offloaded,
     Pdftotext,
     PlainText,
-    Registry,
     WithMacros,
-    WorkerCrashed,
-    registry,
 )
+from exar.ingest.registry import Registry
 from exar.typing import Parsed, Parser, SyncParser
 
 from hivegent import pipelines
@@ -164,20 +163,36 @@ _CRASH = WorkerCrashed("The worker exited with code -9")
     ids=["office crash", "malformed pdf", "pdf crash", "pdf pages unread"],
 )
 async def test_auto_falls_back_only_where_no_content_is_dropped(
-    tmp_path: Path, suffix: str, error: Exception, recovered: bool
+    monkeypatch: pytest.MonkeyPatch,
+    configure: Configure,
+    tmp_path: Path,
+    suffix: str,
+    error: Exception,
+    recovered: bool,
 ) -> None:
-    _, triggers = pipelines._RECOVERY[suffix][-1]
-    converter = AsyncWithFallback(
-        primary=_Outcome(error),
-        fallback=_Outcome(Parsed(markdown="recovered")),
-        trigger=triggers,
+    def primary(_source: Path, /) -> Parsed:
+        raise error
+
+    def fallback(_parser: Anydoc | Pdftotext, _source: Path, /) -> Parsed:
+        return Parsed(markdown="recovered")
+
+    monkeypatch.setattr(Anydoc, "__call__", fallback)
+    monkeypatch.setattr(Pdftotext, "__call__", fallback)
+    registration = replace(
+        pipelines.CONVERTERS["docling"],
+        dependencies=(),
+        build=lambda options, host: Offloaded(primary),
     )
+    monkeypatch.setattr(pipelines, "CONVERTERS", Registry({"docling": registration}))
+    configure(conversion={"extract_macros": False})
+    filename = f"a{suffix}"
+    converter = get_converter(AUTO, filename)
 
     if recovered:
-        assert (await converter(tmp_path / f"a{suffix}")).markdown == "recovered"
+        assert (await converter(tmp_path / filename)).markdown == "recovered"
     else:
         with pytest.raises(type(error)):
-            _ = await converter(tmp_path / f"a{suffix}")
+            _ = await converter(tmp_path / filename)
 
 
 async def test_a_conversion_cut_short_fails_rather_than_becoming_a_stub(
@@ -238,7 +253,7 @@ def test_auto_fallback_decodes_legacy_text_and_stubs_real_binaries(
     filename: str, content: bytes, kind: str, text: str
 ) -> None:
     entry = prepare._prepare_plain_text_or_stub(
-        filename, content, origin="upload", converter=None
+        filename, content, origin="upload", parser=plain_text(), converter=None
     )
 
     assert entry.entry_metadata.entry_kind == kind

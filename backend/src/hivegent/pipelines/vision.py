@@ -1,7 +1,7 @@
 """The pipelines that call the operator's vision model, so they belong to the app.
 
-`Vision` is the `exar.ingest.Describe` every vision call goes through,
-used by the `llm` converter and by the captions of images and videos (`exar.ingest.caption`).
+`Vision` is the `exar.ingest.assets.Describe` every vision call goes through,
+used by the `llm` converter and by the captions of images and videos (`exar.ingest.assets.caption`).
 """
 
 from collections.abc import Sequence
@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from exar.helpers import run_in_executor
-from exar.ingest import Media, prompt_parts, visual
+from exar.ingest.assets import prompt_parts
+from exar.ingest.media import visual
+from exar.ingest.model import Media
 from exar.typing import Parsed
 from pydantic_ai import BinaryContent
 
@@ -37,7 +39,7 @@ _PROMPT = (
 class Vision:
     """The vision model answering a prompt of text and media, the call bounded.
 
-    The images come decoded by `exar.ingest.visual`, as `exar.ingest.caption_assets`,
+    The images come decoded by `exar.ingest.media.visual`, as `exar.ingest.assets.caption_assets`,
     the image descriptions, and :class:`VisionParser` send them.
 
     Args:

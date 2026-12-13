@@ -6,8 +6,7 @@ from typing import Annotated, Any
 from chonkie import SlumberChunker
 from chonkie.genie import BaseGenie
 from exar.helpers import run_sync, to_thread
-from exar.ingest import annotate
-from exar.ingest.chunkers import overlap
+from exar.ingest.chunkers import annotate, overlap
 from exar.typing import Chunk
 from pydantic import BaseModel, Field
 

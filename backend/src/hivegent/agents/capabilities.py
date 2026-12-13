@@ -38,13 +38,8 @@ from dataclasses import dataclass, replace
 from typing import Self
 
 from exar.helpers import effect_of, get_name
-from exar.pydantic_ai import (
-    Render,
-    RunNote,
-    call_tool,
-    definition_action,
-    run_context,
-)
+from exar.pydantic_ai.notes import Render, RunNote
+from exar.pydantic_ai.tools import call_tool, definition_action, run_context
 from exar.typing import ToolResult
 from pydantic_ai.capabilities import AbstractCapability, Capability
 from pydantic_ai.tools import ToolDefinition
@@ -280,17 +275,17 @@ FEATURES: tuple[Feature, ...] = tuple(_FEATURES.values())
 PLUGIN_FEATURE_IDS = frozenset(_FEATURES.keys() - {feature.id for feature in _BUILT_IN})
 """The features the enabled plugins contribute."""
 
-TOOL_NAMES = frozenset(
-    merge(
-        "tool",
-        ((name, feature.id) for feature in _BUILT_IN for name in feature.tool_names),
-        lambda loaded: (
-            (get_name(tool), feature.id)
-            for feature in loaded.plugin.features
-            for tool in feature.tools
-        ),
-    )
+_TOOL_FEATURES = merge(
+    "tool",
+    ((name, feature) for feature in _BUILT_IN for name in feature.tool_names),
+    lambda loaded: (
+        (get_name(tool), _FEATURES[feature.id])
+        for feature in loaded.plugin.features
+        for tool in feature.tools
+    ),
 )
+
+TOOL_NAMES = frozenset(_TOOL_FEATURES)
 """Every agent tool any feature registers, none of them twice."""
 
 
@@ -504,18 +499,6 @@ def collect_tool_schemas() -> list[ToolSchema]:
     ]
 
 
-def _feature_of(name: str) -> Feature:
-    """The feature whose toolset holds the tool *name*.
-
-    Raises:
-        KeyError: If no tool named *name* is registered.
-    """
-    if feature := next((f for f in FEATURES if name in f.tool_names), None):
-        return feature
-
-    raise KeyError(name)
-
-
 async def invoke_agent_tool(
     name: str,
     args: Mapping[str, object],
@@ -527,7 +510,7 @@ async def invoke_agent_tool(
     """Validate ``args`` and run the tool *name* with ``deps`` as one agent turn would.
 
     Builds the tool's feature for a run over *deps* and calls it with
-    `exar.pydantic_ai.call_tool`, held through :data:`~.guards.DIRECT_CALL` to the
+    `exar.pydantic_ai.tools.call_tool`, held through :data:`~.guards.DIRECT_CALL` to the
     host policy of the run in an exar run of its own (``UserDeps.run_config``), so its
     ``prepare`` hook, its schema, its validator, its approval, and its timeout apply
     exactly as in a run, with errors raised rather than turned into retry prompts.
@@ -554,7 +537,7 @@ async def invoke_agent_tool(
     ctx = run_context(deps, usage_limits=turn_usage_limits)
 
     return await call_tool(
-        _feature_of(name).tools.build(ctx),
+        _TOOL_FEATURES[name].tools.build(ctx),
         name,
         args,
         ctx,

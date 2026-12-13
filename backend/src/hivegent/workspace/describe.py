@@ -1,7 +1,7 @@
 """Vision description envelope for images and videos.
 
 Each entry that carries a visual original gets a markdown projection from
-the aux vision model (`exar.ingest.caption`).
+the aux vision model (`exar.ingest.assets.caption`).
 Without a model, or when it fails or answers nothing, there is no description,
 so the caller writes no sidecar rather than one that only repeats the file name.
 """
@@ -10,7 +10,9 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 
 from exar.helpers import run_in_executor
-from exar.ingest import MAX_DIMENSION, MAX_FRAMES, caption, sample_video, visual
+from exar.ingest.assets import caption
+from exar.ingest.media import sample_video, visual
+from exar.ingest.model import MAX_DIMENSION, MAX_FRAMES
 
 from ..llm_config import aux_llm
 from ..media import ISOLATED
@@ -65,7 +67,7 @@ async def build_image_description(
 ) -> str | None:
     """Generate markdown describing an image, grounded in *contexts*, ``None`` without one.
 
-    The model is shown what `exar.ingest.visual` makes of it: frames sampled
+    The model is shown what `exar.ingest.media.visual` makes of it: frames sampled
     across the timeline of an animation, since vision models would otherwise
     see only the first frame, the first pages of a TIFF that fit the model's
     image cap, and any other image encoded anew in a format every model reads.

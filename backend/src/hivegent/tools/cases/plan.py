@@ -20,7 +20,7 @@ from exar.tools import as_tool
 
 from ..base import SearchPath
 from ..changeset import CommitChanges, changes_report
-from .casebase import CaseHost, CaseValue, open_listed
+from .casebase import CaseHost, CaseValue, open_case_base
 
 __all__ = ["case_changes"]
 
@@ -70,7 +70,7 @@ def case_changes(
     """
 
     async def resolve(path: str) -> Resolved[CaseValue]:
-        case_base, listing = await open_listed(paths, path, host)
+        case_base = await open_case_base(paths, path, host)
         source = case_base.config.source
 
         # A changeset writes text the user reviews as a diff.
@@ -82,9 +82,7 @@ def case_changes(
 
         async def write(changes: Changes[FileKey, CaseValue]) -> str:
             try:
-                changeset = await anyio.to_thread.run_sync(
-                    listing.changeset, case_base, changes
-                )
+                changeset = await anyio.to_thread.run_sync(case_base.changeset, changes)
             except Error as exc:
                 raise Retry(f"'{case_base.path}' refused the run: {exc}") from exc
 

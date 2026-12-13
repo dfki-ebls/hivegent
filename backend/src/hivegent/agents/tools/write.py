@@ -27,7 +27,7 @@ from itertools import compress
 
 from exar.errors import Retry
 from exar.memory.mounts import strip
-from exar.pydantic_ai import ToolOptions
+from exar.pydantic_ai.tools import ToolOptions
 from exar.typing import Decision, Tool
 from pydantic_ai import DeferredToolRequests, RunContext
 from pydantic_ai.exceptions import ApprovalRequired

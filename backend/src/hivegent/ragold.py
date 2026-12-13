@@ -23,7 +23,7 @@ from uuid import UUID, uuid5
 from zipfile import ZipFile
 
 import exar.eval
-from exar.pydantic_ai import decide
+from exar.pydantic_ai.decision import decide
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from pydantic import (

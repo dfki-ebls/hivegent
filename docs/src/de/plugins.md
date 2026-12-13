@@ -143,8 +143,8 @@ def plugin(host: Host) -> Plugin:
   Der MCP-Endpunkt bietet dieselben Tools nach denselben Regeln an und fragt dort den Nutzer des MCP-Clients.
 - Feature-Kennungen, Tool-Namen, Kennungen von Konvertern, Chunkern und Connectors sowie Skill-Namen müssen unter denen von Hivegent und aller aktivierten Plugins eindeutig sein, wählen Sie also unverwechselbare.
 - Lösen Sie `Retry` für eine Ablehnung aus, die das Modell beheben kann, die Nachricht erreicht es.
-- `Plugin` nimmt auch `converters` und `chunkers` nach Kennung an, je eine `Pipeline` mit Bezeichnung, Beschreibung und einer `build`-Funktion wie `exar.ingest.offloaded(MyParser)` für einen synchronen Parser oder Chunker von exar.
-  Ihre Optionen kommen aus `conversion.pipelines.<id>` und `chunking.pipelines.<id>`, die `configure` gegen die Felder der Komponente prüft, zusammen mit den Angaben des `exar.ingest.Host`, für die sie ein Feld hat, etwa `threads` oder `device`.
+- `Plugin` nimmt auch `converters` und `chunkers` nach Kennung an, je eine `Pipeline` mit Bezeichnung, Beschreibung und einer `build`-Funktion wie `exar.ingest.host.offloaded(MyParser)` für einen synchronen Parser oder Chunker von exar.
+  Ihre Optionen kommen aus `conversion.pipelines.<id>` und `chunking.pipelines.<id>`, die `configure` gegen die Felder der Komponente prüft, zusammen mit den Angaben des `exar.ingest.host.Host`, für die sie ein Feld hat, etwa `threads` oder `device`.
 - `skills` nennt schreibgeschützte Verzeichnisse globaler Skills auf der Festplatte als `Path`-Objekte, deren Ordner je eine `SKILL.md` enthalten, etwa `Path(__file__).parent / "skills"`, geprüft beim Laden des Plugins.
   Ein gleichnamiger globaler Skill aus dem `skills.dir` des Betreibers hat Vorrang.
 

@@ -104,7 +104,10 @@ async def test_a_read_tool_runs_as_the_agent_s_and_tmp_is_out_of_reach(
 
     assert {"grep", "read_document", "write_document"} <= names
     assert "apply_changes" not in names
-    assert "~/notes.md" in _text(result.content)
+    deps = await UserDeps(user=user, mode="interactive").with_roots()
+    direct = await invoke_agent_tool("grep", {"pattern": "needle"}, deps)
+    assert "~/notes.md" in direct.text
+    assert _text(result.content) == direct.text
 
 
 async def test_a_write_asks_then_applies_on_the_confirmed_retry(

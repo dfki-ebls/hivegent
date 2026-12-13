@@ -17,7 +17,7 @@ class LimitsSettings(Section):
     """Upload, collection, and decoder size/count limits.
 
     ``max_image_pixels`` raises Pillow's decompression-bomb threshold in every
-    pool worker (`exar.ingest.limit_worker`) and docling's own image
+    pool worker (`exar.ingest.executors.limit_worker`) and docling's own image
     bound, so large scans and images embedded in PDFs, Office documents, or
     web pages decode successfully; the value still guards against truly
     degenerate inputs.

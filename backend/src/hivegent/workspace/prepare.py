@@ -15,8 +15,9 @@ from urllib.parse import urlsplit
 import anyio.to_thread
 import logfire
 from exar.helpers import gather
-from exar.ingest import contexts as occurrences
-from exar.ingest import cut_short, drop_assets, group_assets, informative, relink
+from exar.ingest.assets import contexts as occurrences
+from exar.ingest.assets import drop_assets, group_assets, informative, relink
+from exar.ingest.parsers import PlainText, cut_short
 from exar.text import decode, replace_controls
 from exar.typing import Asset, Parsed, Parser
 from pydantic import ValidationError
@@ -89,7 +90,7 @@ def _is_external_ref(ref: str) -> bool:
 
 
 class ConversionCutShort(ChangeRefused):
-    """A conversion `exar.ingest.cut_short`, which fails for a retry, leaving what the entry converted to before stale."""
+    """A conversion `exar.ingest.parsers.cut_short`, which fails for a retry, leaving what the entry converted to before stale."""
 
 
 def _conversion_failed(reason: str) -> Localized[str]:
@@ -286,7 +287,7 @@ async def _prepare_video(
 
     The original is the entry's payload and the vision-generated markdown is
     its searchable projection.  Frames are sampled with OpenCV from a temp copy
-    of the source (see :func:`~exar.ingest.sample_video`), so the
+    of the source (see :func:`~exar.ingest.media.sample_video`), so the
     lock-free prepare never touches the live workspace entry.
     """
     if ctx is not None:
@@ -306,7 +307,12 @@ async def _prepare_video(
 
 
 def _prepare_plain_text_or_stub(
-    filepath: str, content: bytes, *, origin: EntryOrigin, converter: str | None
+    filepath: str,
+    content: bytes,
+    *,
+    origin: EntryOrigin,
+    parser: PlainText,
+    converter: str | None,
 ) -> _PreparedEntry:
     """Prepare AUTO input as plain text or a metadata-only binary stub.
 
@@ -319,9 +325,7 @@ def _prepare_plain_text_or_stub(
     generated_by: EntryGeneratedBy = "converter"
 
     try:
-        markdown = (
-            plain_text().parse_bytes(content, PurePosixPath(filepath).suffix).markdown
-        )
+        markdown = parser.parse_bytes(content, PurePosixPath(filepath).suffix).markdown
     except ValueError:
         entry_kind, generated_by = "binary_stub", "stub"
         mime = media_type(filepath) or "application/octet-stream"
@@ -467,7 +471,7 @@ async def _prepare_convertible(
     rest of the workspace and a failure mid-conversion leaves nothing behind.
 
     Raises:
-        ConversionCutShort: When the conversion was `exar.ingest.cut_short`.
+        ConversionCutShort: When the conversion was `exar.ingest.parsers.cut_short`.
         ChangeRefused: When an explicit pipeline failed.
     """
     if ctx is not None:
@@ -479,12 +483,15 @@ async def _prepare_convertible(
     if is_auto and resolve_auto_pipeline(basename) == PLAIN_TEXT:
         # Skip the converter's temp-file round trip: AUTO already falls back
         # to the same projection (or a stub) for anything it cannot decode.
+        parser = plain_text()
+
         return PreparedUpload(
             main=_prepare_plain_text_or_stub(
                 filepath,
                 content,
                 origin=origin,
-                converter=converter_fingerprint(plain_text()),
+                parser=parser,
+                converter=converter_fingerprint(parser),
             )
         )
 
@@ -511,7 +518,7 @@ async def _prepare_convertible(
             ) from exc
 
         main = _prepare_plain_text_or_stub(
-            filepath, content, origin=origin, converter=stamp
+            filepath, content, origin=origin, parser=plain_text(), converter=stamp
         )
 
         # Text the converter refused is still indexed, so only a stub is worth

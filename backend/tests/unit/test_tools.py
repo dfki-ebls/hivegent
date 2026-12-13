@@ -7,11 +7,12 @@ from pathlib import Path
 import anyio
 import pytest
 from exar.errors import Retry
-from exar.ingest import BINARY_MEDIA_TYPES
+from exar.ingest.model import BINARY_MEDIA_TYPES
 from exar.memory.mounts import Mount
 from exar.tools import BatchData, ItemFailure
 from exar.tools.batch import BatchShare, serve_batch
-from exar.tools.files import DocumentRange, DocumentRead, GrepMatch
+from exar.tools.files.engines import GrepMatch
+from exar.tools.files.read import DocumentRange, DocumentRead
 from exar.tools.media import BinaryRead
 from exar.typing import Tool, ToolResult
 from PIL import Image

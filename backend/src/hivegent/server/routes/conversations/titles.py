@@ -4,7 +4,7 @@ import logging
 from collections.abc import Iterable, Iterator, Sequence
 from itertools import islice
 
-from exar.tools.files import BLOCK_SEP
+from exar.tools.files.grep import BLOCK_SEP
 from fastapi import APIRouter, HTTPException
 from pydantic_ai.messages import ModelMessage, TextPart
 from starlette.requests import Request

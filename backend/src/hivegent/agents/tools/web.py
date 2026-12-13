@@ -12,16 +12,9 @@ import contextlib
 from collections.abc import Iterable, Iterator, Sequence
 from importlib.metadata import metadata
 
-from exar.tools.web import (
-    AnySearchBackend,
-    HostClient,
-    HostSession,
-    KnownUrls,
-    SearchBackend,
-    WebFetch,
-    WebResult,
-    WebSearch,
-)
+from exar.tools.web import HostClient, WebFetch, WebSearch
+from exar.tools.web.backends import AnySearchBackend, SearchBackend
+from exar.tools.web.session import HostSession, KnownUrls, WebResult
 from exar.typing import Tool
 from pydantic import TypeAdapter, ValidationError
 from pydantic_ai import RunContext

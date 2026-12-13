@@ -6,7 +6,7 @@ import openpyxl
 import pytest
 from exar.errors import Retry
 from exar.tools import BatchData, ItemFailure
-from exar.tools.table import TableResult
+from exar.tools.table.result import TableResult
 from exar.typing import Tool, ToolResult
 
 from hivegent.agents.tools.explore import query_table

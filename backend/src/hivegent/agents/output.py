@@ -9,7 +9,7 @@ which is what the Vercel stream sends and the conversation stores.
 from dataclasses import replace
 from typing import Any, override
 
-from exar.pydantic_ai import as_return
+from exar.pydantic_ai.tools import as_return
 from pydantic import PrivateAttr
 from pydantic_ai.messages import ToolReturn
 from pydantic_ai.ui.vercel_ai.response_types import DataChunk

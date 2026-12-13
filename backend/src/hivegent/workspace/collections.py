@@ -14,14 +14,13 @@ import stat
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import groupby
 from pathlib import Path
 from typing import Self
 
-import anyio
+import anyio.from_thread
 import anyio.to_thread
 from exar.helpers import gather
 from exar.text import NOT_TEXT_REASON, decode
@@ -174,16 +173,18 @@ def _validate_zip_entries(archive: zipfile.ZipFile) -> None:
     """
     file_count = 0
     total_uncompressed = 0
+    limits = model_settings.limits
+
     for info in archive.infolist():
         if info.is_dir():
             continue
+
         file_count += 1
-        if file_count > model_settings.limits.max_collection_files:
+
+        if file_count > limits.max_collection_files:
             raise ChangeRefused(
                 status_code=413,
-                detail=_too_many_files(
-                    file_count, model_settings.limits.max_collection_files
-                ).current,
+                detail=_too_many_files(file_count, limits.max_collection_files).current,
             )
 
         if not _is_regular(info):
@@ -200,22 +201,22 @@ def _validate_zip_entries(archive: zipfile.ZipFile) -> None:
                 detail=_unsafe_path(info.filename, str(exc)).current,
             ) from exc
 
-        if info.file_size > model_settings.limits.max_file_size_bytes:
+        if info.file_size > limits.max_file_size_bytes:
             raise ChangeRefused(
                 status_code=413,
                 detail=_member_too_large(
                     info.filename,
                     info.file_size,
-                    model_settings.limits.max_file_size_bytes,
+                    limits.max_file_size_bytes,
                 ).current,
             )
+
         total_uncompressed += info.file_size
-        if total_uncompressed > model_settings.limits.max_collection_size_bytes:
+
+        if total_uncompressed > limits.max_collection_size_bytes:
             raise ChangeRefused(
                 status_code=413,
-                detail=_collection_too_large(
-                    model_settings.limits.max_collection_size_bytes
-                ).current,
+                detail=_collection_too_large(limits.max_collection_size_bytes).current,
             )
 
 
@@ -263,23 +264,22 @@ class _PlannedFile:
         )
 
 
-def _content_relative_paths(root: Path) -> list[str]:
+def _content_relative_paths(root: Path) -> frozenset[str]:
     """Return every content file under *root* as a workspace-relative path.
 
     OS-generated metadata (``.DS_Store``, ``__MACOSX``, AppleDouble forks) rides
     along with directory uploads but is never user content, so it is dropped
     here rather than reaching the converter and failing as an unsupported binary.
     """
-    paths: list[str] = []
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root).as_posix()
+    files = (
+        path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()
+    )
 
-        # Junk is never collection content, since it is not a document.
-        if not is_ignorable_path(rel):
-            paths.append(rel)
-    return paths
+    return frozenset(
+        path
+        for path in files
+        if not is_ignorable_path(path) and Part.of(path).kind not in CASE_BASE_KINDS
+    )
 
 
 def _read_markdown(
@@ -316,19 +316,19 @@ class _PlannedUpload:
     content: bytes | None = None
     original: _PlannedFile | None = None
 
-    @property
-    def members(self) -> tuple[_PlannedFile, ...]:
-        """The archive members this upload accounts for."""
-        return (self.entry,) if self.original is None else (self.entry, self.original)
+    def read(self, root: Path) -> tuple[bytes, tuple[str, bytes] | None, datetime]:
+        """Read the entry, its optional original and their latest modification time."""
+        path = root / self.entry.relative_path
+        content = path.read_bytes() if self.content is None else self.content
+        newest = path.stat().st_mtime
+        companion = None
 
-    def modified_at(self, extract_root: Path) -> datetime:
-        """When the newest of its members, extracted under *extract_root*, changed."""
-        newest = max(
-            (extract_root / member.relative_path).stat().st_mtime
-            for member in self.members
-        )
+        if self.original is not None:
+            original = root / self.original.relative_path
+            companion = self.original.safe, original.read_bytes()
+            newest = max(newest, original.stat().st_mtime)
 
-        return datetime.fromtimestamp(newest, UTC)
+        return content, companion, datetime.fromtimestamp(newest, UTC)
 
 
 @dataclass(slots=True, frozen=True)
@@ -343,18 +343,11 @@ class _CollectionPlan:
 
     uploads: tuple[_PlannedUpload, ...]
     dropped: tuple[FailedFile, ...]
-
-    @property
-    def total(self) -> int:
-        """The number of archive members the plan accounts for."""
-        return sum(len(upload.members) for upload in self.uploads) + len(self.dropped)
+    total: int
 
 
-async def _plan_collection(
-    workspace_dir: Path,
-    extract_root: Path,
-    relative_paths: Sequence[str],
-    dest_dir: str,
+def _plan_collection(
+    workspace_dir: Path, extract_root: Path, dest_dir: str
 ) -> _CollectionPlan:
     """Resolve every archive member's workspace identity and its role.
 
@@ -364,7 +357,7 @@ async def _plan_collection(
     never depend on the archive's own file order (a ``.docx`` original sorts
     before its ``.md`` description, but must not claim the entry).
     """
-    collection_set = frozenset(relative_paths)
+    relative_paths = _content_relative_paths(extract_root)
     planned = sorted(
         (_PlannedFile.from_relative(rp, dest_dir) for rp in relative_paths),
         key=lambda p: (p.stem, not p.is_markdown, p.relative_path),
@@ -377,49 +370,38 @@ async def _plan_collection(
         dropped.append(_record_failure(planned_file.relative_path, reason))
 
     for _, grouped in groupby(planned, key=lambda p: p.stem):
+        anyio.from_thread.check_cancelled()
         members = list(grouped)
+
         if entry_exists(workspace_dir, members[0].safe):
             for member in members:
                 drop(member, _REASON_EXISTS)
+
             continue
 
-        markdown: tuple[_PlannedFile, bytes] | None = None
-        originals: list[_PlannedFile] = []
+        markdown: _PlannedFile | None = None
+        original: _PlannedFile | None = None
+        content: bytes | None = None
+
         for member in members:
-            if not member.is_markdown:
-                originals.append(member)
-                continue
-            if markdown is not None:
+            if member.is_markdown and markdown is None:
+                content = _read_markdown(extract_root, member, relative_paths)
+
+                if content is None:
+                    drop(member, _REASON_UNREADABLE_MD)
+                else:
+                    markdown = member
+            elif not member.is_markdown and original is None:
+                original = member
+            else:
                 drop(member, _REASON_NAME_CONFLICT)
-                continue
-            content = await anyio.to_thread.run_sync(
-                _read_markdown, extract_root, member, collection_set
-            )
-            if content is None:
-                drop(member, _REASON_UNREADABLE_MD)
-                continue
-            markdown = member, content
 
         if markdown is not None:
-            markdown_file, content = markdown
-            uploads.append(
-                _PlannedUpload(
-                    entry=markdown_file,
-                    content=content,
-                    original=originals[0] if originals else None,
-                )
-            )
-            extras = originals[1:]
-        elif originals:
-            uploads.append(_PlannedUpload(entry=originals[0]))
-            extras = originals[1:]
-        else:
-            extras = []
+            uploads.append(_PlannedUpload(markdown, content, original))
+        elif original is not None:
+            uploads.append(_PlannedUpload(original))
 
-        for extra in extras:
-            drop(extra, _REASON_NAME_CONFLICT)
-
-    return _CollectionPlan(uploads=tuple(uploads), dropped=tuple(dropped))
+    return _CollectionPlan(tuple(uploads), tuple(dropped), len(relative_paths))
 
 
 def _extract(archive_path: Path, root: Path) -> None:
@@ -440,9 +422,13 @@ class _Tally:
     """What a collection import landed and refused so far."""
 
     failed: list[FailedFile]
-    completed: int
     markdown: int = 0
     converted: int = 0
+
+    @property
+    def completed(self) -> int:
+        """Every member is either a description, an attachment or a failure."""
+        return self.markdown + self.converted + len(self.failed)
 
 
 async def process_collection(
@@ -466,7 +452,7 @@ async def process_collection(
     the other.  The cbrkit companions of a case base, its sidecar included, are
     never imported.
     """
-    validate_collection_archive(archive_path)
+    await anyio.to_thread.run_sync(validate_collection_archive, archive_path)
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         extract_root = Path(tmp_dir)
@@ -480,18 +466,11 @@ async def process_collection(
                     status_code=400, detail=_extract_failed(str(exc)).current
                 ) from exc
 
-            plan = await _plan_collection(
-                store.path,
-                extract_root,
-                [
-                    path
-                    for path in _content_relative_paths(extract_root)
-                    if Part.of(path).kind not in CASE_BASE_KINDS
-                ],
-                dest_dir,
+            plan = await anyio.to_thread.run_sync(
+                _plan_collection, store.path, extract_root, dest_dir
             )
 
-        tally = _Tally(list(plan.dropped), len(plan.dropped))
+        tally = _Tally(list(plan.dropped))
 
         async def _run_upload(planned: _PlannedUpload) -> None:
             # Failures are recorded, not raised, so one bad file never aborts the
@@ -500,30 +479,16 @@ async def process_collection(
 
             try:
                 async with manager.document():
-                    content_bytes = planned.content
-
-                    if content_bytes is None:
-                        content_bytes = await anyio.to_thread.run_sync(
-                            (extract_root / p.relative_path).read_bytes
-                        )
-
-                    companion = (
-                        None
-                        if original is None
-                        else (
-                            original.safe,
-                            await anyio.to_thread.run_sync(
-                                (extract_root / original.relative_path).read_bytes
-                            ),
-                        )
+                    content, companion, modified_at = await anyio.to_thread.run_sync(
+                        planned.read, extract_root
                     )
                     await upload(
                         store,
                         p.safe,
-                        content_bytes,
+                        content,
                         origin="collection",
                         companion=companion,
-                        modified_at=planned.modified_at(extract_root),
+                        modified_at=modified_at,
                     )
             except Exception as exc:  # noqa: BLE001
                 tally.failed.append(
@@ -543,7 +508,6 @@ async def process_collection(
                 if original is not None:
                     tally.converted += 1
 
-            tally.completed += len(planned.members)
             ctx.set_progress(tally.completed, plan.total)
 
         # Seed the counter (drops already included) before the first conversion

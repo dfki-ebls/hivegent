@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from exar.errors import Retry
 from exar.helpers import get_name
-from exar.pydantic_ai import ToolOptions
+from exar.pydantic_ai.tools import ToolOptions
 from exar.typing import Tool
 from pydantic_ai import DeferredToolRequests, RunContext
 from pydantic_ai.exceptions import ApprovalRequired, ModelRetry

@@ -42,7 +42,7 @@ Without Nix, the devcontainer in `.devcontainer` provides the toolchain and read
 
 ### Later
 
-- Adopt the `CodeMode` capability of pydantic-ai-harness for `run_python`, and its `RepairToolArguments` where it covers `exar.pydantic_ai.LenientArguments`.
+- Adopt the `CodeMode` capability of pydantic-ai-harness for `run_python`, and its `RepairToolArguments` where it covers `exar.pydantic_ai.guards.LenientArguments`.
 - Cache the function schemas of toolsets if their generation of about 30 ms per run shows in traces.
 - Subagents that outlive their turn, which need a `DelegationTasks` owner of pydantic-ai-harness kept across turns and a place to render their later turns.
 - Withhold subagents per request, and bound the total cost of a turn also where models report no cost.

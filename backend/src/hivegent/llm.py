@@ -9,7 +9,8 @@ from typing import Any
 import anyio
 import httpx2
 from exar.agents import call
-from exar.pydantic_ai import PydanticAiAgent, decide, judge
+from exar.pydantic_ai import PydanticAiAgent
+from exar.pydantic_ai.decision import decide, judge
 from exar.typing import Decide, Judge
 from openai import DEFAULT_MAX_RETRIES, AsyncOpenAI
 from pydantic_ai import Agent, UserContent

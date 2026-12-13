@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from cbrkit.system import CaseBaseCache
-from exar.pydantic_ai import Generation
+from exar.pydantic_ai.generation import Generation
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 

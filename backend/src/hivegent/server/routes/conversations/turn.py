@@ -9,7 +9,7 @@ from itertools import chain
 from typing import Any
 from uuid import uuid4
 
-from exar.pydantic_ai import traced_events
+from exar.pydantic_ai.agent import traced_events
 from exar.pydantic_ai.compaction import place_compactions
 from fastapi import APIRouter, HTTPException, status
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolApproved
@@ -437,7 +437,9 @@ async def _prepare_turn(
         for call_id, answer in deferred.approvals.items():
             audit(
                 "approval",
-                "allow" if answer is True or isinstance(answer, ToolApproved) else "deny",
+                "allow"
+                if answer is True or isinstance(answer, ToolApproved)
+                else "deny",
                 surface="agent",
                 principal=user.kind,
                 operation="tool",

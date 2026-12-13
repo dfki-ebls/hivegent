@@ -5,8 +5,8 @@ from dataclasses import asdict
 from typing import Annotated
 
 import pytest
-from exar.pydantic_ai import ToolOptions, from_return
 from exar.pydantic_ai.guards import LenientArguments
+from exar.pydantic_ai.tools import ToolOptions, from_return
 from exar.tools import effect
 from exar.tools.batch import batch_field
 from exar.typing import ToolResult
