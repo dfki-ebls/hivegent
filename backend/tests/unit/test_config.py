@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from hivegent.config import (
     Settings,
@@ -14,6 +15,7 @@ from hivegent.config import (
     sanitize_group_id,
     sanitize_user_id,
 )
+from hivegent.config.infra import NetworkSettings
 from hivegent.config.llm import LlmSettings
 from hivegent.config.models import CONFIG_FILE_ENV_VAR
 from hivegent.config.observability import TransparencySettings
@@ -260,6 +262,39 @@ def test_the_issuer_is_https_unless_on_a_loopback_host(
     else:
         with pytest.raises(ValueError, match="loopback"):
             _ = AuthSettings.model_validate({"issuer": issuer})
+
+
+@pytest.mark.parametrize("host", ["*.example.com", "llm:80", "", "bad host", "-llm"])
+def test_operator_hosts_must_be_exact(host: str) -> None:
+    with pytest.raises(ValidationError):
+        _ = SecuritySettings.model_validate({"operator_direct_hosts": [host]})
+
+    with pytest.raises(ValidationError):
+        _ = NetworkSettings.model_validate({"unix_sockets": {host: "/run/llm.sock"}})
+
+
+def test_a_confined_backend_refuses_unrouted_operator_hosts(load: Load) -> None:
+    toml = """
+    [security]
+    operator_direct_hosts = ["auth"]
+    operator_proxy_hosts = %s
+
+    [auth]
+    issuer = "http://auth.localhost:8081/"
+    """
+
+    with pytest.raises(ValueError, match=r"reaches auth\.localhost"):
+        _ = load(toml % "[]")
+
+    _ = load(toml % '["auth.localhost"]')
+
+
+def test_operator_hosts_use_the_ascii_spelling_of_origins() -> None:
+    settings = SecuritySettings.model_validate(
+        {"operator_direct_hosts": ["Bücher.Test"]}
+    )
+
+    assert settings.operator_direct_hosts == ["xn--bcher-kva.test"]
 
 
 def test_web_hosts_require_the_egress_proxy() -> None:

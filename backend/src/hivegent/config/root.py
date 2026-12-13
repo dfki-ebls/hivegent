@@ -7,11 +7,13 @@ from typing import Self
 from pydantic import model_validator
 from pydantic_settings import SettingsConfigDict
 
+from ..security import origin
 from .common import CatalogId
 from .compute import IsolationSettings, JobSettings
 from .infra import DatabaseSettings
 from .integrations import (
     ApiSettings,
+    HttpMcpServer,
     McpServer,
     McpSettings,
     RagoldSettings,
@@ -90,6 +92,34 @@ class Settings(ModelSettings):
         if unknown:
             raise ValueError(
                 f"Unknown settings in the environment: {', '.join(unknown)}"
+            )
+
+        return self
+
+    @model_validator(mode="after")
+    def _check_operator_hosts(self) -> Self:
+        """Refuse an operator endpoint that no route of a confined backend reaches."""
+        servers = [
+            server
+            for server in self.mcp_servers.values()
+            if isinstance(server, HttpMcpServer)
+        ]
+        urls = [
+            self.auth.issuer,
+            self.tools.search_url,
+            *(provider.base_url for provider in self.llm.providers.values()),
+            *(api.url for api in self.apis.values()),
+            *(server.url for server in servers),
+            *(server.oauth.issuer for server in servers if server.oauth),
+            *(str(source.url) for source in self.sources.values() if source.url),
+        ]
+        hosts = [origin(url)[1] for url in urls if url]
+        hosts += [host for source in self.sources.values() for host in source.hosts]
+
+        if missing := self.operator_routes().unreachable(hosts):
+            raise ValueError(
+                f"No operator route reaches {', '.join(missing)}, "
+                "add it to security.operator_direct_hosts or security.operator_proxy_hosts"
             )
 
         return self

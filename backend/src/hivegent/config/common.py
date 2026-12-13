@@ -2,6 +2,7 @@
 
 from typing import Annotated
 
+import httpx2
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -19,6 +20,7 @@ __all__ = [
     "API_VERSION",
     "MCP_PATH",
     "CatalogId",
+    "ExactHost",
     "HttpOperatorUrl",
     "HttpsOperatorUrl",
     "ProviderEndpoint",
@@ -83,6 +85,31 @@ def _secure_url(url: OperatorUrl) -> OperatorUrl:
 
 type HttpsOperatorUrl = Annotated[HttpOperatorUrl, AfterValidator(_secure_url)]
 """An operator endpoint served over https, or over http on a loopback host."""
+
+
+def _exact_host(value: str) -> str:
+    """The ASCII spelling :func:`origin` gives the hostname *value*, refusing patterns and ports.
+
+    >>> _exact_host("Bücher.Test")
+    'xn--bcher-kva.test'
+    """
+    try:
+        host = httpx2.URL(host=value).raw_host.decode("ascii")
+    except httpx2.InvalidURL as exc:
+        raise ValueError(str(exc)) from exc
+
+    for label in host.split("."):
+        if not label.replace("-", "").replace("_", "").isalnum() or "-" in (
+            label[0],
+            label[-1],
+        ):
+            raise ValueError(f"{value!r} is not an exact hostname")
+
+    return host
+
+
+type ExactHost = Annotated[str, AfterValidator(_exact_host)]
+"""An exact hostname in the ASCII spelling of operator origins, without a wildcard or port."""
 
 
 type CatalogId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]*$")]

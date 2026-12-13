@@ -2,10 +2,9 @@
 
 Shared clients are opened by the FastAPI lifespan and re-used by outbound
 callers so connection pooling pays for itself.
-The web client uses the SSRF-safe egress proxy, and exists only with one
-configured, while a trusted client
-connects directly, or through the operator's proxy if one is set, to the
-origins of operator URLs from the settings and no other, reaching the hosts in ``network.unix_sockets`` over their unix socket.
+The web client requires the egress proxy.
+Operator clients check the origin of each request,
+and connect by the operator routes of the settings.
 Pooling the web client is what keeps a research turn from paying a fresh
 CONNECT and TLS handshake per tool call.
 """
@@ -38,7 +37,7 @@ __all__ = [
 
 @dataclass(slots=True, frozen=True)
 class _Clients:
-    """The web client, none without a proxy, and the direct clients opened on demand per set of operator URLs."""
+    """The optional web client and the operator clients opened on demand."""
 
     timeout: httpx2.Timeout
     web: httpx2.AsyncClient | None
@@ -96,10 +95,10 @@ def create_trusted_http_client(
     timeout: httpx2.Timeout,
     discovered: Callable[[], Collection[Origin]] = frozenset,
 ) -> httpx2.AsyncClient:
-    """Create a direct client confined to the origins of the operator's *urls*.
+    """Create a client confined to the origins of the operator's *urls*.
 
-    It reaches the hosts in ``network.unix_sockets`` over their socket, and
-    refuses every request to another origin, so a caller can only reach what
+    It connects by the operator routes of the settings,
+    and refuses every request to another origin, so a caller can only reach what
     the operator configured, plus the *discovered* origins of the endpoints a
     document fetched from them names.  Its owner closes it, unlike a pooled one.
     """
@@ -110,11 +109,7 @@ def create_trusted_http_client(
         urls,
         timeout=timeout,
         headers={"User-Agent": get_user_agent()},
-        unix_sockets={
-            host: str(path)
-            for host, path in model_settings.network.unix_sockets.items()
-        },
-        proxy_url=model_settings.security.operator_proxy_url,
+        routes=model_settings.operator_routes(),
         discovered=discovered,
     )
 

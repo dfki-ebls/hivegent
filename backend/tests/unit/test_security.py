@@ -1,5 +1,8 @@
 """Tests for SSRF-sensitive networking helpers and auth guards."""
 
+from collections.abc import Callable
+from pathlib import Path
+
 import httpcore2
 import httpx2
 import pytest
@@ -13,8 +16,10 @@ from hivegent.config import model_settings
 from hivegent.config.llm import LlmModelSettings, LlmSettings
 from hivegent.llm_config import aux_llm, chat_llm
 from hivegent.security import (
+    OperatorRoutes,
     OperatorUrl,
     UrlPolicy,
+    create_confined_client,
     create_operator_client,
     create_safe_async_client,
 )
@@ -66,7 +71,7 @@ async def test_operator_client_keeps_no_cookies() -> None:
         [OperatorUrl("https://crm.test/mcp")],
         timeout=httpx2.Timeout(1),
         headers={},
-        unix_sockets={},
+        routes=OperatorRoutes(),
     )
     client._transport = httpx2.MockTransport(handler)
 
@@ -76,22 +81,46 @@ async def test_operator_client_keeps_no_cookies() -> None:
     assert seen == [None, None]
 
 
-def test_operator_client_connects_through_the_operator_proxy() -> None:
-    """A proxy URL carries the requests to other hosts, unix sockets stay direct."""
-    client = create_operator_client(
-        [OperatorUrl("https://llm.test/v1")],
-        timeout=httpx2.Timeout(1),
-        headers={},
-        unix_sockets={"llm.test": "/run/llm.sock"},
-        proxy_url="http://proxy.test:4750",
-    )
-    proxied = client._transport_for_url(httpx2.URL("https://other.test/"))
-    direct = client._transport_for_url(httpx2.URL("https://llm.test/v1"))
+ROUTES = OperatorRoutes(
+    proxy_url="http://proxy.test:4750",
+    direct_hosts=frozenset({"auth.localhost", "llm.test"}),
+    unix_sockets={"llm.test": Path("/run/llm.sock")},
+)
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        lambda: create_operator_client(
+            [
+                OperatorUrl("https://llm.test/v1"),
+                OperatorUrl("http://auth.localhost:8081/"),
+                OperatorUrl("https://other.auth.localhost/"),
+            ],
+            timeout=httpx2.Timeout(1),
+            headers={},
+            routes=ROUTES,
+        ),
+        lambda: create_confined_client(
+            policy=UrlPolicy(allow_hosts=("*",)), timeout=1, auth=None, routes=ROUTES
+        ),
+    ],
+)
+def test_operator_clients_route_by_exact_host(
+    create: Callable[[], httpx2.AsyncClient],
+) -> None:
+    """Only exact hosts bypass the proxy, and unix sockets take priority."""
+    client = create()
+    proxied = client._transport_for_url(httpx2.URL("https://other.auth.localhost/"))
+    direct = client._transport_for_url(httpx2.URL("http://auth.localhost:8081/"))
+    socket = client._transport_for_url(httpx2.URL("https://llm.test/v1"))
 
     assert isinstance(proxied, httpx2.AsyncHTTPTransport)
     assert isinstance(proxied._pool, httpcore2.AsyncHTTPProxy)
-    assert isinstance(direct, httpx2.AsyncHTTPTransport)
-    assert not isinstance(direct._pool, httpcore2.AsyncHTTPProxy)
+    assert direct is client._transport
+    assert isinstance(socket, httpx2.AsyncHTTPTransport)
+    assert socket is not direct
+    assert not isinstance(socket._pool, httpcore2.AsyncHTTPProxy)
 
 
 @pytest.fixture()

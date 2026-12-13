@@ -146,7 +146,10 @@ The shared tool gate also withholds tools flagged `seeing` (`read_binary_documen
 
 ### Operator endpoints are typed
 
-Every endpoint the operator configures is an `security.OperatorUrl`, which only the settings mint, as an AST test holds (`test_egress`), and a direct client (`http_client.get_trusted_http_client`) is opened only for such URLs and refuses every request to another origin, so neither a library nor a plugin reaches a host the operator did not name over it.
+Only the settings create `security.OperatorUrl` values, as enforced by `test_egress`.
+The operator clients of endpoints (`http_client.get_trusted_http_client`) and sources check each request and connect by `security.OperatorRoutes`, which `ModelSettings.operator_routes` builds.
+A host of `network.unix_sockets` uses its socket, an exact name in `security.operator_direct_hosts` connects over TCP, and any other host uses `security.operator_proxy_url` when configured.
+A confined deployment lists the hosts its proxy forwards in `security.operator_proxy_hosts`, and the boot refuses an operator host that no route reaches.
 The same test keeps every HTTPX client in `http_client` and `security`, so none honours proxy variables or reaches a unix socket by accident, and a plugin gets the policy-checked web client.
 
 ### Unknown settings stop the boot
@@ -890,7 +893,8 @@ FastMCP's own `StdioMCPServer` and `RemoteMCPServer` are not reused, since they 
 Secrets come from credential files (`hivegent.MCP_SERVERS__<ID>__SECRET_HEADERS__<NAME>`, `...__OAUTH__CLIENT_SECRET`, `...__SECRET_ENV__<NAME>`), while plain `headers` and `env` sit in the configuration, so no request, user, or group can add a server or reach its secrets.
 The id is a `CatalogId`, so it holds no underscore and `<id>_` prefixes exactly that server's tools, and `check_tool_settings` refuses an id prefixing a built-in tool, so no two tools of a run share a name.
 `tools.disabled` accepts any name a configured id prefixes, so a switch stays valid while its server is down.
-Over HTTP only Streamable HTTP is spoken, an SSE URL is refused at boot, and the URL is an operator endpoint reached directly by a client confined to its origin, its OAuth issuer's, and the origins of the endpoints the issuer's own discovery metadata names once the flow fetched it, not through the egress proxy.
+The server accepts Streamable HTTP and rejects SSE URLs at startup.
+The operator client can reach the MCP server, its OAuth issuer and the endpoint origins listed by that issuer's discovery document.
 The headers reach the server alone, never the issuer.
 A `stdio` server is a subprocess of the backend, started and ended with its connection (`StdioTransport` without `keep_alive`, so a restart after a failure spawns a fresh one), whose environment is the MCP client's minimal base (`PATH`, `HOME`, and a few more) plus the configured `env` and `secret_env`, never the service's own, which holds its secrets.
 It runs with the backend's privileges and outside the egress confinement of the HTTP clients, which is why only an operator can declare one, and `forward_user` does not apply to it.

@@ -136,8 +136,15 @@ async def test_fetching_prepares_each_local_installed_pipeline_with_its_options(
     assert prepared == [{"size": 512}]
 
 
-def test_the_ocr_model_is_served_by_its_provider(configure: Configure) -> None:
+@pytest.mark.parametrize("direct", [True, False])
+def test_the_ocr_model_is_served_by_its_provider(
+    configure: Configure, direct: bool
+) -> None:
     configure(
+        security={
+            "operator_proxy_url": "http://operator:4750",
+            "operator_direct_hosts": ["xn--bcher-kva.test"] if direct else [],
+        },
         conversion={
             "ocr": OcrSettings(
                 model=RemoteOcrSettings(
@@ -149,7 +156,7 @@ def test_the_ocr_model_is_served_by_its_provider(configure: Configure) -> None:
             "providers": {
                 "gpu": LlmProviderSettings.model_validate(
                     {
-                        "base_url": "https://gpu.test/v1",
+                        "base_url": "https://bücher.test/v1",
                         "inference_provider": "vllm",
                         "api_key": SecretStr("k"),
                     }
@@ -160,8 +167,9 @@ def test_the_ocr_model_is_served_by_its_provider(configure: Configure) -> None:
     remote = pipelines._remote_ocr()
 
     assert remote is not None
+    assert remote.proxy == (None if direct else "http://operator:4750")
     assert (remote.base_url, remote.model, remote.api_key) == (
-        "https://gpu.test/v1",
+        "https://bücher.test/v1",
         "ocr",
         "k",
     )

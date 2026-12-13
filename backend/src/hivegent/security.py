@@ -7,10 +7,11 @@ connection, which closes the DNS-rebinding window without a custom HTTP
 transport.
 """
 
-from collections.abc import Awaitable, Callable, Collection, Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field
 from http.cookiejar import DefaultCookiePolicy
 from ipaddress import ip_address
+from pathlib import Path
 from types import MappingProxyType
 from typing import NewType
 from urllib.parse import urlsplit
@@ -20,11 +21,11 @@ import httpx2
 from .shared.l10n import Localized
 
 __all__ = [
+    "OperatorRoutes",
     "OperatorUrl",
     "Origin",
     "UnsafeUrlError",
     "UrlPolicy",
-    "create_blocking_client",
     "create_confined_client",
     "create_operator_client",
     "create_safe_async_client",
@@ -35,12 +36,12 @@ __all__ = [
 OperatorUrl = NewType("OperatorUrl", str)
 """An endpoint the operator configured, built only by the settings.
 
-Only such a URL opens a direct client (:func:`create_operator_client`), which
+Only such a URL opens an operator client (:func:`create_operator_client`), which
 an AST test keeps from being minted anywhere else.
 """
 
 type Origin = tuple[str, str, int]
-"""The scheme, host, and port of a URL, which a direct client is confined to."""
+"""The scheme, host, and port of a URL, which an operator client is confined to."""
 
 _DEFAULT_PORTS = MappingProxyType({"http": 80, "https": 443})
 
@@ -146,7 +147,7 @@ def _check_url_shape(url: httpx2.URL) -> str:
 
 
 def origin(url: str | httpx2.URL) -> Origin:
-    """The origin of an http or https *url*, its port spelled out.
+    """The origin of an http or https *url*, with its ASCII host and explicit port.
 
     >>> origin("https://idp.example/realms/x")
     ('https', 'idp.example', 443)
@@ -155,10 +156,14 @@ def origin(url: str | httpx2.URL) -> Origin:
         UnsafeUrlError: For another scheme, credentials, or no host.
     """
     parsed = httpx2.URL(url)
-    host = _check_url_shape(parsed)
+    _ = _check_url_shape(parsed)
     scheme = parsed.scheme.lower()
 
-    return scheme, host, parsed.port or _DEFAULT_PORTS[scheme]
+    return (
+        scheme,
+        parsed.raw_host.decode("ascii"),
+        parsed.port or _DEFAULT_PORTS[scheme],
+    )
 
 
 def is_loopback(url: str, *, subdomains: bool = False) -> bool:
@@ -232,39 +237,74 @@ def _confining(
     return check_request
 
 
+@dataclass(slots=True, frozen=True)
+class OperatorRoutes:
+    """How operator clients reach a host, keyed by the exact ASCII host of :func:`origin`.
+
+    A host of *unix_sockets* is reached over its socket,
+    one of *direct_hosts* over TCP, and any other through *proxy_url*,
+    or directly without one.
+    *proxy_hosts* are the hosts the proxy forwards, None when unknown.
+    """
+
+    proxy_url: str | None = None
+    direct_hosts: frozenset[str] = frozenset()
+    unix_sockets: Mapping[str, Path] = field(default_factory=dict)
+    proxy_hosts: frozenset[str] | None = None
+
+    def unreachable(self, hosts: Iterable[str]) -> list[str]:
+        """The *hosts* no route reaches, none while the proxy's hosts are unknown."""
+        if self.proxy_hosts is None:
+            return []
+
+        return sorted(
+            set(hosts) - self.unix_sockets.keys() - self.direct_hosts - self.proxy_hosts
+        )
+
+    def proxy_for(self, host: str) -> str | None:
+        """The proxy a connection to *host* passes through, if any."""
+        if host in self.unix_sockets or host in self.direct_hosts:
+            return None
+
+        return self.proxy_url
+
+    def mounts(self) -> dict[str, httpx2.AsyncBaseTransport | None]:
+        """The HTTPX mounts bypassing the proxy, where None selects the client's direct transport."""
+        return {
+            **{f"all://{host}": None for host in self.direct_hosts},
+            **{
+                f"all://{host}": httpx2.AsyncHTTPTransport(uds=str(path))
+                for host, path in self.unix_sockets.items()
+            },
+        }
+
+
 def create_operator_client(
     urls: Collection[OperatorUrl],
     *,
     timeout: httpx2.Timeout,
     headers: Mapping[str, str],
-    unix_sockets: Mapping[str, str],
-    proxy_url: str | None = None,
+    routes: OperatorRoutes,
     discovered: Callable[[], Collection[Origin]] = frozenset,
 ) -> httpx2.AsyncClient:
     """Create a client confined to the origins of the operator's *urls*.
 
-    It connects directly or through the operator's *proxy_url*, ignores proxy
-    variables, and follows no redirect, and a host of *unix_sockets* is
-    reached over its socket instead.  *discovered* adds the
-    origins a document fetched from those origins names, read on every request.
+    It connects by *routes*, ignores proxy variables, and follows no redirect.
+    *discovered* adds the origins a document fetched from those origins names,
+    read on every request.
     The client is shared across callers, so it keeps no cookies and a session
     one caller opened can never be inherited by another.
     """
     origins = frozenset(map(origin, urls))
-    mounts: dict[str, httpx2.AsyncBaseTransport | None] = {
-        f"all://{host}": httpx2.AsyncHTTPTransport(uds=path)
-        for host, path in unix_sockets.items()
-        if any(host == allowed for _, allowed, _ in origins)
-    }
 
     return _cookieless(
         httpx2.AsyncClient(
             timeout=timeout,
             headers=headers,
-            proxy=proxy_url,
+            proxy=routes.proxy_url,
             trust_env=False,
             follow_redirects=False,
-            mounts=mounts,
+            mounts=routes.mounts(),
             event_hooks={"request": [_confining(origins, discovered)]},
         )
     )
@@ -277,35 +317,23 @@ def _cookieless(client: httpx2.AsyncClient) -> httpx2.AsyncClient:
     return client
 
 
-def create_blocking_client(
-    *, proxy_url: str | None, timeout: httpx2.Timeout | float | None
-) -> httpx2.Client:
-    """Create a blocking client for an operator endpoint read while the app is built.
-
-    It connects directly or through the operator's *proxy_url*, ignores proxy
-    variables, and follows no redirect.
-    """
-    return httpx2.Client(
-        proxy=proxy_url, trust_env=False, timeout=timeout, follow_redirects=False
-    )
-
-
 def create_confined_client(
     *,
     policy: UrlPolicy,
     timeout: httpx2.Timeout | float | None,
     auth: httpx2.Auth | None,
-    proxy_url: str | None = None,
+    routes: OperatorRoutes,
 ) -> httpx2.AsyncClient:
     """Create a client for an operator endpoint that reaches only the hosts *policy* allows.
 
     For code reaching an endpoint the operator named, such as a connector,
     which may lie on a private network the egress proxy refuses: every request
     is checked, no redirect is followed, and no proxy variable is honoured.
-    It connects directly or through the operator's *proxy_url*.
+    It connects by *routes*.
     """
     return httpx2.AsyncClient(
-        proxy=proxy_url,
+        proxy=routes.proxy_url,
+        mounts=routes.mounts(),
         trust_env=False,
         event_hooks={"request": [_checking(policy)]},
         timeout=timeout,

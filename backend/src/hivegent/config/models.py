@@ -14,6 +14,7 @@ from pydantic_settings import (
     TomlConfigSettingsSource,
 )
 
+from ..security import OperatorRoutes
 from .common import ProviderEndpoint, unknown_reference
 from .compute import ChunkingSettings, ComputeSettings, ConversionSettings
 from .infra import NetworkSettings
@@ -119,8 +120,18 @@ class ModelSettings(BaseSettings):
     limits: LimitsSettings = LimitsSettings()
     # Read by the model clients as by every other, so the fetcher reaches their endpoints alike.
     network: NetworkSettings = NetworkSettings()
-    # Its `operator_proxy_url` is how the model clients reach their endpoints, and it holds no secret.
     security: SecuritySettings = SecuritySettings()
+
+    def operator_routes(self) -> OperatorRoutes:
+        """How the operator clients reach the hosts of their endpoints."""
+        return OperatorRoutes(
+            proxy_url=self.security.operator_proxy_url,
+            direct_hosts=frozenset(self.security.operator_direct_hosts),
+            unix_sockets=self.network.unix_sockets,
+            proxy_hosts=None
+            if self.security.operator_proxy_hosts is None
+            else frozenset(self.security.operator_proxy_hosts),
+        )
 
     @model_validator(mode="after")
     def _check_endpoints(self) -> Self:

@@ -21,7 +21,6 @@ from dataclasses import replace
 from functools import cache, partial
 from pathlib import PurePosixPath
 from typing import Protocol
-from urllib.parse import urlsplit
 
 from exar.ingest.chunkers import (
     MarkdownChunker,
@@ -70,6 +69,7 @@ from exar.typing import Chunker, Parsed, Parser, SyncParser
 from ..config import model_settings, reveal
 from ..config.compute import PipelineOption
 from ..plugins.loader import LoadedPlugin, merge
+from ..security import origin
 from ..shared.formats import LLM_MEDIA_TYPES
 from ..shared.l10n import Localized
 from ..shared.models import ApiModel
@@ -176,16 +176,16 @@ def shutdown_pools(*, wait: bool = True, cancel_futures: bool = False) -> None:
 
 
 def _remote_ocr() -> RemoteOcr | None:
-    """The model of `conversion.ocr.model` at the provider it names, over its socket of `network.unix_sockets` if any, else through the operator's proxy."""
+    """The remote OCR model uses the same routes as its provider."""
     config = model_settings.conversion.ocr.model
 
     if config is None:
         return None
 
     provider = model_settings.llm.providers[config.endpoint]
-    socket = model_settings.network.unix_sockets.get(
-        urlsplit(provider.base_url).hostname or ""
-    )
+    routes = model_settings.operator_routes()
+    _, host, _ = origin(provider.base_url)
+    socket = routes.unix_sockets.get(host)
 
     return configure(
         RemoteOcr,
@@ -194,7 +194,7 @@ def _remote_ocr() -> RemoteOcr | None:
         api_key=reveal(provider.api_key),
         timeout=model_settings.llm.request_timeout_seconds,
         unix_socket=None if socket is None else str(socket),
-        proxy=model_settings.security.operator_proxy_url,
+        proxy=routes.proxy_for(host),
     )
 
 

@@ -5,7 +5,7 @@ from typing import Literal, Self
 from pydantic import model_validator
 
 from ..security import UrlPolicy
-from .common import HttpOperatorUrl, HttpsOperatorUrl, Section
+from .common import ExactHost, HttpOperatorUrl, HttpsOperatorUrl, Section
 
 __all__ = [
     "AuthSettings",
@@ -107,9 +107,11 @@ class SecuritySettings(Section):
     The proxy resolves destinations and rejects non-public addresses, while
     the application enforces the hostname allowlist on every request and
     redirect.
-    Operator-configured endpoints use a separate client, which connects
-    directly, or through ``operator_proxy_url`` if set, such as in a
-    container without a route to the network of its own.
+    Operator clients use ``operator_proxy_url`` when set, except for exact
+    names in ``operator_direct_hosts`` and configured unix sockets.
+    Without an operator proxy, they connect directly.
+    A deployment that confines the backend lists the hosts its proxy forwards
+    in ``operator_proxy_hosts``, so an operator host no route reaches stops the boot.
 
     ``web_urls`` scopes what ``web_fetch`` may open, including redirect hops,
     and its empty default leaves the tool unregistered.
@@ -125,6 +127,8 @@ class SecuritySettings(Section):
 
     egress_proxy_url: HttpOperatorUrl | None = None
     operator_proxy_url: HttpOperatorUrl | None = None
+    operator_direct_hosts: list[ExactHost] = []
+    operator_proxy_hosts: list[ExactHost] | None = None
     expose_api_docs: bool = False
     web_urls: UrlPolicySettings = UrlPolicySettings()
 

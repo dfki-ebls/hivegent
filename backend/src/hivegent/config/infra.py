@@ -5,7 +5,7 @@ from typing import Annotated
 
 from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt, SecretStr
 
-from .common import Section
+from .common import ExactHost, Section
 
 __all__ = [
     "DatabaseSettings",
@@ -53,8 +53,8 @@ class NetworkSettings(Section):
     (``request_timeout_seconds``), not here.
 
     ``unix_sockets`` maps host names to unix socket paths, so an operator
-    endpoint such as ``http://llmhop/v1`` keeps a plain URL while the trusted
-    client connects to the socket instead of resolving the host.  It never
+    endpoint such as ``http://llmhop/v1`` keeps a plain URL while the operator
+    clients connect to the socket instead of resolving the host.  It never
     applies to web URLs.
     """
 
@@ -65,4 +65,4 @@ class NetworkSettings(Section):
     webfetch_max_redirects: int = 5
     web_keepalive_seconds: float = 60.0
     contact_email: Annotated[str, Field(min_length=1)] | None = None
-    unix_sockets: dict[str, Path] = {}
+    unix_sockets: dict[ExactHost, Path] = {}

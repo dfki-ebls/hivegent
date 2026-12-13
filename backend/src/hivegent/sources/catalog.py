@@ -77,7 +77,7 @@ class _Host:
                 connect=model_settings.network.connect_timeout_seconds,
             ),
             auth=auth,
-            proxy_url=model_settings.security.operator_proxy_url,
+            routes=model_settings.operator_routes(),
         )
         CLIENTS.push_async_callback(self.client.aclose)
 
