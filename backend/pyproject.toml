@@ -39,8 +39,6 @@ dependencies = [
   "pyyaml>=6,<7",
   "sqlalchemy[asyncio]>=2,<3",
   "starlette>=1,<2",
-  # Transitive via cbrkit and exar, direct only so `tool.uv.sources` applies.
-  "torch>=2,<3",
   "typer>=0.27,<1",
   "uvicorn[standard]>=0.54,<1",
 ]
@@ -50,7 +48,7 @@ hivegent = "hivegent.cli:app"
 
 [project.optional-dependencies]
 all = ["hivegent-backend[docling,pdf-oxide,semantic]"]
-docling = ["exar[docling]", "torchvision>=0.29,<1"]
+docling = ["exar[docling]"]
 kreuzberg = ["exar[kreuzberg]"]
 markitdown = ["exar[markitdown]"]
 pdf-oxide = ["exar[pdf-oxide]"]
@@ -63,8 +61,8 @@ dev = [
   "pytest>=9,<10",
   "typing-extensions>=4,<5",
 ]
-# The torch build, PyTorch's CPU one by default and PyPI's CUDA one with
-# `--no-group cpu --group cuda`, since the two conflict.
+# Keep both requirements in the groups so uv can split their sources by platform.
+# On Linux, select PyPI's CUDA wheels with `--no-group cpu --group cuda`.
 cpu = ["torch>=2,<3", "torchvision>=0.29,<1"]
 cuda = ["torch>=2,<3", "torchvision>=0.29,<1"]
 
@@ -150,9 +148,6 @@ pylatexenc = ["setuptools"]
 tesserocr = ["setuptools", "cython"]
 
 [tool.uv.sources]
-# PyPI's Linux wheels bundle CUDA, which the `cuda` group takes,
-# while `cpu` takes PyTorch's CPU build there.
-# macOS has only PyPI's CPU and MPS builds.
 torch = [{ index = "pytorch-cpu", group = "cpu", marker = "sys_platform == 'linux'" }]
 torchvision = [{ index = "pytorch-cpu", group = "cpu", marker = "sys_platform == 'linux'" }]
 # The dev branches until cbrkit 2 and exar are released.
