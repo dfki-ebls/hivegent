@@ -11,6 +11,7 @@
   nodes.machine =
     { lib, pkgs, ... }:
     let
+      driver = pkgs.writeTextDir "lib/libcuda.so.1" "stub";
       hivegent =
         pkgs.writers.writePython3Bin "hivegent" { libraries = [ pkgs.python3Packages.psycopg ]; }
           ''
@@ -33,13 +34,21 @@
             )
             models = pathlib.Path(os.environ["HF_HOME"])
             cache = pathlib.Path(os.environ["XDG_CACHE_HOME"])
+            driver = pathlib.Path("/run/opengl-driver/lib/libcuda.so.1")
+            device = os.environ.get(
+                "HIVEGENT_COMPUTE__DEVICE", settings["compute"]["device"]
+            )
 
             if command == "fetch":
+                assert device == "cpu"
+                assert not driver.exists()
                 assert os.environ["HTTPS_PROXY"] == "http://127.0.0.2:4751"
                 (models / "model").write_text("weights")
                 (cache / "fetch").touch()
                 sys.exit(0)
 
+            assert device == "cuda"
+            assert driver.read_text() == "stub"
             credentials = pathlib.Path(os.environ["CREDENTIALS_DIRECTORY"])
             assert (credentials / "hivegent.LLM__API_KEY").read_text() == "secret"
             assert (models / "model").read_text() == "weights"
@@ -63,6 +72,13 @@
           '';
     in
     {
+      # Exercise the driver links inside confinement without a GPU.
+      hardware.nvidia.package = driver;
+      hardware.graphics = {
+        enable = true;
+        package = driver;
+      };
+
       services.postgresql = {
         enable = true;
         extensions = extensions: [ extensions.pgvector ];
@@ -75,7 +91,8 @@
 
       services.hivegent = {
         enable = true;
-        package = hivegent;
+        package = lib.makeOverridable (_: hivegent) { };
+        cuda = true;
         postgresql.createLocally = true;
         allowedAddresses = [ ];
         credentials.LLM__API_KEY = "/etc/hivegent/llm-api-key";

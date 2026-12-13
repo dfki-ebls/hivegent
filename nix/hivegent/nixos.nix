@@ -61,20 +61,10 @@ let
       inherit (hivegent.services)
         backend
         bridge
-        fetch
         platform
         ;
       egressAddresses = lib.optional hivegent.egress.enable hivegent.services.egress.host;
-
-      cacheEnvironment =
-        cache:
-        lib.optionalAttrs hivegent.torchCompile {
-          TORCHINDUCTOR_CACHE_DIR = "${cache}/inductor";
-        }
-        // lib.optionalAttrs hivegent.cuda {
-          CUDA_CACHE_PATH = "${cache}/cuda";
-          PYTORCH_ALLOC_CONF = "expandable_segments:True";
-        };
+      cache = backend.volumes.hivegent-cache.path;
     in
     {
       options = {
@@ -100,6 +90,7 @@ let
             Whether the models of docling, the local embedding model, and the
             local reranker run on an NVIDIA GPU, with PyPI's CUDA build of
             torch. Needs the NVIDIA driver on the host (`hardware.nvidia`).
+            The fetcher always prepares models on the CPU.
           '';
         };
 
@@ -199,7 +190,11 @@ let
 
           services = {
             backend = {
-              environment = cacheEnvironment backend.volumes.hivegent-cache.path;
+              environment = {
+                TORCHINDUCTOR_CACHE_DIR = lib.mkIf hivegent.torchCompile "${cache}/inductor";
+                CUDA_CACHE_PATH = lib.mkIf hivegent.cuda "${cache}/cuda";
+                PYTORCH_ALLOC_CONF = lib.mkIf hivegent.cuda "expandable_segments:True";
+              };
               loopback = false;
               # A forgotten entry would silently cut the backend off its endpoints.
               allowedAddresses =
@@ -220,7 +215,7 @@ let
 
             platform.bind = "127.0.0.2";
             fetch = {
-              environment = cacheEnvironment fetch.volumes.hivegent-fetch-cache.path;
+              environment.DOCLING_INFERENCE_COMPILE_TORCH_MODELS = lib.mkIf hivegent.torchCompile "0";
               loopback = false;
               allowedAddresses = [ platform.host ];
             };
@@ -409,7 +404,9 @@ in
       }
 
       (lib.mkIf cfg.cuda {
-        systemd.services = lib.genAttrs [ "hivegent-backend" "hivegent-fetch" ] (_: {
+        systemd.services.hivegent-backend = {
+          # The links under /run/opengl-driver point into the driver's store output.
+          confinement.packages = [ config.hardware.nvidia.package.out ];
           serviceConfig = {
             PrivateDevices = lib.mkForce false;
             DevicePolicy = "closed";
@@ -421,7 +418,7 @@ in
             ];
             BindReadOnlyPaths = [ "/run/opengl-driver" ];
           };
-        });
+        };
       })
 
       (lib.mkIf cfg.postgresql.createLocally {

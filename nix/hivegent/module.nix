@@ -596,6 +596,8 @@ in
             environment fetch fetchCache
             // viaProxy cfg.services.platform [ ]
             // {
+              # Preparing the weights loads the models, even for a download.
+              HIVEGENT_COMPUTE__DEVICE = "cpu";
               HOME = fetchCache;
               HF_TOKEN_PATH = "${fetch.credentials.directory}/hivegent-fetch.HF_TOKEN";
             };
