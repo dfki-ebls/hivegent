@@ -483,7 +483,9 @@ Der Zugriff richtet sich nach den Token-Claims, die Ihr Anbieter in das Access-T
   `hivegent reindex [--workspace <key>]` zerlegt und bettet die Dokumente aller Arbeitsbereiche oder eines einzigen neu ein, ohne einen Vektor wiederzuverwenden, und endet mit Status 1, wenn ein Dokument nicht indexiert werden konnte.
   `hivegent migrate` aktualisiert die Datenbank, was auch jeder Start tut.
   Diese drei Befehle laufen allein, nachdem sie wie ein Start abgeschlossen haben, was ein abgestürzter Server hinterließ, und die Datenbank aktualisiert haben, daher verweigern sie sich, solange ein Server auf der Datenbank läuft.
-  Unter NixOS führt `hivegent-manage` jeden `hivegent`-Befehl genau so aus, wie der Dienst läuft, mit seiner Umgebung, seinen Zugangsdaten und Daten, und stoppt den Server für `reset`, `reindex` und `migrate` und startet ihn danach wieder.
+  Unter NixOS führt `hivegent-manage` die Befehle `reset`, `reindex` und `export` genau so aus, wie der Dienst läuft, mit seiner Umgebung, seinen Zugangsdaten und Daten, und stoppt den Server für `reset` und `reindex` und startet ihn danach wieder.
+  Es läuft im Datenverzeichnis, dem einzigen, das der Dienst schreibt, daher landet ein relativer Archivpfad von `export` dort.
+  `systemctl restart hivegent-backend` migriert, und `systemctl restart hivegent-fetch` lädt fehlende Modelle herunter.
   Es läuft als root mit dem dynamischen Benutzer, den Verzeichnissen und der Sandbox des Dienstes, über `systemd-run --pty --wait --collect`:
 
   ```sh

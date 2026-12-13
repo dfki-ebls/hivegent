@@ -117,7 +117,7 @@ def upgrade() -> None:
 The boot migrates before it reconciles the index, so the next start chunks and embeds every document again, and operators run nothing.
 
 `hivegent migrate` upgrades to the latest revision for ad-hoc use, such as in a maintenance window, and the standard `alembic` subcommands work in development.
-Every host command that runs alone (`migrate`, `reindex`, `reset`) first prepares the data as a start does (`preparation.prepare_data`): it settles the changes a crashed server left, migrates, and verifies the schema, and `hivegent-manage` stops the server around it.
+Every host command that runs alone (`migrate`, `reindex`, `reset`) first prepares the data as a start does (`preparation.prepare_data`): it settles the changes a crashed server left, migrates, and verifies the schema, and on NixOS `hivegent-manage` stops the server around `reindex` and `reset`, while a restart of the unit stands in for `migrate`.
 In production the systemd unit from [`nixosModules.default`](../nix/hivegent/nixos.nix) migrates during startup, and a failed migration exits non-zero, which the unit restarts (`Restart = "always"`).
 
 ### cbrkit and exar come from their dev branches for now

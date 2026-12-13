@@ -298,8 +298,12 @@ let
       fi
 
       case "''${1-}" in
-        migrate | reindex | reset) ;;
-        *) exec ${run} "$@" ;;
+        export) exec ${run} "$@" ;;
+        reindex | reset) ;;
+        *)
+          echo "usage: hivegent-manage reindex|reset|export ..., while systemctl restart hivegent-backend migrates and systemctl restart hivegent-fetch downloads the models" >&2
+          exit 1
+          ;;
       esac
 
       if systemctl is-active --quiet hivegent-backend.service; then

@@ -483,7 +483,9 @@ Access is driven by the token claims, which your provider must include in the ac
   `hivegent reindex [--workspace <key>]` chunks and embeds the documents of every workspace, or of one, afresh, reusing no vector, and exits with status 1 if a document could not be indexed.
   `hivegent migrate` upgrades the database, which every start does too.
   These three commands run alone, after settling what a crashed server left and upgrading the database as a start does, so they refuse while a server runs on the database.
-  On NixOS, `hivegent-manage` runs any `hivegent` command exactly as the service runs, with its environment, credentials, and data, and stops the server around `reset`, `reindex`, and `migrate` and starts it again.
+  On NixOS, `hivegent-manage` runs `reset`, `reindex`, and `export` exactly as the service runs, with its environment, credentials, and data, and stops the server around `reset` and `reindex` and starts it again.
+  It runs in the data directory, the only one the service writes, so a relative archive path of `export` lands there.
+  `systemctl restart hivegent-backend` migrates, and `systemctl restart hivegent-fetch` downloads missing models.
   It runs as root with the service's dynamic user, directories, and sandbox, through `systemd-run --pty --wait --collect`:
 
   ```sh

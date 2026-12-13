@@ -92,7 +92,7 @@
   testScript = ''
     machine.wait_for_unit("multi-user.target")
     machine.succeed("test ! -e /var/lib/hivegent-models/model")
-    machine.succeed("hivegent-manage --help")
+    machine.succeed("hivegent-manage export --help")
     machine.succeed("systemctl start hivegent-backend.service")
     machine.wait_for_unit("hivegent-backend.service")
     machine.wait_until_succeeds("curl -fsS http://localhost/api/v1/health", timeout=120)
