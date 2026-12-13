@@ -27,18 +27,7 @@ _locks: WeakValueDictionary[str, anyio.Lock] = WeakValueDictionary()
 
 
 def _root_lock(root: Root) -> anyio.Lock:
-    """The lock guarding changes to *root*, whichever kind it is.
-
-    Every change takes it, so this is where a workspace granted short of
-    writing is refused, whichever surface the change came from, a source's
-    mirror always among them for a principal.
-
-    Raises:
-        AccessDenied: When *root* is a workspace not granted for writing.
-    """
-    if root.store is not None:
-        root.store.require_writable()
-
+    """The lock guarding changes to *root*, whichever kind it is."""
     lock = _locks.get(root.store_key)
 
     if lock is None:
@@ -54,9 +43,6 @@ async def locked(*roots: Root) -> AsyncGenerator[None]:
     Taken in a stable ``store_key`` order, so two changes spanning the same
     roots in opposite directions (a move from the personal workspace into
     a group and one back) can never deadlock.
-
-    Raises:
-        AccessDenied: When a root is a workspace not granted for writing.
     """
     unique = {root.store_key: root for root in roots}
 

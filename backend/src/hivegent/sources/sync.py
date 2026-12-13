@@ -56,7 +56,7 @@ from ..jobs import ADMINS, SourceChanged, manager
 from ..shared.connectors import Delta, RemoteItem
 from ..shared.l10n import Localized
 from ..shared.text import failure_text
-from ..store import HostGrant, SourceScope, Workspace
+from ..store import HostGrant, SourceScope, Workspace, WritableWorkspace
 from ..tools.changes import Delete, Move
 from ..tools.entries import (
     CASE_BASE_KINDS,
@@ -449,7 +449,10 @@ def _drifted(
 
 
 async def _fetch(
-    source: MirroredSource, store: Workspace, item: RemoteItem, remote: RemoteItem
+    source: MirroredSource,
+    store: WritableWorkspace,
+    item: RemoteItem,
+    remote: RemoteItem,
 ) -> Upload | None:
     """The upload of *item*'s content, read as the source names it in *remote*, ``None`` when it cannot be read."""
     try:
@@ -543,7 +546,7 @@ def progress(source_id: str) -> Progress | None:
 
 async def _apply(
     source: MirroredSource,
-    store: Workspace,
+    store: WritableWorkspace,
     plan: SyncPlan,
     progress: Progress,
     remote: Mapping[str, RemoteItem] | None = None,

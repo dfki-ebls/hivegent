@@ -18,13 +18,13 @@ from typing import Annotated, BinaryIO, Literal, Self
 
 import anyio
 import anyio.to_thread
-from exar.helpers import atomic_write, durable_rename, is_partial, sync_directory
+from exar.helpers import is_partial, sync_directory
 from exar.text import NOT_TEXT_REASON
 from pydantic import Field, TypeAdapter, ValidationError
 
 from ..config import model_settings, settings
 from ..db import changes as db_changes
-from ..files import remove_path, rmdir_if_empty
+from ..files import Anchor, remove_path
 from ..shared.l10n import Localized, format_bytes
 from ..tools.changes import ChangeRefused
 from ..tools.entries import ContentStat
@@ -116,10 +116,13 @@ def write_workspace_file(
 ) -> Path:
     """Write a file into the workspace atomically and durably, creating its parent directories.
 
+    Every folder is opened below *workspace_dir* without following a symlink (:class:`~hivegent.files.Anchor`),
+    so one swapped for a symlink since the path was checked is refused, and nothing lands outside.
     A staged file skips the sync of its folder, since the rename that installs it syncs both folders.
     """
     full_path = workspace_dir / filepath
-    atomic_write(full_path, content, sync_folder=sync_folder)
+    workspace_dir.mkdir(parents=True, exist_ok=True)
+    Anchor(workspace_dir).write(full_path, content, sync_folder=sync_folder)
 
     return full_path
 
@@ -165,8 +168,8 @@ class _Rmdir:
     path: Path
     kind: Literal["rmdir"] = "rmdir"
 
-    def undo(self) -> None:
-        rmdir_if_empty(self.path)
+    def undo(self, anchor: Anchor) -> None:
+        anchor.rmdir_if_empty(self.path)
 
 
 @dataclass(slots=True, frozen=True)
@@ -181,18 +184,18 @@ class _Restore:
     live: Path
     kind: Literal["restore"] = "restore"
 
-    def undo(self) -> None:
-        if not os.path.lexists(self.backup):
+    def undo(self, anchor: Anchor) -> None:
+        if not anchor.lexists(self.backup):
             return
 
-        if os.path.lexists(self.live):
+        if anchor.lexists(self.live):
             raise FileExistsError(self.live)
 
-        self.live.parent.mkdir(parents=True, exist_ok=True)
+        anchor.mkdir(self.live.parent)
 
         # Gone when an earlier attempt moved it and stopped before recording that.
         with suppress(FileNotFoundError):
-            durable_rename(self.backup, self.live)
+            anchor.rename(self.backup, self.live, durable=True)
 
 
 @dataclass(slots=True, frozen=True)
@@ -203,14 +206,16 @@ class _Discard:
     inode: int
     kind: Literal["discard"] = "discard"
 
-    def undo(self) -> None:
-        if not os.path.lexists(self.path):
+    def undo(self, anchor: Anchor) -> None:
+        try:
+            status = anchor.lstat(self.path)
+        except FileNotFoundError:
             return
 
-        if self.path.lstat().st_ino != self.inode:
+        if status.st_ino != self.inode:
             raise FileExistsError(self.path)
 
-        remove_path(self.path)
+        anchor.remove(self.path)
         sync_directory(self.path.parent)
 
 
@@ -284,6 +289,11 @@ class Journal:
     """Whether the change is kept for good, so neither a rollback nor a boot undoes it."""
     xid: str | None = None
     """The transaction of the change's rows, once :meth:`prepare` named it."""
+
+    @property
+    def anchor(self) -> Anchor:
+        """The folder holding the staging area and every root it serves, which no path of a step leaves through a symlink."""
+        return Anchor(self.staging.parent)
 
     @property
     def log(self) -> Path:
@@ -371,30 +381,35 @@ class Journal:
 
     def _move(self, source: Path, target: Path) -> None:
         """Rename *source* to *target*, replacing it, and leave both folders to flush at commit."""
-        _ = source.replace(target)
+        self.anchor.rename(source, target)
         self._dirty.update((source.parent, target.parent))
 
     def mkdir(self, directory: Path) -> None:
         """Create *directory* and its missing parents, each undone while still empty."""
+        root = self.staging.parent
         missing = [
-            path for path in (directory, *directory.parents) if not path.exists()
+            path
+            for path in (directory, *directory.parents)
+            if path.is_relative_to(root)
+            and path != root
+            and not self.anchor.lexists(path)
         ]
 
         for path in reversed(missing):
             self._step(_Rmdir(path))
 
-        directory.mkdir(parents=True, exist_ok=True)
+        self.anchor.mkdir(directory)
         self._dirty.update(path.parent for path in missing)
 
     def remove(self, live: Path) -> None:
         """Park *live* in the staging area, tolerating its absence."""
-        if not live.exists() and not live.is_symlink():
+        if not self.anchor.lexists(live):
             return
 
         self._parked += 1
         backup = self.staging / "backup" / str(self._parked)
 
-        backup.parent.mkdir(parents=True, exist_ok=True)
+        self.anchor.mkdir(backup.parent)
         self._dirty.update((self.staging, self.staging.parent))
         self._step(_Restore(backup, live))
         self._move(live, backup)
@@ -403,7 +418,7 @@ class Journal:
         """Replace *live* with *staged*, parking whatever was there before."""
         self.remove(live)
         self.mkdir(live.parent)
-        self._step(_Discard(live, staged.lstat().st_ino))
+        self._step(_Discard(live, self.anchor.lstat(staged).st_ino))
         self._move(staged, live)
 
     def rename(self, source: Path, target: Path) -> None:
@@ -412,7 +427,7 @@ class Journal:
         Checked although a plan already did, since a rename onto a file
         silently replaces it.
         """
-        if target.exists():
+        if self.anchor.lexists(target):
             raise FileExistsError(target)
 
         self.mkdir(target.parent)
@@ -467,7 +482,7 @@ class Journal:
 
         while self._steps:
             try:
-                self._steps[-1].undo()
+                self._steps[-1].undo(self.anchor)
             except OSError:
                 logger.exception("Rolling back a workspace change failed")
                 return
@@ -523,7 +538,7 @@ class Journal:
 
             return False
 
-        remove_path(self.staging)
+        self.anchor.remove(self.staging)
         self.log.unlink(missing_ok=True)
 
         return True
@@ -625,9 +640,10 @@ _PARTIAL_GRACE = 3600.0
 def sweep_partials(data: Path, now: float | None = None) -> int:
     """Remove the partial files of interrupted writes (`exar.helpers.is_partial`) anywhere below *data*.  Blocking.
 
-    Every write of the data directory goes through `exar.helpers.atomic_write`,
-    so one sweep covers workspaces, mirrors, conversations, and libraries
-    alike.  Symlinks are never followed, and a file younger than
+    Every write of the data directory goes through :meth:`~hivegent.files.Anchor.write`
+    or `exar.helpers.atomic_write`, so one sweep covers workspaces, mirrors,
+    conversations, and libraries alike.  Folders are walked and files removed
+    relative to the folder above, never through a symlink, and a file younger than
     `_PARTIAL_GRACE` is kept, so it runs safely beside the writes in progress.
 
     Returns:
@@ -636,16 +652,19 @@ def sweep_partials(data: Path, now: float | None = None) -> int:
     cutoff = (time.time() if now is None else now) - _PARTIAL_GRACE
     removed = 0
 
-    for dir_path, _dir_names, file_names in os.walk(data):
+    for dir_path, _dir_names, file_names, folder in os.fwalk(data):
         for name in file_names:
-            path = Path(dir_path, name)
-
             with suppress(FileNotFoundError):
-                if is_partial(name) and path.lstat().st_mtime < cutoff:
+                if (
+                    is_partial(name)
+                    and os.stat(name, dir_fd=folder, follow_symlinks=False).st_mtime
+                    < cutoff
+                ):
                     logger.warning(
-                        "Removing %s, the partial file of an interrupted write", path
+                        "Removing %s, the partial file of an interrupted write",
+                        Path(dir_path, name),
                     )
-                    path.unlink()
+                    os.unlink(name, dir_fd=folder)
                     removed += 1
 
     return removed

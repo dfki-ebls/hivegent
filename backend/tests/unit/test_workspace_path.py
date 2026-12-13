@@ -1,24 +1,20 @@
 """Unit tests for canonical workspace-path resolution and its permission boundary."""
 
-import dataclasses
 from pathlib import Path
-from uuid import UUID
 
 import pytest
 from fastapi import HTTPException
 
-from hivegent.db import documents as db_documents
 from hivegent.server.common import resolve_workspace_path
 from hivegent.store import (
     AccessDenied,
     GlobalScope,
-    Grant,
     GroupScope,
     HostGrant,
     User,
     UserScope,
+    WritableWorkspace,
 )
-from hivegent.workspace import Root, locks
 
 _USER = User(
     id="alice",
@@ -77,13 +73,6 @@ def test_workspaces_carry_the_token_grant_in_scope_order() -> None:
     ]
 
 
-def test_a_grant_is_minted_only_by_a_user_or_the_host() -> None:
-    store = _USER.workspace("@readers")
-
-    with pytest.raises(TypeError):
-        _ = dataclasses.replace(store, grant=Grant.WRITE)
-
-
 def test_a_service_sees_the_global_workspace_alone() -> None:
     bot = User(
         id="bot",
@@ -101,9 +90,11 @@ def test_a_service_sees_the_global_workspace_alone() -> None:
 
 
 def test_locate_refuses_a_symlink_out_of_the_workspace(data_dir: Path) -> None:
-    other = HostGrant().workspace(UserScope("bob")).workspace_dir()
+    other = HostGrant().workspace(UserScope("bob")).path
+    other.mkdir(parents=True, exist_ok=True)
     (other / "secret.md").write_text("bob's")
-    workspace = _USER.home.workspace_dir()
+    workspace = _USER.home.path
+    workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "link.md").symlink_to(other / "secret.md")
     (workspace / "own.md").write_text("alice's")
 
@@ -112,19 +103,9 @@ def test_locate_refuses_a_symlink_out_of_the_workspace(data_dir: Path) -> None:
     assert _USER.home.locate("own.md") == workspace.resolve() / "own.md"
 
 
-async def test_a_read_grant_is_refused_by_every_write_path() -> None:
-    readers = _USER.workspace("@readers")
-
-    for read_only in (readers, _USER.workspace("/srv")):
+def test_a_read_grant_is_refused_as_writable() -> None:
+    for prefix in ("@readers", "/srv"):
         with pytest.raises(AccessDenied):
-            async with locks.locked(Root.of(read_only)):
-                pass
+            _ = _USER.workspace(prefix, writable=True)
 
-    with pytest.raises(AccessDenied):
-        db_documents._writable_filter(readers)
-
-    with pytest.raises(AccessDenied):
-        db_documents.writable_chunks(readers, UUID(int=1))
-
-    async with locks.locked(Root.of(_USER.workspace("@team", writable=True))):
-        pass
+    assert isinstance(_USER.workspace("@team", writable=True), WritableWorkspace)

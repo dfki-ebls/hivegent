@@ -117,7 +117,8 @@ def _request(**changes: object) -> RagoldRequest:
 
 
 def _workspace(user: User) -> Path:
-    workspace = user.home.workspace_dir()
+    workspace = user.home.path
+    workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "report.pdf").write_bytes(b"%PDF-1.7 bees")
     (workspace / "report.md").write_text("# Report\n\n**Bees** and wasps")
     (workspace / "notes.md").write_text("Bees")

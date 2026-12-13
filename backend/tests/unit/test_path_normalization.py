@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from exar.memory.mounts import Mount
 from exar.tools.common import near_miss_hint
 
 from hivegent.reconcile import _references
@@ -14,13 +15,13 @@ def test_the_hint_is_empty_without_an_equivalent_sibling(
 ) -> None:
     (tmp_path / "Report.md").write_text("x")
 
-    assert near_miss_hint(tmp_path / missing) == ""
+    assert near_miss_hint(Mount(source=tmp_path), missing) == ""
 
 
 def test_the_hint_names_a_case_only_sibling(tmp_path: Path) -> None:
     (tmp_path / "Report.md").write_text("x")
 
-    assert "Report.md" in near_miss_hint(tmp_path / "report.md")
+    assert "Report.md" in near_miss_hint(Mount(source=tmp_path), "report.md")
 
 
 def test_vendor_directories_are_not_indexed(tmp_path: Path) -> None:

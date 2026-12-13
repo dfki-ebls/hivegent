@@ -17,13 +17,10 @@ from hivegent.store import (
     HostGrant,
     SourceScope,
     User,
-    Workspace,
+    WritableWorkspace,
     split_scope_path,
 )
-from hivegent.tools.changes import Write
 from hivegent.tools.entries import Part
-from hivegent.workspace import Gateway, Location, Root, directories
-from hivegent.workspace.documents import rechunk
 from tests.helpers import FakeIndex, entry
 
 
@@ -227,7 +224,7 @@ class State:
     file of :attr:`rejected`, and :attr:`puts` counts the files each one carried.
     """
 
-    store: Workspace
+    store: WritableWorkspace
     index: FakeIndex
     items: dict[str, RemoteItem] = field(default_factory=dict[str, RemoteItem])
     held: set[str] = field(default_factory=set[str])
@@ -244,7 +241,7 @@ class State:
         self.cursor = "kept"
 
         for path in paths:
-            file = self.store.workspace_dir() / path
+            file = self.store.path / path
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(f"# {path}")
             self.index.add(self.store, entry(Part.of(path).stem_path), digest="indexed")
@@ -376,7 +373,7 @@ async def test_a_sync_downloads_again_what_the_mirror_lost_from_a_full_listing(
 ) -> None:
     memory.files.update({"a.md": b"# A", "b.md": b"# B"})
     state.mirror(*memory.files)
-    (state.store.workspace_dir() / "b.md").unlink()
+    (state.store.path / "b.md").unlink()
 
     report = await sync.sync_source(source, HostGrant(), DUE)
 
@@ -413,18 +410,17 @@ async def test_a_sync_deletes_a_sidecar_before_it_moves_its_case_base(
         sync.Progress(),
     )
 
-    assert sorted(path.name for path in state.store.workspace_dir().iterdir()) == [
-        "fleet.csv"
-    ]
+    assert sorted(path.name for path in state.store.path.iterdir()) == ["fleet.csv"]
 
 
 async def test_drift_is_a_missing_file_or_a_missing_or_unindexed_row(
     source: catalog.MirroredSource, index: FakeIndex
 ) -> None:
     store = HostGrant().workspace(SourceScope(source.id))
+    store.path.mkdir(parents=True, exist_ok=True)
 
     for path in ("a.pdf", "b.pdf", "d.pdf", "cars.csv"):
-        store.workspace_dir().joinpath(path).write_text("x")
+        store.path.joinpath(path).write_text("x")
 
     known = [_item(path) for path in ("a.pdf", "b.pdf", "c.pdf", "d.pdf", "cars.csv")]
 
@@ -453,33 +449,15 @@ def test_a_source_is_seen_by_its_audience_and_written_by_nobody(
     assert split_scope_path("/mnt/wiki/docs/a.md") == ("/mnt/wiki", "docs/a.md")
 
 
-async def test_a_mirror_is_changed_by_no_principal(
-    source: catalog.MirroredSource, index: FakeIndex
-) -> None:
-    """An admin writing the global scope can neither write, wipe, nor rework a source's mirror."""
-    _ = source, index
+def test_a_mirror_is_writable_by_no_principal(source: catalog.MirroredSource) -> None:
+    """Not even an admin holds a source's mirror writable, only the host's sync does."""
+    _ = source
     admin = User("root", roles=frozenset({ADMIN_ROLE}))
 
     with pytest.raises(AccessDenied):
         _ = admin.workspace("/mnt/wiki", writable=True)
 
-    mirror = admin.workspace("/mnt/wiki")
-
-    with pytest.raises(AccessDenied):
-        mirror.workspace_dir()
-
-    host = HostGrant().workspace(mirror.scope)
-    host.workspace_dir().joinpath("a.md").write_text("# A")
-
-    for change in (
-        Gateway().apply_items((Write(Location(Root.of(mirror), "a.md"), "# B"),)),
-        directories.delete_all(mirror),
-        rechunk(mirror, "a.md"),
-    ):
-        with pytest.raises(AccessDenied):
-            await change
-
-    assert (mirror.path / "a.md").read_text() == "# A"
+    assert not admin.workspace("/mnt/wiki").writable
 
 
 def test_a_source_names_only_available_pipelines(memory: Memory) -> None:

@@ -75,7 +75,7 @@ from ...db import documents as db_documents
 from ...db import engine as db_engine
 from ...metadata import EntryMetadata
 from ...shared.tree import tree
-from ...store import Workspace
+from ...store import WritableWorkspace
 from ...tools.changes import CaseRevision, ChangeRefused, Edit, WorkspaceChanged, Write
 from ...tools.entries import (
     ContentStat,
@@ -165,7 +165,7 @@ type _Converting = TextEffect | UploadEffect
 class _Converted:
     """An item's projection, converted ahead of the locks from *effect*."""
 
-    store: Workspace
+    store: WritableWorkspace
     effect: _Converting
     prepared: PreparedUpload
     original: tuple[str, bytes] | None
@@ -183,7 +183,7 @@ class _Converted:
 class _Indexing:
     """A projection on disk awaiting its chunks, with the stat it was written at."""
 
-    store: Workspace
+    store: WritableWorkspace
     description_path: str
     markdown: str
     stat: ContentStat | None
@@ -191,7 +191,7 @@ class _Indexing:
     """``None`` for a text write, whose row, else its files, supply it at index time."""
 
 
-async def _convert(item: tuple[Workspace, _Converting]) -> _Converted:
+async def _convert(item: tuple[WritableWorkspace, _Converting]) -> _Converted:
     """Run an upload's bytes, or a text original's new ones, through the upload conversion.
 
     A text original goes through the same pipeline as an upload of the edited
@@ -210,7 +210,7 @@ async def _convert(item: tuple[Workspace, _Converting]) -> _Converted:
         raise
 
 
-async def _converted(store: Workspace, effect: _Converting) -> _Converted:
+async def _converted(store: WritableWorkspace, effect: _Converting) -> _Converted:
     if isinstance(effect, UploadEffect):
         upload, original = effect.upload, effect.original
         prepared = await prepare_upload(
@@ -467,7 +467,7 @@ def _move_rows(source: Unit, destination: Unit) -> list[RowChange]:
 
 
 async def _remove_entry_rows(
-    s: AsyncSession, store: Workspace, entry: EntryPaths
+    s: AsyncSession, store: WritableWorkspace, entry: EntryPaths
 ) -> None:
     """Drop an entry's row and its asset rows inside the caller's transaction."""
     await db_documents.delete_document(store, entry.description_path, s=s)
@@ -486,7 +486,7 @@ def _park(unit: Unit, journal: Journal, park: _Park) -> list[RowChange]:
     workspace = unit.root.path
 
     for path in unit.files:
-        if os.path.lexists(workspace / path):
+        if journal.anchor.lexists(workspace / path):
             journal.rename(workspace / path, parked / PurePosixPath(path).name)
 
     return _move_rows(unit, stem)
@@ -514,7 +514,7 @@ class _Landed:
     once it committed, since the indexing begun in the old workspace lets them go.
     """
 
-    store: Workspace
+    store: WritableWorkspace
     stems: tuple[str, ...]
     below: tuple[str, ...]
 
@@ -565,7 +565,7 @@ def _land(
     for old, new in zip(unit.files, destination.files, strict=True):
         held = parked / PurePosixPath(old).name
 
-        if not os.path.lexists(held):
+        if not journal.anchor.lexists(held):
             continue
 
         if old == description and names[0] != names[1]:
@@ -625,7 +625,10 @@ def _install_files(
             for index, item in enumerate(resolved)
             if (vacate := vacate_of(item.effect)) is not None
         ),
-        *((i, Vacate(unit, None)) for i, unit in enumerate(plan.evicted, len(resolved))),
+        *(
+            (i, Vacate(unit, None))
+            for i, unit in enumerate(plan.evicted, len(resolved))
+        ),
     )
     vacating = sorted(vacates, key=lambda pair: depth(pair[1].unit.path), reverse=True)
     moving: list[tuple[int, Unit, Unit, _Park]] = []
@@ -883,7 +886,9 @@ class Wipe:
         return await commit_change(self.roots, lambda _: None, wipe)
 
 
-async def _drop_stale(store: Workspace, stem: str, held: ContentStat | None) -> None:
+async def _drop_stale(
+    store: WritableWorkspace, stem: str, held: ContentStat | None
+) -> None:
     """Delete the description of the entry at *stem* of *store* with the chunks of it and its assets, while it is the one stated at *held*.
 
     So none of a projection a conversion cut short failed to replace is
@@ -942,7 +947,8 @@ async def _commit(
         resolved, plan = await resolve_all(items, host=host, revision=revision)
 
         if fingerprint is not None and (
-            await anyio.to_thread.run_sync(fingerprint_of, resolved, plan) != fingerprint
+            await anyio.to_thread.run_sync(fingerprint_of, resolved, plan)
+            != fingerprint
         ):
             raise ApprovalRefused(
                 status_code=409, detail=changed_since_approved().current

@@ -28,7 +28,7 @@ from ..metadata import (
 )
 from ..reach import Reach
 from ..shared.formats import DOCUMENT_EXTENSION, media_type
-from ..store import Workspace
+from ..store import Workspace, WritableWorkspace
 from ..tools.entries import (
     ContentStat,
     Part,
@@ -119,10 +119,10 @@ def _stat_from_row(row: Document) -> ContentStat | None:
 
 
 def _workspace_filter(store: Workspace) -> sa.ColumnElement[bool]:
-    """Build a SQL WHERE expression matching *store*'s documents, for a read.
+    """Build a SQL WHERE expression matching *store*'s documents.
 
-    Every query on ``documents`` names its rows through this or
-    :func:`_writable_filter`, so no statement here reaches another workspace's.
+    Every query on ``documents`` names its rows through this, so no statement
+    here reaches another workspace's.
     """
     return Document.workspace_key == store.store_key
 
@@ -136,21 +136,12 @@ def _pending() -> sa.ColumnElement[bool]:
     return Document.content_digest.is_(None)
 
 
-def _writable_filter(store: Workspace) -> sa.ColumnElement[bool]:
-    """Match *store*'s documents for an update or delete, refusing a grant short of writing it.
-
-    Raises:
-        AccessDenied: When *store* is not granted :attr:`~hivegent.store.Grant.WRITE`.
-    """
-    store.require_writable()
-
-    return _workspace_filter(store)
-
-
-def writable_chunks(store: Workspace, document_id: UUID) -> sa.ColumnElement[bool]:
+def writable_chunks(
+    store: WritableWorkspace, document_id: UUID
+) -> sa.ColumnElement[bool]:
     """Limit embedding reuse and replacement to one document of a writable workspace."""
     return Chunk.document_id.in_(
-        select(Document.id).where(_writable_filter(store), Document.id == document_id)
+        select(Document.id).where(_workspace_filter(store), Document.id == document_id)
     )
 
 
@@ -496,7 +487,7 @@ class _EntryColumns:
 
 
 async def upsert_document(
-    store: Workspace,
+    store: WritableWorkspace,
     entry: EntryMetadata,
     pipeline: str,
     line_count: int,
@@ -543,7 +534,7 @@ async def upsert_document(
 
 
 async def update_entry(
-    store: Workspace,
+    store: WritableWorkspace,
     entry: EntryMetadata,
     stat: ContentStat | None,
     *,
@@ -558,14 +549,14 @@ async def update_entry(
     columns = _EntryColumns.from_entry(entry).as_values()
     result = await s.execute(
         update(Document)
-        .where(_writable_filter(store), Document.stem_path == entry.stem_path)
+        .where(_workspace_filter(store), Document.stem_path == entry.stem_path)
         .values(**columns, **_stat_columns(stat), updated_at=func.now())
     )
     return affected_rows(result) > 0
 
 
 async def set_content_state(
-    store: Workspace,
+    store: WritableWorkspace,
     document_id: UUID,
     content_digest: str,
     chunker: str,
@@ -576,7 +567,7 @@ async def set_content_state(
     """Stamp a document's content digest, chunker fingerprint, and stat, in the transaction of its chunks."""
     await s.execute(
         update(Document)
-        .where(_writable_filter(store), Document.id == document_id)
+        .where(_workspace_filter(store), Document.id == document_id)
         .values(
             content_digest=content_digest,
             chunker=chunker,
@@ -587,22 +578,26 @@ async def set_content_state(
 
 
 async def set_content_stat(
-    store: Workspace, document_id: UUID, stat: ContentStat | None, *, s: AsyncSession
+    store: WritableWorkspace,
+    document_id: UUID,
+    stat: ContentStat | None,
+    *,
+    s: AsyncSession,
 ) -> None:
     """Stamp a document's stat alone, for content its chunks were already made from."""
     await s.execute(
         update(Document)
-        .where(_writable_filter(store), Document.id == document_id)
+        .where(_workspace_filter(store), Document.id == document_id)
         .values(**_stat_columns(stat), updated_at=func.now())
     )
 
 
 def _within_entries(
-    store: Workspace, stems: Iterable[str], below: Iterable[str]
+    store: WritableWorkspace, stems: Iterable[str], below: Iterable[str]
 ) -> sa.ColumnElement[bool]:
     """The documents of *store* at *stems* or strictly below a prefix of *below*."""
     return sa.and_(
-        _writable_filter(store),
+        _workspace_filter(store),
         sa.or_(
             Document.stem_path.in_(list(stems)),
             *(stem_subtree_filter(prefix) for prefix in below),
@@ -611,14 +606,18 @@ def _within_entries(
 
 
 def _pending_within(
-    store: Workspace, stems: Iterable[str], below: Iterable[str]
+    store: WritableWorkspace, stems: Iterable[str], below: Iterable[str]
 ) -> sa.ColumnElement[bool]:
     """The pending documents of *store* at *stems* or strictly below a prefix of *below*."""
     return sa.and_(_within_entries(store, stems, below), _pending())
 
 
 async def unindex(
-    store: Workspace, stems: Collection[str], below: Collection[str], *, s: AsyncSession
+    store: WritableWorkspace,
+    stems: Collection[str],
+    below: Collection[str],
+    *,
+    s: AsyncSession,
 ) -> None:
     """Mark the documents of *store* at *stems* or below *below* pending and delete their chunks.
 
@@ -634,7 +633,11 @@ async def unindex(
 
 
 async def drop_pending_chunks(
-    store: Workspace, stems: Iterable[str], below: Iterable[str], *, s: AsyncSession
+    store: WritableWorkspace,
+    stems: Iterable[str],
+    below: Iterable[str],
+    *,
+    s: AsyncSession,
 ) -> None:
     """Delete the chunks of the pending documents of *store* at *stems* or below *below*.
 
@@ -651,7 +654,7 @@ async def drop_pending_chunks(
 
 
 async def pending_stems(
-    store: Workspace, stems: Iterable[str], below: Iterable[str]
+    store: WritableWorkspace, stems: Iterable[str], below: Iterable[str]
 ) -> list[str]:
     """The stems of the pending documents of *store* at *stems* or below *below*."""
     async with session() as s:
@@ -704,19 +707,23 @@ async def count_pending(workspace_key: str | None = None) -> int:
         )
 
 
-async def delete_document(store: Workspace, reference: str, *, s: AsyncSession) -> bool:
+async def delete_document(
+    store: WritableWorkspace, reference: str, *, s: AsyncSession
+) -> bool:
     """Delete a document and its chunks.  Returns ``True`` if one was removed."""
     stem_path = stem_path_from_reference(reference)
 
     result = await s.execute(
-        delete(Document).where(_writable_filter(store), Document.stem_path == stem_path)
+        delete(Document).where(
+            _workspace_filter(store), Document.stem_path == stem_path
+        )
     )
 
     return affected_rows(result) > 0
 
 
 async def delete_subtree(
-    store: Workspace,
+    store: WritableWorkspace,
     prefix: str,
     *,
     keep: Sequence[str] = (),
@@ -730,7 +737,7 @@ async def delete_subtree(
     if not prefix:
         return 0
 
-    stmt = delete(Document).where(_writable_filter(store), stem_subtree_filter(prefix))
+    stmt = delete(Document).where(_workspace_filter(store), stem_subtree_filter(prefix))
 
     if keep:
         stmt = stmt.where(Document.stem_path.not_in(keep))
@@ -741,10 +748,10 @@ async def delete_subtree(
 
 
 async def _move_source(
-    s: AsyncSession, src: Workspace, dst: Workspace
+    s: AsyncSession, src: WritableWorkspace, dst: WritableWorkspace
 ) -> sa.ColumnElement[bool]:
-    """Authorize both ends and ensure the destination exists for a cross-workspace move."""
-    source = _writable_filter(src)
+    """Match the source's documents and ensure the destination exists for a cross-workspace move."""
+    source = _workspace_filter(src)
 
     if src != dst:
         await ensure_workspace(s, dst)
@@ -753,9 +760,9 @@ async def _move_source(
 
 
 async def move_document(
-    src_store: Workspace,
+    src_store: WritableWorkspace,
     src_stem: str,
-    dst_store: Workspace,
+    dst_store: WritableWorkspace,
     dst_stem: str,
     *,
     s: AsyncSession,
@@ -785,9 +792,9 @@ async def move_document(
 
 
 async def move_subtree(
-    src_store: Workspace,
+    src_store: WritableWorkspace,
     src_prefix: str,
-    dst_store: Workspace,
+    dst_store: WritableWorkspace,
     dst_prefix: str,
     *,
     s: AsyncSession,

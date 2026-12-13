@@ -397,19 +397,21 @@ class JobManager:
         async with self._slots:
             if (current := _JOB.get()) is not None:
                 job, lease = current
-                expired = lease.expired
-                audit(
-                    "authorization",
-                    "deny" if expired else "allow",
-                    surface="job",
-                    principal=lease.principal.kind,
-                    operation="lease",
-                )
+                starts = job.view.status == "queued"
 
-                if expired:
+                if lease.expired or starts:
+                    audit(
+                        "authorization",
+                        "deny" if lease.expired else "allow",
+                        surface="job",
+                        principal=lease.principal.kind,
+                        operation="lease",
+                    )
+
+                if lease.expired:
                     raise PermissionError(_AUTHORIZATION_EXPIRED.current)
 
-                if job.view.status == "queued":
+                if starts:
                     job.update(status="running")
                     self._publish(job)
 

@@ -6,7 +6,7 @@ from exar.memory import digest
 from exar.typing import Chunk
 
 from hivegent import workspace
-from hivegent.store import Workspace
+from hivegent.store import WritableWorkspace
 from hivegent.tools.changes import Move
 from hivegent.workspace import Location, Root, indexing
 from tests.helpers import FakeIndex, entry
@@ -14,7 +14,7 @@ from tests.helpers import FakeIndex, entry
 ENTRY = entry("doc")
 
 
-async def _index(store: Workspace, index: FakeIndex) -> bool:
+async def _index(store: WritableWorkspace, index: FakeIndex) -> bool:
     async with index.session() as s:
         document_id, _ = await index.upsert_document(
             store, ENTRY, "markdown", 1, digest("body"), s=s
@@ -26,7 +26,7 @@ async def _index(store: Workspace, index: FakeIndex) -> bool:
 
 
 async def test_chunks_land_with_their_stamp(
-    user_store: Workspace, index: FakeIndex
+    user_store: WritableWorkspace, index: FakeIndex
 ) -> None:
     assert await _index(user_store, index)
 
@@ -36,7 +36,7 @@ async def test_chunks_land_with_their_stamp(
 
 
 async def test_a_failed_write_leaves_the_stamp(
-    user_store: Workspace, index: FakeIndex
+    user_store: WritableWorkspace, index: FakeIndex
 ) -> None:
     index.failing = {"doc"}
 
@@ -47,17 +47,17 @@ async def test_a_failed_write_leaves_the_stamp(
 
 
 async def test_chunks_of_content_the_entry_let_go_do_not_land(
-    user_store: Workspace, index: FakeIndex
+    user_store: WritableWorkspace, index: FakeIndex
 ) -> None:
     """A newer write changed the description since it was read, so its own indexing lands instead."""
-    user_store.workspace_dir().joinpath("doc.md").write_text("newer")
+    user_store.path.joinpath("doc.md").write_text("newer")
 
     assert not await _index(user_store, index)
     assert index.indexed == []
 
 
 async def test_indexing_lets_other_changes_in_and_follows_a_move(
-    user_store: Workspace, index: FakeIndex, monkeypatch: pytest.MonkeyPatch
+    user_store: WritableWorkspace, index: FakeIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Chunks made while the workspace changed land on the entry, which a move carried."""
     entered, release = anyio.Event(), anyio.Event()

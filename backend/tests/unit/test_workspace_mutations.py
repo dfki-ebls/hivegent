@@ -22,7 +22,7 @@ from hivegent.db import confirmations
 from hivegent.pipelines import DEFAULT_CHUNKING, chunker_fingerprint
 from hivegent.server.operations import reads
 from hivegent.shared.text import content_hash
-from hivegent.store import GroupScope, HostGrant, Workspace
+from hivegent.store import GroupScope, HostGrant, WritableWorkspace
 from hivegent.tools.changes import (
     ChangeRefused,
     Changeset,
@@ -44,7 +44,7 @@ _HELLO = content_hash("hello world")
 class Space:
     """A personal and a group workspace over the in-memory index."""
 
-    store: Workspace
+    store: WritableWorkspace
     root: Path
     team: Path
     gateway: Gateway
@@ -74,9 +74,9 @@ class Space:
 
 
 @pytest.fixture()
-def space(user_store: Workspace, index: FakeIndex) -> Space:
+def space(user_store: WritableWorkspace, index: FakeIndex) -> Space:
     team = HostGrant().workspace(GroupScope("team"))
-    roots = user_store.workspace_dir(), team.workspace_dir()
+    roots = user_store.path, team.path
 
     for path in roots:
         path.mkdir(parents=True, exist_ok=True)

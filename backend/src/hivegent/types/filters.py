@@ -5,11 +5,10 @@ from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path, PurePosixPath
 
-from exar.memory.mounts import list_names
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
-from ..tools.entries import Part, entry_owns, is_below
+from ..tools.entries import Part, entry_owns, is_below, list_names
 
 __all__ = [
     "DocumentFilter",

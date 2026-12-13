@@ -71,7 +71,7 @@ from .local_models import local_embedder, local_reranker, warm_up
 from .reach import Reach
 from .security import OperatorUrl
 from .shared.formats import is_image_suffix
-from .store import Workspace
+from .store import WritableWorkspace
 from .tools.entries import Part
 from .tools.retrieval import SEARCHES, RetrievedChunk, SearchType, search
 
@@ -248,14 +248,16 @@ async def warm_index() -> None:
     )
 
 
-async def _document_index(store: Workspace, document_id: UUID) -> Pgvector[UUID, Chunk]:
+async def _document_index(
+    store: WritableWorkspace, document_id: UUID
+) -> Pgvector[UUID, Chunk]:
     scope = db_documents.writable_chunks(store, document_id)
 
     return (await _indexer()).narrow(scope)
 
 
 async def prepare_chunks(
-    store: Workspace, document_id: UUID, chunks: Sequence[ParsedChunk]
+    store: WritableWorkspace, document_id: UUID, chunks: Sequence[ParsedChunk]
 ) -> Prepared:
     """The rows of *document_id*'s *chunks*, embedded ahead of :func:`index_document`, outside any lock or transaction.
 
@@ -284,7 +286,7 @@ async def prepare_chunks(
 
 
 async def index_document(
-    store: Workspace, document_id: UUID, prepared: Prepared, *, s: AsyncSession
+    store: WritableWorkspace, document_id: UUID, prepared: Prepared, *, s: AsyncSession
 ) -> None:
     """Replace *document_id*'s chunk rows with *prepared* in the transaction of *s*, none for empty rows."""
     index = await _document_index(store, document_id)
@@ -403,16 +405,20 @@ class _Source:
     store_key: str
 
 
-async def _load_sources(reach: Reach, documents: Collection[UUID]) -> dict[UUID, _Source]:
+async def _load_sources(
+    reach: Reach, documents: Collection[UUID]
+) -> dict[UUID, _Source]:
     """The documents still visible and indexed when a search loads their names."""
     async with session() as s:
         rows = await s.execute(
-            db_documents.indexed_documents(reach).with_only_columns(
+            db_documents.indexed_documents(reach)
+            .with_only_columns(
                 Document.id,
                 Document.stem_path,
                 Document.original_suffix,
                 Document.workspace_key,
-            ).where(Document.id.in_(list(documents)))
+            )
+            .where(Document.id.in_(list(documents)))
         )
 
     return {

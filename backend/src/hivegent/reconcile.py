@@ -37,8 +37,9 @@ from exar.tools.common import DEFAULT_EXCLUDE_DIRS
 from .db import documents as db_documents
 from .db import sources as db_sources
 from .db.workspaces import list_workspace_keys
+from .files import remove_path
 from .shared.l10n import Localized
-from .store import HostGrant, SourceScope, Workspace, parse_scope
+from .store import HostGrant, SourceScope, Workspace, WritableWorkspace, parse_scope
 from .tools.changes import ChangeRefused
 from .tools.entries import (
     Part,
@@ -135,7 +136,7 @@ def _sweep(mirror: Path, mirrored: Collection[str]) -> int:
 
             if _subject_stem(path.relative_to(mirror).as_posix()) not in stems:
                 logger.warning("Removing %s, which no entry owns", path)
-                path.unlink(missing_ok=True)
+                remove_path(path)
                 removed += 1
 
     return removed
@@ -159,7 +160,7 @@ def _references(workspace: Path, mirrored: Collection[str] | None = None) -> set
     }
 
 
-async def reconcile_store(store: Workspace) -> int:
+async def reconcile_store(store: WritableWorkspace) -> int:
     """Bring *store*'s SQL index back into agreement with its disk content.
 
     The filesystem is the source of truth: in a source's mirror, the files
@@ -211,13 +212,13 @@ def _disk_store_keys() -> set[str]:
 
 async def _known_stores(
     host: HostGrant, workspace_key: str | None = None
-) -> list[Workspace]:
+) -> list[WritableWorkspace]:
     """Every workspace known to SQL or present on disk, or the one of *workspace_key*, granted for writing by the *host*.
 
     Raises:
         ValueError: For a *workspace_key* known to neither.
     """
-    stores: list[Workspace] = []
+    stores: list[WritableWorkspace] = []
 
     for key in sorted(await list_workspace_keys() | _disk_store_keys()):
         if workspace_key not in (None, key):
@@ -234,10 +235,10 @@ async def _known_stores(
     return stores
 
 
-async def _reconcile_stores(stores: Collection[Workspace]) -> Mapping[str, int]:
+async def _reconcile_stores(stores: Collection[WritableWorkspace]) -> Mapping[str, int]:
     """Reconcile *stores* concurrently, each holding its own lock, see :func:`reconcile_all`."""
 
-    async def _reconcile_safe(store: Workspace) -> int | None:
+    async def _reconcile_safe(store: WritableWorkspace) -> int | None:
         try:
             return await reconcile_store(store)
         except Exception:

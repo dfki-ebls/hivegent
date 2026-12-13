@@ -8,8 +8,7 @@ that parent or a wipe of the workspace, taking its documents along.
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..store import GlobalScope, GroupScope, SourceScope, UserScope
-from ..store import Workspace as Store
+from ..store import GlobalScope, GroupScope, SourceScope, UserScope, WritableWorkspace
 from ._common import ensure_row
 from .engine import session
 from .groups import ensure_group
@@ -25,9 +24,8 @@ __all__ = [
 ]
 
 
-async def ensure_workspace(s: AsyncSession, store: Store) -> None:
-    """Materialise the writable workspace and its parent before a document lands in it."""
-    store.require_writable()
+async def ensure_workspace(s: AsyncSession, store: WritableWorkspace) -> None:
+    """Materialise the workspace and its parent before a document lands in it."""
     scope = store.scope
 
     match scope:
@@ -56,11 +54,6 @@ async def delete_all_workspaces() -> None:
         await s.execute(delete(Workspace))
 
 
-async def delete_workspace(store: Store, *, s: AsyncSession) -> None:
-    """Delete the row of *store*, which takes its documents and chunks along.
-
-    Raises:
-        AccessDenied: When *store* is not granted :attr:`~hivegent.store.Grant.WRITE`.
-    """
-    store.require_writable()
+async def delete_workspace(store: WritableWorkspace, *, s: AsyncSession) -> None:
+    """Delete the row of *store*, which takes its documents and chunks along."""
     await s.execute(delete(Workspace).where(Workspace.key == store.store_key))

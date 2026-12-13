@@ -45,7 +45,9 @@ from tests.helpers import in_run, run_context
 
 
 def _config(config: dict[str, Any]) -> McpServer:
-    return TypeAdapter(McpServer).validate_python(config)
+    return TypeAdapter(McpServer).validate_python(
+        {"allowed_tools": ["lookup", "delete"], **config}
+    )
 
 
 def _app() -> FastMCP:
@@ -88,9 +90,7 @@ def _server(
     toolset_type: type[MCPToolset[UserDeps]] = MCPToolset, **config: object
 ) -> CatalogServer:
     toolset = toolset_type(_app(), include_instructions=True)
-    server = _config(
-        {"url": "https://crm.test/mcp", "blocked_tools": ["export"], **config}
-    )
+    server = _config({"url": "https://crm.test/mcp", **config})
 
     return CatalogServer("crm", server, catalog._client("crm", server, toolset))
 
@@ -356,6 +356,16 @@ def test_a_stdio_server_takes_the_fields_of_its_transport_alone() -> None:
         _ = CatalogServer.build("crm", _config({"url": "https://crm.test/sse"}))
 
 
+def test_only_a_trusted_server_may_allow_every_tool() -> None:
+    assert _config({"url": "https://x.test/mcp", "allowed_tools": "*", "trusted": True})
+
+    with pytest.raises(ValidationError, match="untrusted"):
+        _ = _config({"url": "https://x.test/mcp", "allowed_tools": "*"})
+
+    with pytest.raises(ValidationError, match="allowed_tools"):
+        _ = TypeAdapter(McpServer).validate_python({"url": "https://x.test/mcp"})
+
+
 async def test_a_stdio_server_runs_with_its_own_environment_alone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -368,6 +378,7 @@ async def test_a_stdio_server_runs_with_its_own_environment_alone(
             "args": [str(script)],
             "env": {"PLAIN": "p"},
             "secret_env": {"TOKEN": "t"},
+            "allowed_tools": ["environment"],
             "trusted": True,
         }
     )

@@ -11,12 +11,13 @@ filesystem and SQL end-to-end, and its prefix (``/srv``, ``@<id>``, ``~``,
 answer to which scopes a principal sees, in the order user, groups, global.
 
 :class:`User` is the request's principal, and the only source of the
-workspaces a request may touch: each carries the :class:`Grant` it was
-derived with, so a store the user may only read, a source's mirror always
-among them, can never be written (:meth:`Workspace.require_writable`,
-enforced where every mutation takes its lock and in every SQL write).  A :class:`Workspace` has no public
-constructor, so its grant comes from a :class:`User` or, for the host's own
-work, from a :class:`HostGrant`.
+workspaces a request may touch: one the user may change is a
+:class:`WritableWorkspace`, so a store the user may only read, a source's mirror
+always among them, can never reach a function that changes files, rows, an
+index, or a lock, which every one takes the writable type and the type
+checker enforces.  A :class:`Workspace` has no public constructor, so
+either kind comes from a :class:`User` or, for the host's own work, from a
+:class:`HostGrant`.
 Only the workspace files live on disk per workspace, under
 ``<data_dir>/workspace/<store_key>/``, and chunk visibility derives from the
 document FK.
@@ -25,10 +26,9 @@ document FK.
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
-from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import ClassVar, Literal, Self
+from typing import ClassVar, Literal, Self, overload
 
 from exar.memory.mounts import canonical, render, strip
 
@@ -48,7 +48,6 @@ __all__ = [
     "USER_PREFIX",
     "AccessDenied",
     "GlobalScope",
-    "Grant",
     "GroupScope",
     "HostGrant",
     "PrincipalKind",
@@ -59,6 +58,7 @@ __all__ = [
     "UserScope",
     "Workspace",
     "WorkspaceScope",
+    "WritableWorkspace",
     "parse_scope",
     "split_scope_path",
 ]
@@ -265,16 +265,9 @@ def split_scope_path(raw: str) -> tuple[str, str]:
     raise ValueError(_invalid_path(raw).current)
 
 
-class Grant(Enum):
-    """What the holder of a :class:`Workspace` may do to it."""
-
-    READ = "read"
-    WRITE = "write"
-
-
-@dataclass(slots=True, frozen=True, init=False)
+@dataclass(slots=True, frozen=True, init=False, eq=False)
 class Workspace:
-    """The workspace of one :data:`WorkspaceScope`, with the grant it was built with.
+    """The workspace of one :data:`WorkspaceScope`, which its holder may only read.
 
     Each workspace owns a directory at ``<data_dir>/workspace/<store_key>/``,
     a source's its mirror at ``<data_dir>/sources/<id>/``, and the
@@ -283,37 +276,29 @@ class Workspace:
     of the changeset gateway whose changes carry rows, an index, and
     announcements.
 
-    It has no public constructor, and neither ``dataclasses.replace`` nor a
-    copy changes its grant: :class:`User` derives every grant a request
-    holds and :class:`HostGrant` the host's.  *grant* takes no part in
-    equality, so the same store read and written is one store.
+    It has no public constructor: :class:`User` derives every workspace a
+    request holds and :class:`HostGrant` the host's, a
+    :class:`WritableWorkspace` where the grant allows changing it.  Equality
+    is by scope alone, so the same store read and written is one store.
     """
 
     scope: WorkspaceScope
-    grant: Grant = field(compare=False)
+    writable: ClassVar[bool] = False
+    """Whether its holder may change it, which only a :class:`WritableWorkspace` does."""
 
     @classmethod
-    def _granted(cls, scope: WorkspaceScope, grant: Grant) -> Self:
+    def _granted(cls, scope: WorkspaceScope) -> Self:
         """The one constructor, for :class:`User` and :class:`HostGrant`."""
         store = object.__new__(cls)
         object.__setattr__(store, "scope", scope)
-        object.__setattr__(store, "grant", grant)
 
         return store
 
-    @property
-    def writable(self) -> bool:
-        """Whether its holder may change it."""
-        return self.grant is Grant.WRITE
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Workspace) and self.scope == other.scope
 
-    def require_writable(self) -> None:
-        """Refuse a change to a store not granted for writing, as every mutation's lock and SQL write do.
-
-        Raises:
-            AccessDenied: When the store is not granted :attr:`Grant.WRITE`.
-        """
-        if not self.writable:
-            raise AccessDenied(_READ_ONLY.current)
+    def __hash__(self) -> int:
+        return hash(self.scope)
 
     @property
     def store_key(self) -> str:
@@ -365,18 +350,18 @@ class Workspace:
         """
         found = canonical(self.path, local)
 
-        return None if found is None else found[1]
+        return None if found is None else self.path.resolve() / found
 
-    def workspace_dir(self) -> Path:
-        """Return the workspace directory, creating it if needed.
 
-        Contains source files, markdown companions, and recursive
-        asset directories.  No other on-disk artifacts live here.
-        """
-        self.require_writable()
-        path = self.path
-        path.mkdir(parents=True, exist_ok=True)
-        return path
+@dataclass(slots=True, frozen=True, init=False, eq=False)
+class WritableWorkspace(Workspace):
+    """A :class:`Workspace` its holder may also change.
+
+    Every function that writes its files, rows, index, or lock takes this
+    type, so a store granted for reading alone cannot reach one.
+    """
+
+    writable: ClassVar[bool] = True
 
 
 @dataclass(slots=True, frozen=True)
@@ -389,9 +374,9 @@ class HostGrant:
     :class:`User` grants.
     """
 
-    def workspace(self, scope: WorkspaceScope) -> Workspace:
-        """The workspace of *scope*, granted for writing."""
-        return Workspace._granted(scope, Grant.WRITE)
+    def workspace(self, scope: WorkspaceScope) -> WritableWorkspace:
+        """The workspace of *scope*, writable."""
+        return WritableWorkspace._granted(scope)
 
 
 type PrincipalKind = Literal["person", "service"]
@@ -456,19 +441,19 @@ class User:
             return
 
         if not self.is_service:
-            yield Workspace._granted(UserScope(self.id), Grant.WRITE)
+            yield WritableWorkspace._granted(UserScope(self.id))
 
             for group in sorted(self.all_groups):
-                grant = Grant.WRITE if group in self.write_groups else Grant.READ
-                yield Workspace._granted(GroupScope(group), grant)
+                kind = WritableWorkspace if group in self.write_groups else Workspace
+                yield kind._granted(GroupScope(group))
 
-        yield Workspace._granted(
-            GlobalScope(), Grant.WRITE if self.is_admin else Grant.READ
+        yield (WritableWorkspace if self.is_admin else Workspace)._granted(
+            GlobalScope()
         )
 
         for source_id, source in settings.sources.items():
             if self.sees(source.groups):
-                yield Workspace._granted(SourceScope(source_id), Grant.READ)
+                yield Workspace._granted(SourceScope(source_id))
 
     def holds(self, other: User) -> bool:
         """Whether this principal holds every grant of *other*, so it may continue what *other* started.
@@ -538,11 +523,29 @@ class User:
         """Whether the principal sees what is shared with *groups*, everyone when there are none."""
         return bool(self.id) and (not groups or not self.all_groups.isdisjoint(groups))
 
+    @overload
+    def workspaces(
+        self, *, writable: Literal[True]
+    ) -> tuple[WritableWorkspace, ...]: ...
+
+    @overload
+    def workspaces(self, *, writable: bool = False) -> tuple[Workspace, ...]: ...
+
     def workspaces(self, *, writable: bool = False) -> tuple[Workspace, ...]:
         """The workspace of every scope and source the principal sees, or with *writable* only those it changes."""
         return tuple(
-            store for store in self.grants.values() if not writable or store.writable
+            store
+            for store in self.grants.values()
+            if not writable or isinstance(store, WritableWorkspace)
         )
+
+    @overload
+    def workspace(
+        self, prefix: str, *, writable: Literal[True]
+    ) -> WritableWorkspace: ...
+
+    @overload
+    def workspace(self, prefix: str, *, writable: bool = False) -> Workspace: ...
 
     def workspace(self, prefix: str, *, writable: bool = False) -> Workspace:
         """The workspace whose paths lead with *prefix*, as the token grants it.
@@ -556,16 +559,16 @@ class User:
         if store is None:
             raise AccessDenied(_NOT_VISIBLE.current)
 
-        if writable:
-            store.require_writable()
+        if writable and not isinstance(store, WritableWorkspace):
+            raise AccessDenied(_READ_ONLY.current)
 
         return store
 
     @property
-    def home(self) -> Workspace:
+    def home(self) -> WritableWorkspace:
         """The personal workspace.
 
         Raises:
             AccessDenied: For a service principal, which has none.
         """
-        return self.workspace(USER_PREFIX)
+        return self.workspace(USER_PREFIX, writable=True)

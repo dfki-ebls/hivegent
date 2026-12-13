@@ -14,7 +14,7 @@ import anyio.to_thread
 from ..config import settings
 from ..db.workspaces import delete_workspace
 from ..files import remove_path
-from ..store import Workspace
+from ..store import Workspace, WritableWorkspace
 from ..tools.changes import WorkspaceChanged
 from .changeset import Gateway, RowChange
 from .changeset.apply import Wipe
@@ -27,7 +27,7 @@ __all__ = [
 
 
 async def delete_all(
-    store: Workspace,
+    store: WritableWorkspace,
     *beside: Root,
     rows: Sequence[RowChange] = (),
     gateway: Gateway | None = None,

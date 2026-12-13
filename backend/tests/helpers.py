@@ -47,7 +47,7 @@ from hivegent.db.conversations.models import owned_handle
 from hivegent.db.documents import EntryState
 from hivegent.metadata import EntryMetadata, EntryOrigin
 from hivegent.security import OperatorUrl
-from hivegent.store import User, Workspace
+from hivegent.store import User, WritableWorkspace
 from hivegent.tools.entries import ContentStat, Part, stem_path_from_reference
 from hivegent.tools.workspace_os import ChangesetLimits
 from hivegent.types import FilterEntry
@@ -253,7 +253,7 @@ class FakeIndex:
 
     def add(
         self,
-        store: Workspace,
+        store: WritableWorkspace,
         metadata: EntryMetadata,
         *,
         digest: str | None = None,
@@ -265,7 +265,7 @@ class FakeIndex:
         state = EntryState(digest, chunker, stat, metadata)
         self.rows[key] = _Row(self.rows[key].id if key in self.rows else uuid4(), state)
 
-    def stems(self, store: Workspace) -> list[str]:
+    def stems(self, store: WritableWorkspace) -> list[str]:
         """The stems of the rows of *store*, sorted."""
         return sorted(stem for key, stem in self.rows if key == store.store_key)
 
@@ -316,7 +316,7 @@ class FakeIndex:
         return s.xid
 
     async def get_entry_metadata(
-        self, store: Workspace, reference: str, *, s: FakeSession
+        self, store: WritableWorkspace, reference: str, *, s: FakeSession
     ) -> EntryMetadata | None:
         """The metadata of the row of *reference*, if it has one."""
         _ = s
@@ -325,10 +325,10 @@ class FakeIndex:
         return row.state.metadata if row else None
 
     async def get_entries_metadata(
-        self, references: Iterable[tuple[Workspace, str]]
-    ) -> dict[tuple[Workspace, str], EntryMetadata]:
+        self, references: Iterable[tuple[WritableWorkspace, str]]
+    ) -> dict[tuple[WritableWorkspace, str], EntryMetadata]:
         """The metadata of every row among *references*, by store and stem."""
-        found: dict[tuple[Workspace, str], EntryMetadata] = {}
+        found: dict[tuple[WritableWorkspace, str], EntryMetadata] = {}
 
         for store, reference in references:
             stem = stem_path_from_reference(reference)
@@ -339,7 +339,7 @@ class FakeIndex:
         return found
 
     async def get_entry_state(
-        self, store: Workspace, reference: str, *, s: FakeSession
+        self, store: WritableWorkspace, reference: str, *, s: FakeSession
     ) -> EntryState | None:
         """The state of the row of *reference*, if it has one."""
         _ = s
@@ -347,7 +347,7 @@ class FakeIndex:
 
         return row.state if row else None
 
-    async def get_entry_states(self, store: Workspace) -> dict[str, EntryState]:
+    async def get_entry_states(self, store: WritableWorkspace) -> dict[str, EntryState]:
         """The state of every row of *store* by its description path."""
         return {
             Part(stem, "description").path: row.state
@@ -357,7 +357,7 @@ class FakeIndex:
 
     async def update_entry(
         self,
-        store: Workspace,
+        store: WritableWorkspace,
         metadata: EntryMetadata,
         stat: ContentStat | None,
         *,
@@ -374,7 +374,7 @@ class FakeIndex:
 
     async def upsert_document(
         self,
-        store: Workspace,
+        store: WritableWorkspace,
         metadata: EntryMetadata,
         pipeline: str,
         line_count: int,
@@ -399,7 +399,7 @@ class FakeIndex:
         return self.rows[key].id, self.rows[key].state
 
     async def get_document_stem(
-        self, store: Workspace, document_id: UUID, *, s: FakeSession
+        self, store: WritableWorkspace, document_id: UUID, *, s: FakeSession
     ) -> str | None:
         """The stem of *document_id*, if it still exists in *store*."""
         _ = s
@@ -414,16 +414,20 @@ class FakeIndex:
         )
 
     async def prepare_chunks(
-        self, store: Workspace, document_id: UUID, chunks: Sequence[Chunk]
+        self, store: WritableWorkspace, document_id: UUID, chunks: Sequence[Chunk]
     ) -> Prepared:
         """The chunks of a document, which need no embedding here."""
-        store.require_writable()
-        _ = document_id, chunks
+        _ = store, document_id, chunks
 
         return Prepared([])
 
     async def index_document(
-        self, store: Workspace, document_id: UUID, prepared: Prepared, *, s: FakeSession
+        self,
+        store: WritableWorkspace,
+        document_id: UUID,
+        prepared: Prepared,
+        *,
+        s: FakeSession,
     ) -> None:
         """Write the chunks of a document, which fails for a stem of :attr:`failing`."""
         _ = prepared, s
@@ -436,7 +440,7 @@ class FakeIndex:
 
     async def set_content_state(
         self,
-        store: Workspace,
+        store: WritableWorkspace,
         document_id: UUID,
         content_digest: str,
         chunker: str,
@@ -455,7 +459,12 @@ class FakeIndex:
         )
 
     async def set_content_stat(
-        self, store: Workspace, document_id: UUID, stat: ContentStat | None, *, s: FakeSession
+        self,
+        store: WritableWorkspace,
+        document_id: UUID,
+        stat: ContentStat | None,
+        *,
+        s: FakeSession,
     ) -> None:
         """Stamp the stat of a document alone."""
         _ = s
@@ -463,7 +472,7 @@ class FakeIndex:
         row.state = replace(row.state, content_stat=stat)
 
     def _pending_within(
-        self, store: Workspace, stems: Iterable[str], below: Iterable[str]
+        self, store: WritableWorkspace, stems: Iterable[str], below: Iterable[str]
     ) -> list[str]:
         stems, below = set(stems), tuple(f"{prefix}/" for prefix in below)
 
@@ -477,7 +486,7 @@ class FakeIndex:
 
     async def drop_pending_chunks(
         self,
-        store: Workspace,
+        store: WritableWorkspace,
         stems: Iterable[str],
         below: Iterable[str],
         *,
@@ -489,7 +498,7 @@ class FakeIndex:
 
     async def unindex(
         self,
-        store: Workspace,
+        store: WritableWorkspace,
         stems: Collection[str],
         below: Collection[str],
         *,
@@ -505,13 +514,13 @@ class FakeIndex:
         await self.drop_pending_chunks(store, stems, below, s=s)
 
     async def pending_stems(
-        self, store: Workspace, stems: Iterable[str], below: Iterable[str]
+        self, store: WritableWorkspace, stems: Iterable[str], below: Iterable[str]
     ) -> list[str]:
         """The stems of the pending rows of *store* at *stems* or below *below*."""
         return self._pending_within(store, stems, below)
 
     async def delete_document(
-        self, store: Workspace, reference: str, *, s: FakeSession
+        self, store: WritableWorkspace, reference: str, *, s: FakeSession
     ) -> bool:
         """Drop the row of *reference*, whether it had one."""
         _ = s
@@ -523,7 +532,7 @@ class FakeIndex:
 
     async def delete_subtree(
         self,
-        store: Workspace,
+        store: WritableWorkspace,
         prefix: str,
         *,
         keep: Sequence[str] = (),
@@ -547,9 +556,9 @@ class FakeIndex:
 
     async def move_document(
         self,
-        src_store: Workspace,
+        src_store: WritableWorkspace,
         src: str,
-        dst_store: Workspace,
+        dst_store: WritableWorkspace,
         dst: str,
         *,
         s: FakeSession,
@@ -574,9 +583,9 @@ class FakeIndex:
 
     async def move_subtree(
         self,
-        src_store: Workspace,
+        src_store: WritableWorkspace,
         src: str,
-        dst_store: Workspace,
+        dst_store: WritableWorkspace,
         dst: str,
         *,
         s: FakeSession,
@@ -596,7 +605,7 @@ class FakeIndex:
         for key in below:
             self._land(self.rows.pop(key), dst_store, dst + key[1][len(src) :])
 
-    def _land(self, row: _Row, store: Workspace, stem: str) -> None:
+    def _land(self, row: _Row, store: WritableWorkspace, stem: str) -> None:
         metadata = row.state.metadata
         suffix = (
             None
@@ -621,9 +630,7 @@ class FakeIndex:
         )
         self.rows[store.store_key, stem] = row
 
-    def _row(self, store: Workspace, document_id: UUID) -> _Row:
-        store.require_writable()
-
+    def _row(self, store: WritableWorkspace, document_id: UUID) -> _Row:
         return next(
             row
             for (key, _), row in self.rows.items()

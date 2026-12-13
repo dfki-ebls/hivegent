@@ -1,14 +1,14 @@
 """Helpers for logical stem-based workspace entries."""
 
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Literal, Self
 
 from cbrkit.io import COMPANION_SUFFIXES, SUFFIXES, Companion, companion, subject
-from exar.memory.mounts import Listdir, folds_case, list_names, respell
+from exar.memory.mounts import Mount, fold, folds_case
 from exar.text import nfc
 
 from ..shared.formats import DOCUMENT_EXTENSION, is_markdown_suffix
@@ -27,7 +27,6 @@ __all__ = [
     "entry_exists",
     "entry_owns",
     "find_original_for_stem",
-    "folds_case",
     "is_assets_dir",
     "is_below",
     "is_case_base_file",
@@ -109,6 +108,31 @@ class TreeStat:
             return cls(tuple(sorted(parts)))
         except OSError:
             return None
+
+
+type Listdir = Callable[[Path], Sequence[str]]
+"""Lists the names in a folder, which a caller resolving many paths caches or overlays with its own."""
+
+
+def list_names(folder: Path, /) -> list[str]:
+    """The names in *folder*, none when it cannot be listed."""
+    return Mount(source=folder).listdir()
+
+
+def respell(root: Path, local: str, listdir: Listdir = list_names, /) -> str:
+    """*local* with each segment spelled the way *listdir* names it where the filesystem folds case, a segment it does not name keeping its spelling."""
+    if not local or not folds_case(root):
+        return local
+
+    spelled = PurePosixPath()
+
+    for part in PurePosixPath(local).parts:
+        key = fold(part)
+        spelled /= next(
+            (name for name in listdir(root / spelled) if fold(name) == key), part
+        )
+
+    return str(spelled)
 
 
 def path_key(path: str, *, folded: bool) -> str:

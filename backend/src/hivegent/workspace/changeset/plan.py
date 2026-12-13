@@ -5,6 +5,8 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path, PurePosixPath
 
+from exar.memory.mounts import folds_case
+
 from ...config import sanitize_document_path
 from ...tools.cases.casebase import matches_revision
 from ...tools.changes import (
@@ -19,7 +21,6 @@ from ...tools.entries import (
     EntryPaths,
     Listdir,
     find_original_for_stem,
-    folds_case,
     is_below,
     is_description_file,
     is_inside_assets_dir,

@@ -49,7 +49,7 @@ from stat import S_ISDIR, S_ISREG
 from typing import Any, NamedTuple, NoReturn, TypeGuard, override
 
 from exar.errors import Retry
-from exar.memory.mounts import entry_stat, targets
+from exar.memory.mounts import targets
 from exar.text import NOT_TEXT_REASON, decode, nfc
 from exar.tools.common import (
     DEFAULT_EXCLUDE_DIRS,
@@ -633,7 +633,7 @@ class WorkspaceOS(AbstractOS):
         ):
             return None
 
-        st = entry_stat(absolute)
+        st = sp.mount.stat(local)
 
         return None if st is None else Entry(sp, local, absolute, st)
 
@@ -739,7 +739,7 @@ class WorkspaceOS(AbstractOS):
 
     @override
     def path_is_symlink(self, path: PurePosixPath) -> bool:
-        # `entry_stat` reports a symlink as absent rather than following it, so
+        # `Mount.stat` reports a symlink as absent rather than following it, so
         # the mount never has one to admit to.
         return False
 

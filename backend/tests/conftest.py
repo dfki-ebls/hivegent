@@ -190,7 +190,10 @@ def user_store(data_dir: Path):
     from hivegent.store import HostGrant, UserScope
 
     _ = data_dir
-    return HostGrant().workspace(UserScope("testuser"))
+    store = HostGrant().workspace(UserScope("testuser"))
+    store.path.mkdir(parents=True)
+
+    return store
 
 
 @pytest.fixture()

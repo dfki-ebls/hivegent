@@ -40,7 +40,7 @@ from ..pipelines import (
     get_chunker,
 )
 from ..sources.catalog import chunking_of
-from ..store import Workspace
+from ..store import Workspace, WritableWorkspace
 from ..tools.entries import (
     ContentStat,
     EntryPaths,
@@ -109,7 +109,7 @@ async def _holds(
 
 @asynccontextmanager
 async def _holding(
-    store: Workspace, document_id: UUID, stat: ContentStat | None
+    store: WritableWorkspace, document_id: UUID, stat: ContentStat | None
 ) -> AsyncGenerator[AsyncSession | None]:
     """A transaction under the lock while the entry still holds *stat*, else ``None``."""
     async with locked_transaction(Root.of(store)) as s:
@@ -120,11 +120,13 @@ async def _holding(
 class _DocumentTable:
     """The chunk table as an `exar.ingest.ChunkStore`, landing while the entry holds *stat*."""
 
-    store: Workspace
+    store: WritableWorkspace
     stat: ContentStat | None
 
     async def replace(self, document_id: UUID, ingested: Ingested, /) -> bool:
-        prepared = await retrieval.prepare_chunks(self.store, document_id, ingested.chunks)
+        prepared = await retrieval.prepare_chunks(
+            self.store, document_id, ingested.chunks
+        )
 
         async with _holding(self.store, document_id, self.stat) as s:
             if s is None:
@@ -132,14 +134,19 @@ class _DocumentTable:
 
             await retrieval.index_document(self.store, document_id, prepared, s=s)
             await db_documents.set_content_state(
-                self.store, document_id, ingested.digest, ingested.chunker, self.stat, s=s
+                self.store,
+                document_id,
+                ingested.digest,
+                ingested.chunker,
+                self.stat,
+                s=s,
             )
 
             return True
 
 
 async def chunk_and_index_document(
-    store: Workspace,
+    store: WritableWorkspace,
     document_id: UUID,
     content: str,
     *,
@@ -189,7 +196,7 @@ class Pending:
 
 
 async def upsert_pending(
-    store: Workspace,
+    store: WritableWorkspace,
     entry: EntryMetadata,
     content: str,
     stat: ContentStat | None,
@@ -282,7 +289,7 @@ def _is_current(
     return state.metadata == entry and _chunked_currently(store, state, entry)
 
 
-async def index_projection(store: Workspace, pending: Pending) -> bool:
+async def index_projection(store: WritableWorkspace, pending: Pending) -> bool:
     """Index *pending* if its text or chunker changed, else stamp its stat, returning whether SQL changed.
 
     Its row already holds the entry's metadata, written with it.
@@ -303,13 +310,15 @@ async def index_projection(store: Workspace, pending: Pending) -> bool:
         if s is None:
             return False
 
-        await db_documents.set_content_stat(store, pending.document_id, pending.stat, s=s)
+        await db_documents.set_content_stat(
+            store, pending.document_id, pending.stat, s=s
+        )
 
         return True
 
 
 async def _derive_entry(
-    store: Workspace,
+    store: WritableWorkspace,
     resolved: EntryPaths,
     stat: ContentStat | None,
     *,
@@ -377,7 +386,7 @@ async def _derive_entry(
 
 
 async def sync_entries_from_disk(
-    store: Workspace,
+    store: WritableWorkspace,
     references: Iterable[str],
     states: Mapping[str, db_documents.EntryState] = MappingProxyType({}),
 ) -> int:

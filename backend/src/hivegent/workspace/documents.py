@@ -21,7 +21,7 @@ from exar.text import Decoded, decode, plural, replace_once
 from ..shared.formats import BINARY_WRITE_REASON
 from ..shared.l10n import Localized
 from ..shared.text import content_hash
-from ..store import Workspace
+from ..store import WritableWorkspace
 from ..tools.changes import Basis, ChangeRefused, TextEdit, WriteMode
 from ..tools.entries import ContentStat, TreeStat
 from ..workspace_events import announce_workspace_changed
@@ -463,7 +463,7 @@ def derive_text(
     return current, content, report + note
 
 
-async def rechunk(store: Workspace, safe: str) -> None:
+async def rechunk(store: WritableWorkspace, safe: str) -> None:
     """Re-chunk an existing markdown document with the operator's chunking pipeline.
 
     Only reading it and upserting its row hold the lock, see :mod:`hivegent.workspace.indexing`.

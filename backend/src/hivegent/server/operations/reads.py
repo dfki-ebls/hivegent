@@ -8,14 +8,13 @@ the filesystem to resolve URLs to bytes.  Mutations live in
 import logging
 from collections.abc import Callable
 from pathlib import Path
-from stat import S_ISREG
 from tempfile import SpooledTemporaryFile
 from types import MappingProxyType
 from urllib.parse import quote
 
 import anyio
 import anyio.to_thread
-from exar.memory.mounts import entry_stat
+from exar.memory.mounts import Mount
 from exar.text import decode
 from fastapi import HTTPException
 from starlette.responses import (
@@ -139,13 +138,10 @@ def list_assets(store: Workspace, safe: str) -> AssetListResponse:
 
     md_files: dict[Path, Path] = {}
     asset_files: list[tuple[Path, int]] = []
-    for item in sorted(assets_path.rglob("*")):
-        # A symlink counts as absent, since it could name a file outside the workspace.
-        st = entry_stat(item)
-        if st is None or not S_ISREG(st.st_mode):
-            continue
-        relative = item.relative_to(assets_path)
-        if item.suffix == DOCUMENT_EXTENSION:
+    # The walk skips symlinks, which could name a file outside the workspace.
+    for local, st in Mount(source=assets_path, exclude=()).walk():
+        relative = Path(local)
+        if relative.suffix == DOCUMENT_EXTENSION:
             md_files[relative.with_suffix("")] = relative
         else:
             asset_files.append((relative, st.st_size))

@@ -74,7 +74,7 @@ flowchart LR
 - Conversations are kept by a pydantic-ai `ConversationStore` on PostgreSQL (`db.conversations.PostgresConversationStore`), whose records name each conversation's active history, its branches, the calls a paused run awaits, and its usage.
 - Everything owned is owned by one scope, `global`, `group:<id>`, or `user:<id>` (`store.Scope`), and `User.scopes` alone answers which ones a principal sees, in that order.
 - Each workspace lives under `data/workspace/<store_key>/`, keyed by its scope's token, which also keys its `workspaces` row, the parent of its documents, which goes with its user, group, or source, or with a wipe of the workspace.
-  Every authenticated user reads the global workspace (`/srv` in paths) and only admins write it, a grant that only `User` and the host's `store.HostGrant` mint, since a `Workspace` has no public constructor.
+  Every authenticated user reads the global workspace (`/srv` in paths) and only admins write it, a `store.WritableWorkspace` that only `User` and the host's `store.HostGrant` mint, since a `Workspace` has no public constructor.
 - External sources (`settings.sources`, `sources/`) are file stores only the operator declares, their secrets in credential files, each mirrored to `data/sources/<id>/` and mounted at `/mnt/<id>` for the members of its `groups`, everyone when empty (`store.SourceScope`).
   A mirror is a workspace keyed `source:<id>`, so search, citations, and previews work unchanged, and its `workspaces` row names the source as its parent.
   A `shared.connectors.Connector` (plugins contribute more) lists the source as a full or incremental delta and reads it, through a client confined to the source's hosts, and the built-in one speaks WebDAV with Nextcloud's `sync-collection` deltas.
@@ -83,7 +83,7 @@ flowchart LR
   Only the `sources` and `source_items` tables hold state, the cursor, the requested sync, the held deletions, and each remote id's path and version, which a full sync rebuilds.
   A file the source reports removed is deleted at once, one missing from a complete listing at once too, as rclone does, but such deletions that empty the mirror or pass `max_sweep_share` of it wait for an admin, while the rest of the sync lands.
   A listing the source refused in part names the refused paths, so the sync lands the rest but deletes only what the source reports removed and shows them as the source's error, as rclone refuses deletions after a listing error.
-  Sources are read-only by design: a connector only lists and reads, and every principal holds a mirror under `Grant.READ`, so only the host's sync changes it (`store.Grant`).
+  Sources are read-only by design: a connector only lists and reads, and every principal holds a mirror as a read-only `Workspace`, never a `store.WritableWorkspace`, so only the host's sync changes it.
 - Each conversation owns `data/conversations/<user_id>/<id>/`, outside every workspace.
   Its `tmp/` is the agent's `/tmp`, writable without approval and holding oversized tool results under `/tmp/.tool-results/`.
   Its `changesets/` holds what programs staged for approval, and every saved turn or compaction keeps only those that a pending `apply_changes` call still awaits.

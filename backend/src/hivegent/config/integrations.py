@@ -192,8 +192,9 @@ class McpServerSettings(Section):
     """What every external MCP server shares, whatever its transport.
 
     ``groups`` narrows it to the members of those groups, everyone seeing it
-    when empty.  ``allowed_tools`` (all when unset) and ``blocked_tools``
-    select the tools offered by their names on the server.  ``effects``
+    when empty.  ``allowed_tools`` lists the tools offered by their names on
+    the server, or is ``"*"`` for all of them, which only a ``trusted`` server
+    may have.  ``effects``
     declares what tools may do by these names, else the hints a ``trusted``
     server announces decide it, while every other tool of an untrusted one is
     treated as ``execute``, and its instructions never reach the model.
@@ -202,22 +203,18 @@ class McpServerSettings(Section):
     """
 
     groups: Groups = []
-    allowed_tools: list[str] | None = None
-    blocked_tools: list[str] = []
+    allowed_tools: frozenset[str] | Literal["*"]
     effects: dict[str, Effect] = {}
     trusted: bool = False
     timeout_seconds: PositiveFloat = 30.0
     refresh_seconds: PositiveFloat = 300.0
 
-    def offers(self, name: str) -> bool:
-        """Whether the server's tool *name* is offered.
+    @model_validator(mode="after")
+    def _check_allowed_tools(self) -> Self:
+        if self.allowed_tools == "*" and not self.trusted:
+            raise ValueError("An untrusted server needs the names of its allowed tools")
 
-        >>> HttpMcpServer(url="https://x.test/mcp", blocked_tools=["drop"]).offers("drop")
-        False
-        """
-        return (
-            self.allowed_tools is None or name in self.allowed_tools
-        ) and name not in self.blocked_tools
+        return self
 
 
 class HttpMcpServer(HeaderSettings, McpServerSettings):
@@ -381,7 +378,9 @@ class ApiSettings(HeaderSettings, DataSourceSettings):
     """An HTTP API whose operations the agent calls, one tool each.
 
     ``spec`` is the path of its OpenAPI 3 document, JSON or YAML, and only the
-    ``operations`` named by their ``operationId`` are offered.  A ``GET`` or
+    ``operations`` named by their ``operationId`` are offered, with the header
+    and cookie parameters named in ``header_parameters`` and ``cookie_parameters``
+    only, none by default.  A ``GET`` or
     ``HEAD`` reads and any other method asks the user first, and every request
     goes to the origin of ``url`` with the headers (see `HeaderSettings`),
     whose secrets come from credential files such as
@@ -392,6 +391,8 @@ class ApiSettings(HeaderSettings, DataSourceSettings):
     url: HttpOperatorUrl
     spec: Path
     operations: list[str] = Field(min_length=1)
+    header_parameters: list[str] = []
+    cookie_parameters: list[str] = []
     max_response_bytes: PositiveInt = 1_000_000
 
     @property

@@ -14,7 +14,7 @@ import anyio
 import anyio.to_thread
 
 from ..metadata import EntryOrigin
-from ..store import Workspace
+from ..store import WritableWorkspace
 from ..tools.changes import Basis
 from ..tools.entries import ContentStat, stem_path_from_reference
 from ..types import ProgressReporter
@@ -30,7 +30,7 @@ __all__ = [
 
 
 async def upload(
-    store: Workspace,
+    store: WritableWorkspace,
     filepath: str,
     content: bytes,
     *,
@@ -69,7 +69,7 @@ async def upload(
 
 
 async def replace_original(
-    store: Workspace,
+    store: WritableWorkspace,
     safe: str,
     content: bytes,
     *,
@@ -97,7 +97,7 @@ async def replace_original(
 
 
 async def reconvert(
-    store: Workspace,
+    store: WritableWorkspace,
     safe: str,
     *,
     ctx: ProgressReporter | None = None,

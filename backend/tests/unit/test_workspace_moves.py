@@ -28,7 +28,7 @@ from hivegent import workspace, workspace_events
 from hivegent.jobs import FeedReady
 from hivegent.server.models import ChangesRequest, MoveDestination
 from hivegent.server.routes import documents as documents_routes
-from hivegent.store import GroupScope, HostGrant, User, Workspace
+from hivegent.store import GroupScope, HostGrant, User, WritableWorkspace
 from hivegent.tools.base import SearchPath
 from hivegent.tools.changes import (
     ChangeRefused,
@@ -65,8 +65,8 @@ _GROUP = "@team/"
 class Ws:
     """A personal and a group workspace on disk, one gateway over both, and the fake rows."""
 
-    store: Workspace
-    group_store: Workspace
+    store: WritableWorkspace
+    group_store: WritableWorkspace
     root: Path
     group: Path
     index: FakeIndex
@@ -130,9 +130,9 @@ class Ws:
 
 
 @pytest.fixture()
-def ws(user_store: Workspace, index: FakeIndex) -> Ws:
+def ws(user_store: WritableWorkspace, index: FakeIndex) -> Ws:
     group_store = HostGrant().workspace(GroupScope("team"))
-    roots = user_store.workspace_dir(), group_store.workspace_dir()
+    roots = user_store.path, group_store.path
 
     for path in roots:
         path.mkdir(parents=True, exist_ok=True)
@@ -371,7 +371,7 @@ async def test_a_wipe_whose_row_fails_to_delete_keeps_the_files(
 
     ws.put({"doc.md": "body"})
 
-    async def refuse(store: Workspace, *, s: object) -> None:
+    async def refuse(store: WritableWorkspace, *, s: object) -> None:
         _ = store, s
         raise RuntimeError("row failed to delete")
 
@@ -391,7 +391,7 @@ async def test_a_cancelled_wipe_runs_to_completion(
 
     ws.put({"doc.md": "body"})
     parking = threading.Event()
-    deleted: list[Workspace] = []
+    deleted: list[WritableWorkspace] = []
     remove = paths.Journal.remove
 
     def slow_remove(self: paths.Journal, live: Path) -> None:
@@ -400,7 +400,7 @@ async def test_a_cancelled_wipe_runs_to_completion(
         time.sleep(0.2)
         remove(self, live)
 
-    async def delete(store: Workspace, *, s: object) -> None:
+    async def delete(store: WritableWorkspace, *, s: object) -> None:
         _ = s
         deleted.append(store)
 
@@ -432,7 +432,7 @@ async def test_a_write_racing_a_wipe_lands_after_it(
         _ = release.wait()
         remove(self, live)
 
-    async def delete(store: Workspace, *, s: object) -> None:
+    async def delete(store: WritableWorkspace, *, s: object) -> None:
         _ = store, s
 
     monkeypatch.setattr(paths.Journal, "remove", held_remove)
@@ -486,7 +486,7 @@ async def test_a_replaced_file_fails_its_basis_despite_its_stat(layout: Ws) -> N
 @pytest.mark.parametrize("change", ["add", "edit", "replace"])
 async def test_staged_directories_reject_changed_contents_or_kind(
     layout: Ws,
-    user_store: Workspace,
+    user_store: WritableWorkspace,
     operation: Literal["delete", "move"],
     change: Literal["add", "edit", "replace"],
 ) -> None:

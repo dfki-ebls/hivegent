@@ -15,7 +15,6 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated
 
 from exar.errors import Retry
-from exar.memory.mounts import entry_stat
 from exar.text import plural
 from exar.tools import effect
 from exar.tools.batch import batch_field
@@ -212,11 +211,13 @@ def _hinted(hint: MutationHint | None, report: str, target: str) -> str:
     return f"{report} {extra}" if extra else report
 
 
-def _resolve_target(paths: tuple[SearchPath, ...], file_path: str) -> tuple[str, Path]:
+def _resolve_target(
+    paths: tuple[SearchPath, ...], file_path: str
+) -> tuple[SearchPath, str, Path]:
     """Resolve *file_path* for a mutation, which need not exist, or refuse it.
 
-    Returns the path rendered under the root that claimed it (what the commit
-    routes on) and the file on disk.  It may name a directory, which for a move
+    Returns the root that claimed it, the path local to it (rendered, what the
+    commit routes on), and the file on disk.  It may name a directory, which for a move
     destination means moving into it, the ``mv`` semantics the gateway applies.
     What a directory cannot be is the target of a text write, which is where
     :func:`_resolve_text_target` refuses it.
@@ -226,9 +227,7 @@ def _resolve_target(paths: tuple[SearchPath, ...], file_path: str) -> tuple[str,
         hint = workspace_root_hint(paths, file_path)
         raise Retry(f"'{file_path}' is not accessible.{hint}")
 
-    sp, local, absolute = resolved
-
-    return sp.mount.render(local), absolute
+    return resolved
 
 
 _NOT_A_VALUE = frozenset({"None", "nan", "NaN", "NaT", "null", "undefined"})
@@ -313,7 +312,8 @@ def _resolve_text_target(paths: tuple[SearchPath, ...], file_path: str) -> str:
     same question the read tools ask, and a name table has no business
     overruling it.
     """
-    canonical, absolute = _resolve_target(paths, file_path)
+    sp, local, absolute = _resolve_target(paths, file_path)
+    canonical = sp.mount.render(local)
 
     if absolute.is_dir():
         raise Retry(f"'{canonical}' is a directory.")
@@ -362,13 +362,15 @@ def move_changeset(
     operations: list[Move[str]] = []
 
     for move in moves:
-        source, absolute = _resolve_target(paths, move.source)
+        source, local, _absolute = _resolve_target(paths, move.source)
 
-        if entry_stat(absolute) is None:
-            raise Retry(f"'{move.source}' not found.{near_miss_hint(absolute)}")
+        if source.mount.stat(local) is None:
+            raise Retry(
+                f"'{move.source}' not found.{near_miss_hint(source.mount, local)}"
+            )
 
-        destination, _absolute = _resolve_target(paths, move.destination)
-        operations.append(Move(source, destination))
+        target, path, _absolute = _resolve_target(paths, move.destination)
+        operations.append(Move(source.mount.render(local), target.mount.render(path)))
 
     return Changeset(tuple(operations))
 
@@ -507,7 +509,9 @@ def move_documents[D](paths: tuple[SearchPath, ...], *, commit: Commit[D]) -> To
     return move_documents
 
 
-def delete_documents[D](roots: tuple[SearchPath, ...], *, commit: Commit[D]) -> Tool[str]:
+def delete_documents[D](
+    roots: tuple[SearchPath, ...], *, commit: Commit[D]
+) -> Tool[str]:
     """The tool that deletes documents below *roots* with everything derived from them, all or none."""
 
     @effect("write")

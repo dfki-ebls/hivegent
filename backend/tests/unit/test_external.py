@@ -157,6 +157,8 @@ def test_settings_refuse_a_password_in_the_url_and_a_reused_id() -> None:
         _ = Settings.model_validate(
             {
                 "databases": databases,
-                "mcp_servers": {"x": {"url": "https://x.test/mcp"}},
+                "mcp_servers": {
+                    "x": {"url": "https://x.test/mcp", "allowed_tools": ["t"]}
+                },
             }
         )

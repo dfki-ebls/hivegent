@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import replace
+from typing import Literal, overload
 from uuid import UUID
 
 from exar.text import nfc
@@ -27,6 +28,7 @@ from ..store import (
     User,
     Workspace,
     WorkspaceScope,
+    WritableWorkspace,
     split_scope_path,
 )
 from ..types import (
@@ -119,6 +121,7 @@ def parse_document_scope(
         The canonical paths to name to the model, and one filter per scope
         the excluded list names.
     """
+
     def scoped(
         entries: Sequence[FilterEntry],
     ) -> Iterator[tuple[WorkspaceScope, FilterEntry]]:
@@ -220,6 +223,18 @@ def safe_path(filepath: str) -> str:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@overload
+def resolve_workspace_path(
+    user: User, path: str, *, write: Literal[True]
+) -> tuple[WritableWorkspace, str]: ...
+
+
+@overload
+def resolve_workspace_path(
+    user: User, path: str, *, write: bool = False
+) -> tuple[Workspace, str]: ...
+
+
 def resolve_workspace_path(
     user: User, path: str, *, write: bool = False
 ) -> tuple[Workspace, str]:
@@ -241,6 +256,16 @@ def resolve_workspace_path(
         store = user.workspace(prefix, writable=write)
 
     return store, safe_path(local) if local else ""
+
+
+@overload
+def resolve_workspace(
+    user: User, scope: str, *, write: Literal[True]
+) -> WritableWorkspace: ...
+
+
+@overload
+def resolve_workspace(user: User, scope: str, *, write: bool = False) -> Workspace: ...
 
 
 def resolve_workspace(user: User, scope: str, *, write: bool = False) -> Workspace:

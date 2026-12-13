@@ -20,7 +20,7 @@ from ..db import engine as db_engine
 from ..metadata import EntryGeneratedBy, EntryKind, EntryMetadata, EntryOrigin
 from ..shared.formats import EntryProjection, projection_for
 from ..shared.l10n import Localized
-from ..store import Workspace
+from ..store import Workspace, WritableWorkspace
 from ..tools.changes import ChangeRefused
 from ..tools.entries import (
     CASE_BASE_KINDS,
@@ -263,7 +263,7 @@ def entry_metadata_from_disk(
 
 
 async def refresh_unchanged_entry(
-    store: Workspace,
+    store: WritableWorkspace,
     state: db_documents.EntryState,
     current: EntryMetadata,
     stat: ContentStat | None,

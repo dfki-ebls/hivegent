@@ -28,18 +28,19 @@ import threading
 import zipfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePosixPath
 
 import anyio
 import anyio.to_thread
 from cachetools import LRUCache
-from exar.helpers import atomic_write, durable_rename, new_id
+from exar.helpers import new_id
 from exar.memory.mounts import render
 from exar.schema import derive
 from fastapi import HTTPException
 
 from .config import sanitize_document_path, settings
-from .files import disk_size, remove_path, transient, trash
+from .files import data_dir, disk_size, remove_path, transient, trash
 from .plugins.loader import LoadedPlugin, merge
 from .shared.l10n import Localized, format_bytes
 from .shared.skills import SKILL_FILE, InvalidSkill, SkillDocument, parse_skill
@@ -50,7 +51,7 @@ from .store import (
     Scope,
     User,
     UserScope,
-    Workspace,
+    WritableWorkspace,
 )
 from .tools.base import SearchPath, resolve_accessible_file
 from .tools.entries import ContentStat, is_ignorable_path
@@ -158,20 +159,17 @@ class LibraryGrant:
     """The skill library of a scope, with the write grant of its workspace it is changed under.
 
     Attributes:
-        store: The scope's workspace, granted for writing.
+        store: The scope's workspace, writable.
         scope: Its scope, one Hivegent keeps a library for.
 
     Raises:
-        AccessDenied: When *store* is not granted for writing, or is the
-            global workspace or a source's.
+        AccessDenied: When *store* is the global workspace or a source's.
     """
 
-    store: Workspace
+    store: WritableWorkspace
     scope: LibraryScope = field(init=False)
 
     def __post_init__(self) -> None:
-        self.store.require_writable()
-
         match self.store.scope:
             case GroupScope() | UserScope() as scope:
                 derive(self, scope=scope)
@@ -613,28 +611,30 @@ def _staging() -> Path:
 def _write(
     files: Mapping[str, bytes],
     target: Path,
-    rename: Callable[[Path, Path], object] = durable_rename,
+    rename: Callable[[Path, Path], object] | None = None,
 ) -> None:
     """Put *files* at *target* in one *rename*, replacing the skill there, durably."""
+    anchor = data_dir()
+    rename = rename or partial(anchor.rename, durable=True)
     staged = _staging()
 
     try:
         fresh = staged / "skill"
 
-        for path, data in files.items():
-            atomic_write(fresh / path, data, sync_folder=False)
+        for path, content in files.items():
+            anchor.write(fresh / path, content, sync_folder=False)
 
-        target.parent.mkdir(parents=True, exist_ok=True)
+        anchor.mkdir(target.parent)
 
         retired = staged / "retired"
 
-        if target.exists():
+        if anchor.lexists(target):
             rename(target, retired)
 
         try:
             rename(fresh, target)
         except BaseException:
-            if retired.exists():
+            if anchor.lexists(retired):
                 rename(retired, target)
 
             raise
@@ -724,11 +724,11 @@ async def save_skill_document(
     def write(root: Root) -> Path:
         folder = root.path / name
 
-        if create and folder.exists(follow_symlinks=False):
+        if create and data_dir().lexists(folder):
             raise HTTPException(status_code=409, detail=_already_exists(name).current)
 
         _admit(root, folder / SKILL_FILE, len(data))
-        atomic_write(folder / SKILL_FILE, data)
+        data_dir().write(folder / SKILL_FILE, data)
 
         return folder
 

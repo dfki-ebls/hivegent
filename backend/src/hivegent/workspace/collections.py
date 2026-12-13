@@ -30,7 +30,7 @@ from ..config import model_settings, sanitize_document_path, settings
 from ..jobs import manager
 from ..shared.l10n import Localized, format_bytes
 from ..shared.zips import member_mtime
-from ..store import Workspace
+from ..store import WritableWorkspace
 from ..tools.changes import ChangeRefused
 from ..tools.entries import (
     CASE_BASE_KINDS,
@@ -117,6 +117,11 @@ def _collection_too_large(limit: int) -> Localized[str]:
 _INVALID_ZIP = Localized(en="Invalid ZIP file", de="Ungültige ZIP-Datei")
 
 
+_UNIX = (
+    3  # The `create_system` of a member made on Unix, whose mode holds its file type.
+)
+
+
 def _extract_failed(reason: str) -> Localized[str]:
     return Localized(
         en=f"Failed to extract ZIP: {reason}",
@@ -148,6 +153,19 @@ def _record_failure(
     return FailedFile(path=path, reason=reason.current)
 
 
+def _is_regular(info: zipfile.ZipInfo) -> bool:
+    """Whether a non-directory member is explicitly a regular file.
+
+    A Unix member must say so in its mode, so mode 0 is refused too.
+    Any other creator, such as DOS or NTFS, records no file type, so a member
+    that is not a directory is a regular file.
+    """
+    if info.create_system == _UNIX:
+        return stat.S_ISREG(info.external_attr >> 16)
+
+    return True
+
+
 def _validate_zip_entries(archive: zipfile.ZipFile) -> None:
     """Reject unsafe ZIP entries and limit violations.
 
@@ -168,8 +186,7 @@ def _validate_zip_entries(archive: zipfile.ZipFile) -> None:
                 ).current,
             )
 
-        mode = (info.external_attr >> 16) & 0xFFFF
-        if mode and not stat.S_ISREG(mode):
+        if not _is_regular(info):
             raise ChangeRefused(
                 status_code=400,
                 detail=_not_regular(info.filename).current,
@@ -429,7 +446,7 @@ class _Tally:
 
 
 async def process_collection(
-    store: Workspace,
+    store: WritableWorkspace,
     archive_path: Path,
     ctx: ProgressReporter,
     dest_dir: str = "",
@@ -449,7 +466,6 @@ async def process_collection(
     the other.  The cbrkit companions of a case base, its sidecar included, are
     never imported.
     """
-    store.require_writable()
     validate_collection_archive(archive_path)
 
     with tempfile.TemporaryDirectory() as tmp_dir:

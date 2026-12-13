@@ -14,7 +14,8 @@ import pytest
 
 from hivegent.metadata import EntryOrigin
 from hivegent.shared.zips import extended_timestamp
-from hivegent.store import Workspace
+from hivegent.store import WritableWorkspace
+from hivegent.tools.changes import ChangeRefused
 from hivegent.tools.entries import Part
 from hivegent.types import CollectionCompleteEvent
 from hivegent.workspace import collections
@@ -51,7 +52,7 @@ class Progress:
 
 
 async def _run(
-    store: Workspace, archive: Path, progress: Progress | None = None
+    store: WritableWorkspace, archive: Path, progress: Progress | None = None
 ) -> CollectionCompleteEvent:
     return await collections.process_collection(store, archive, progress or Progress())
 
@@ -79,7 +80,7 @@ class Landing:
 
     async def __call__(
         self,
-        store: Workspace,
+        store: WritableWorkspace,
         filepath: str,
         content: bytes,
         *,
@@ -103,8 +104,8 @@ class Landing:
 
 
 @pytest.fixture()
-def landing(user_store: Workspace, monkeypatch: pytest.MonkeyPatch) -> Landing:
-    kept = Landing(user_store.workspace_dir())
+def landing(user_store: WritableWorkspace, monkeypatch: pytest.MonkeyPatch) -> Landing:
+    kept = Landing(user_store.path)
     kept.directory.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(collections, "upload", kept)
 
@@ -112,7 +113,7 @@ def landing(user_store: Workspace, monkeypatch: pytest.MonkeyPatch) -> Landing:
 
 
 async def test_cbrkit_companions_stay_out(
-    user_store: Workspace, tmp_path: Path, landing: Landing
+    user_store: WritableWorkspace, tmp_path: Path, landing: Landing
 ) -> None:
     sidecar, cache = (Part("cars", kind, ".csv").path for kind in ("sidecar", "cache"))
     archive = _make_zip(tmp_path, {"cars.csv": b"a\n1\n", sidecar: b"{}", cache: b""})
@@ -123,7 +124,7 @@ async def test_cbrkit_companions_stay_out(
 
 
 async def test_os_junk_is_skipped_and_a_top_level_directory_is_kept(
-    user_store: Workspace, tmp_path: Path, landing: Landing
+    user_store: WritableWorkspace, tmp_path: Path, landing: Landing
 ) -> None:
     """Finder and Explorer metadata ride along with directory uploads, they neither convert nor fail."""
     archive = _make_zip(
@@ -143,7 +144,7 @@ async def test_os_junk_is_skipped_and_a_top_level_directory_is_kept(
 
 
 async def test_progress_seeds_zero_before_the_first_conversion(
-    user_store: Workspace, tmp_path: Path, landing: Landing
+    user_store: WritableWorkspace, tmp_path: Path, landing: Landing
 ) -> None:
     """The tray has a live counter before the first, potentially minutes-long, conversion."""
     archive = _make_zip(tmp_path, {"A.md": b"# a", "B.md": b"# b"})
@@ -155,7 +156,7 @@ async def test_progress_seeds_zero_before_the_first_conversion(
 
 
 async def test_companion_original_is_dropped_when_its_owning_markdown_fails(
-    user_store: Workspace, tmp_path: Path, landing: Landing
+    user_store: WritableWorkspace, tmp_path: Path, landing: Landing
 ) -> None:
     """No orphan original is left on disk with no SQL row."""
     landing.fails = True
@@ -182,7 +183,7 @@ async def test_companion_original_is_dropped_when_its_owning_markdown_fails(
     ],
 )
 async def test_a_stem_has_one_original_which_a_markdown_adopts(
-    user_store: Workspace,
+    user_store: WritableWorkspace,
     tmp_path: Path,
     landing: Landing,
     members: list[str],
@@ -214,7 +215,11 @@ async def test_a_stem_has_one_original_which_a_markdown_adopts(
     ],
 )
 async def test_member_date_reaches_the_upload(
-    user_store: Workspace, tmp_path: Path, landing: Landing, dos_hour: int, extra: bytes
+    user_store: WritableWorkspace,
+    tmp_path: Path,
+    landing: Landing,
+    dos_hour: int,
+    extra: bytes,
 ) -> None:
     archive = tmp_path / "collection.zip"
     info = zipfile.ZipInfo("doc.md", date_time=(2020, 5, 17, dos_hour, 30, 0))
@@ -227,3 +232,17 @@ async def test_member_date_reaches_the_upload(
     _ = await _run(user_store, archive)
 
     assert landing.dates == [datetime(2020, 5, 17, 12, 30, tzinfo=UTC)]
+
+
+@pytest.mark.parametrize("mode", [0, stat.S_IFLNK | 0o777])
+def test_a_unix_member_must_say_it_is_a_regular_file(tmp_path: Path, mode: int) -> None:
+    archive = tmp_path / "collection.zip"
+    info = zipfile.ZipInfo("doc.md")
+    info.create_system = 3
+    info.external_attr = mode << 16
+
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(info, b"# body")
+
+    with pytest.raises(ChangeRefused):
+        collections.validate_collection_archive(archive)

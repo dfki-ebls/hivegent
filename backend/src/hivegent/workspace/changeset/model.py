@@ -5,7 +5,7 @@ from pathlib import PurePath, PurePosixPath
 from typing import Self
 
 from ...metadata import EntryOrigin
-from ...store import Workspace
+from ...store import WritableWorkspace
 from ...tools.base import Direct
 from ...tools.entries import (
     CASE_BASE_KINDS,
@@ -78,7 +78,7 @@ class TextEffect:
     """Where *current* lies before the changeset, ``None`` for nothing."""
 
     @property
-    def store(self) -> Workspace | None:
+    def store(self) -> WritableWorkspace | None:
         """The workspace whose rows the written file carries, ``None`` for a plain file."""
         return self.target.root.store
 

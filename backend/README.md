@@ -271,11 +271,11 @@ Writes span the personal workspace, the writable groups, and for an admin the gl
 The global grant is the admin role, decided in `User` where every grant is, so no route or UI decides it.
 Every workspace is a `workspaces` row keyed by its scope's key, the global one included, which names the user, group, or source it belongs to, if any, and goes with it, so a document names its workspace by `documents.workspace_key` alone, unique by its stem there, and deleting an owner takes its documents along.
 A document write materialises that row and its parent first (`db.workspaces.ensure_workspace`), and the `workspaces.parent` check derives the key from the parent, so a row can neither claim another scope's key nor name two parents.
-A `Workspace` carries a `store.Grant` of `READ` or `WRITE`.
-`workspace.Gateway`, `Workspace.workspace_dir`, workspace locks and document row writes require `WRITE`.
-Read paths use `Workspace.path` without creating a directory.
+A workspace a principal may change is a `store.WritableWorkspace`, a subtype of `Workspace`, and `User.workspace` and `User.workspaces` return it only for `writable=True`, which raises `AccessDenied` where the token grants read alone.
+`workspace.operations.Root` (so `workspace.Gateway` and the workspace locks), document row writes, indexing, uploads, and `skills.LibraryGrant` take it in their signatures, so the type checker refuses a read-only workspace there and no write path has a check to forget.
+Every path comes from `Workspace.path`, which creates no directory.
 Document and vector operations stay scoped to the granted workspace even when looking up a document by UUID.
-A `Workspace` has no public constructor, and neither `dataclasses.replace` nor a copy changes its grant, so a grant comes only from a `User` or from a `store.HostGrant`, which only the CLI, the startup, a source's sync, and the admin reconciliation build and hand down (`reconcile.reconcile_all`, `sources.sync.sync_source`, `hivegent reset group`).
+A `Workspace` has no public constructor, so either kind comes only from a `User` or from a `store.HostGrant`, which only the CLI, the startup, a source's sync, and the admin reconciliation build and hand down (`reconcile.reconcile_all`, `sources.sync.sync_source`, `hivegent reset group`).
 Owned rows are named through one predicate per table (`_workspace_filter`, `_owned`), and the conversation and memory repositories take a `User` or an `OwnedConversation` rather than an id string.
 
 ### Access is scoped by construction
@@ -292,7 +292,7 @@ It can use chat in read mode with read access to global content and sources open
 Memory, conversations, job management, MCP and tools marked `people_only` require a person.
 Its one identity holds every Teams user's conversations, which is why nothing that lists or reads them by id is reachable for it.
 Deleting conversations stops their turns first (`conversation_files`), so no caller can forget it.
-A `Workspace` carries its grant and a request derives it from its `User` alone, and an `OwnedConversation` has no public constructor either.
+A request derives its workspaces and their writability from its `User` alone, and an `OwnedConversation` has no public constructor either.
 A skill library is changed under a `skills.LibraryGrant`, the write grant of its scope's workspace, which wiping a scope's data takes too (`server.common.delete_scope_data`).
 `tests/unit/test_access_scope.py` keeps the builders of a `User`, a `HostGrant`, and a `Reach` the only ones.
 Disk reads resolve through `Workspace.locate`, which folds `..` and refuses any path through a symlink (`exar.memory.mounts.canonical`), so nothing escapes a workspace and no alias is followed, `query_table` runs on a DuckDB database without file access, and `jq` refuses module directives and runs without the server's environment.
@@ -403,7 +403,7 @@ A future shell tool will run native commands in an isolated session, and an expl
 - TODO(shell): fold the diff back through `workspace.Gateway.apply`.
 - TODO(shell): keep an entry whose sync failed out of retrieval, retain its dirty state for retry, and report the checkpoint unsettled until every entry succeeds.
 - TODO(shell): decide which shell-created binaries and converter-backed formats become entries at fold-back.
-- TODO(shell): keep all workspace access behind `Workspace.workspace_dir` and all `/tmp` access behind `tmp.tmp_dir`, so each mount root is injected in one place.
+- TODO(shell): keep all workspace access behind `Workspace.path` and all `/tmp` access behind `tmp.tmp_dir`, so each mount root is injected in one place.
 
 ## Conversations
 
@@ -886,7 +886,7 @@ Plugin pipelines are built with the same host facts and operator options as the 
 
 ### The catalog is operator configuration
 
-`mcp_servers.<id>` declares each server in the notation of MCP client configs (`.mcp.json`, Claude Desktop), so a standard `mcpServers` entry works unchanged, `http` with its `url`, `headers`, and OAuth client credentials, `stdio` with its `command`, `args`, `env`, and `cwd`, and for both its groups, tool lists, trust, and timeouts (`config.integrations.McpServer`, a union tagged by `type`, or by `command` versus `url` without one, which refuses the fields of the other transport and `sse`).
+`mcp_servers.<id>` declares each server in the notation of MCP client configs (`.mcp.json`, Claude Desktop), so a standard `mcpServers` entry works unchanged, `http` with its `url`, `headers`, and OAuth client credentials, `stdio` with its `command`, `args`, `env`, and `cwd`, and for both its groups, trust, timeouts, and the required allowlist `allowed_tools` of the tools offered, which is `"*"` for a `trusted` server alone, so a tool a server adds later is never offered unnamed, as `McpServerSettings` and `McpClient` both enforce (`config.integrations.McpServer`, a union tagged by `type`, or by `command` versus `url` without one, which refuses the fields of the other transport and `sse`).
 FastMCP's own `StdioMCPServer` and `RemoteMCPServer` are not reused, since they allow unknown fields and carry proxy options hivegent does not honor.
 Secrets come from credential files (`hivegent.MCP_SERVERS__<ID>__SECRET_HEADERS__<NAME>`, `...__OAUTH__CLIENT_SECRET`, `...__SECRET_ENV__<NAME>`), while plain `headers` and `env` sit in the configuration, so no request, user, or group can add a server or reach its secrets.
 The id is a `CatalogId`, so it holds no underscore and `<id>_` prefixes exactly that server's tools, and `check_tool_settings` refuses an id prefixing a built-in tool, so no two tools of a run share a name.
@@ -921,7 +921,7 @@ Their ids are `CatalogId`s shared with `mcp_servers` (`Settings._check_tool_ids`
 The URL of a database carries no password, which the settings refuse.
 The model never writes SQL, so no string it sends can escape a read-only transaction: `Sql` reflects the allowlisted tables and compiles a selection with SQLAlchemy Core, every identifier checked against the reflected columns and every value bound, and the operator's statements take typed bound parameters alone.
 Selections and read statements still run in a read-only transaction with a statement timeout as a second line, write statements commit, and the privileges of the account bound both.
-The client of an API is `http_client.create_trusted_http_client`, confined to the origin of its URL like an MCP server's, carrying the configured headers, and `OpenApi` sends only the operations allowed, checking required parameters before it sends.
+The client of an API is `http_client.create_trusted_http_client`, confined to the origin of its URL like an MCP server's, carrying the configured headers, and `OpenApi` sends only the operations allowed, checking required parameters before it sends, and offers header and cookie parameters only when `header_parameters` and `cookie_parameters` name them.
 Each toolset is a `FunctionToolset` of `exar.pydantic_ai.toolset` with the effect of every tool as metadata, so `HOST_GATE` decides as for any tool: `GET` and `HEAD`, selections, and read statements read, any other method and a write statement write and ask, and a mode that does not write withholds the writes.
 The tools carry no `ToolFlags`, as a server's tools carry none, so a service principal is offered the sources without `groups` (`User.scopes`).
 Their instructions list the source and its tools beside the operator's `instructions`, and `build_capabilities` composes each toolset as an extra, next to the catalog's.
@@ -944,8 +944,8 @@ A confirm deletes held files only from a complete listing, and holds a file lost
 ### A mirror is a workspace
 
 A source's mirror is the workspace of `store.SourceScope`, keyed `source:<id>`, at `data/sources/<id>/` and mounted at `/mnt/<id>`, and its `workspaces` row names the source as its parent, so search, citations, previews, the tree, and reconciliation need nothing of their own.
-`User.workspaces` adds every source whose audience the principal is in, its `groups` or the global scope when it has none, always under `Grant.READ`, which leaves the bridge the global sources to read.
-So the lock and every row write refuse every change a principal asks of a mirror, from a tool or a route, and `WorkspaceInfo.writable` is false, so the client offers no upload, rename, delete, or rechunk there.
+`User.workspaces` adds every source whose audience the principal is in, its `groups` or the global scope when it has none, always as a read-only `Workspace`, which leaves the bridge the global sources to read.
+So no lock or row write takes a mirror a principal holds, from a tool or a route, and asking for it writable raises `AccessDenied`, and `WorkspaceInfo.writable` is false, so the client offers no upload, rename, delete, or rechunk there.
 A mirror is `Reviewed`, and only the host's sync, which approves nothing, changes it.
 
 ### A sync is a diff landed as the host
@@ -962,7 +962,7 @@ Deletes and moves land in one changeset, every download in one of its own, an up
 Source sync uses its host grant and calls the internal `apply_changeset` executor with a row callback, so the file changes and their tracking rows commit together.
 A sync with failed files or refused paths retains its cursor for the next run.
 A file the mirror lost behind the sync's back, its copy or its row gone, is downloaded again from a full listing (`sources.sync._drifted`), and the reconcile removes a mirrored file no item names.
-The housekeeping, in the background of the boot and then every `conversations.sweep_interval_hours`, removes the partial file of an interrupted `exar.helpers.atomic_write` anywhere in the data directory once it is an hour old, so a write in progress is spared and no boot waits on the walk (`workspace.sweep_partials`).
+The housekeeping, in the background of the boot and then every `conversations.sweep_interval_hours`, removes the partial file of an interrupted write (`files.Anchor.write`, `exar.helpers.atomic_write`) anywhere in the data directory once it is an hour old, so a write in progress is spared and no boot waits on the walk (`workspace.sweep_partials`).
 A remote path is mirrored at its Unicode NFC spelling and read at its own, and two that fold onto one are named in the source's error.
 A changeset that committed but failed to index raises `workspace.IndexingFailed`, which the sync counts as landed, since the boot indexes it.
 Both tables are rebuilt by a full sync, and a source leaving the configuration is pruned at boot with its documents and mirror before the reconcile (`sources.sync.prune_sources`), which would otherwise fail on a mirror no source owns, as every `hivegent reset` but that of one owner prunes them all with their mirrors.
@@ -1060,7 +1060,7 @@ A Qwen3-Embedding style model embeds documents as they are and instructs its que
 
 ### Mutations
 
-`workspace.Gateway` enforces write grants and approval for user mutations, including workspace wipes (`Gateway.wipe`), uploads, asset descriptions and case changes.
+`workspace.Gateway` enforces approval for user mutations, whose roots are writable workspaces by type, including workspace wipes (`Gateway.wipe`), uploads, asset descriptions and case changes.
 Direct requests supply resolved locations (`Gateway.apply_items`), and `Gateway.for_host` labels the changes the host makes on its own.
 Tool calls supply canonical paths (`Gateway.apply`) that the gateway routes against the run's writable roots and filters.
 The gateway checks every affected workspace, including both ends of a move, before conversion begins.
@@ -1087,7 +1087,8 @@ A rollback stops at the first step that fails and keeps the staging area and the
 While any change is kept or any journal cannot be read (`workspace.kept_changes`), reconciliation, at boot or by `POST /admin/reconcile`, is refused with a `409`, since it would take the parked files for deleted and drop their rows, and it checks again under the lock before it drops a row.
 Wiping a workspace parks its folder in such a journal too (`workspace.delete_all`), so the folder returns when its row is not deleted.
 Both commit through `commit_change` (`workspace.changeset.apply`), which takes the journal, the locks, and the transaction together and runs to completion through a cancel, since a cancel stops no thread moving files, which a rollback would then miss.
-Every file the server keeps is written through `exar.helpers.atomic_write` (`sync_folder=False` for a file a rename of its folder installs), a flushed sibling renamed over it, so neither a crash nor a power loss leaves a partial one: a file a change stages, a skill, and a staged program changeset.
+Every file the server keeps is written through `files.Anchor.write` (`sync_folder=False` for a file a rename of its folder installs), which is `exar.memory.mounts.write_at`, a flushed sibling renamed over it, so neither a crash nor a power loss leaves a partial one: a file a change stages, a skill, and a staged program changeset.
+An `Anchor` is a folder below which every write, rename, removal (`exar.memory.mounts.remove_at`), directory creation (`open_folder`), and existence check opens each folder relative to the one above with `exar.memory.mounts.open_parent` (`O_NOFOLLOW`), so a folder swapped for a symlink after a path was checked is refused with an `OSError` and no write leaves the workspace: the journal anchors at the folder holding its staging area and every root it changes, `write_workspace_file` at its target folder, and the rest at the data directory.
 
 An upload is a `workspace.Upload` item only the host builds, so a stored `Changeset[str]` never carries bytes.
 An `overwrite` replaces the entry at its stem under the gateway's locks and keeps its origin, in place when the upload consists of the entry's files and by deleting the entry first otherwise.
@@ -1110,7 +1111,7 @@ Each route answers with the applied `WorkspaceChanged`, since a move into an exi
 Every one of them spends the upload rate limit.
 Uploads, writes, asset descriptions, rechunk, reconvert, and wiping a scope keep their own routes.
 
-Paths compare as the workspace's filesystem compares them: on a case-insensitive one (`tools.entries.folds_case`) claims compare by `tools.entries.path_key` and existing paths are respelled as on disk (`tools.entries.respell`), so only a destination's last segment keeps its spelling.
+Paths compare as the workspace's filesystem compares them: on a case-insensitive one (`exar.memory.mounts.folds_case`) claims compare by `tools.entries.path_key` and existing paths are respelled as on disk (`tools.entries.respell`, over a listing a caller may overlay with names the disk does not hold yet, which `exar.memory.mounts.canonical` takes none of), so only a destination's last segment keeps its spelling.
 The tools respell through `Mount.canonical` (`exar.memory.mounts.canonical`) before any filter is asked, so `SECRET.md` cannot reach a hidden `secret.md`.
 A basis is a content hash or a `tools.entries.ContentStat`, which includes the inode, since a same-size replacement with a preserved mtime is the one change `(mtime, size)` misses.
 

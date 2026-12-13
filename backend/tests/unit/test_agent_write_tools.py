@@ -100,9 +100,7 @@ async def test_tmp_is_written_directly_and_a_program_there_is_pointed_at_run_pyt
     pointer = "Run it with run_python's `script_path='/tmp/report.py'`."
 
     written = await _tool(deps, "write_document")("/tmp/report.py", "print(1)")
-    edited = await _tool(deps, "edit_document")(
-        "/tmp/report.py", [TextEdit("1", "2")]
-    )
+    edited = await _tool(deps, "edit_document")("/tmp/report.py", [TextEdit("1", "2")])
 
     assert written == f"Wrote 8 characters to '/tmp/report.py'. {pointer}"
     assert edited == f"Replaced 1 occurrence in '/tmp/report.py'. {pointer}"
@@ -335,7 +333,8 @@ async def test_tmp_writes_skip_approval(deps: UserDeps) -> None:
 async def test_an_edit_that_cannot_apply_is_refused_before_the_approval(
     deps: UserDeps,
 ) -> None:
-    workspace_dir = deps.user.home.workspace_dir()
+    workspace_dir = deps.user.home.path
+    workspace_dir.mkdir(parents=True, exist_ok=True)
     (workspace_dir / "notes.md").write_text("alpha beta")
     edits = [TextEdit("alpha", "gamma"), TextEdit("missing", "x")]
 
@@ -371,7 +370,8 @@ def test_write_tools_gate_every_call_rather_than_the_tool() -> None:
 @pytest.fixture()
 def documents(deps: UserDeps) -> Path:
     """Two documents in the personal workspace."""
-    workspace_dir = deps.user.home.workspace_dir()
+    workspace_dir = deps.user.home.path
+    workspace_dir.mkdir(parents=True, exist_ok=True)
     (workspace_dir / "a.md").write_text("a")
     (workspace_dir / "b.md").write_text("b")
 

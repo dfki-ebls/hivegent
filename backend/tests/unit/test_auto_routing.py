@@ -28,7 +28,7 @@ from hivegent.pipelines import (
     plain_text,
     resolve_auto_pipeline,
 )
-from hivegent.store import Workspace
+from hivegent.store import WritableWorkspace
 from hivegent.workspace import prepare
 from tests.conftest import Configure
 
@@ -181,7 +181,7 @@ async def test_auto_falls_back_only_where_no_content_is_dropped(
 
 
 async def test_a_conversion_cut_short_fails_rather_than_becoming_a_stub(
-    monkeypatch: pytest.MonkeyPatch, user_store: Workspace
+    monkeypatch: pytest.MonkeyPatch, user_store: WritableWorkspace
 ) -> None:
     _installed(monkeypatch, "docling", True)
     monkeypatch.setattr(
@@ -205,7 +205,7 @@ def test_auto_accepts_undeclared_extension() -> None:
 
 
 async def test_auto_plain_text_uses_plain_text_pipeline(
-    monkeypatch: pytest.MonkeyPatch, user_store: Workspace
+    monkeypatch: pytest.MonkeyPatch, user_store: WritableWorkspace
 ) -> None:
     monkeypatch.setattr(
         prepare,

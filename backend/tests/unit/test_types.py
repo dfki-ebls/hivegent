@@ -199,7 +199,7 @@ def test_relevant_documents_pass_through_sorted() -> None:
 
 def test_selected_projection_names_the_original_it_came_from(data_dir: Path) -> None:
     """A spreadsheet is selected under the markdown it was projected to, so the block tells the run which original query_table has."""
-    workspace = HostGrant().workspace(UserScope("u")).workspace_dir()
+    workspace = HostGrant().workspace(UserScope("u")).path
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "lab.md").write_text("| a |\n|---|\n")
     (workspace / "lab.xlsx").write_bytes(b"PK\x03\x04")

@@ -9,7 +9,7 @@ from hivegent.reconcile import reconcile_all
 from hivegent.store import HostGrant
 from hivegent.tools.changes import ChangeRefused
 from hivegent.workspace import kept_changes, paths, recover_changesets
-from hivegent.workspace.paths import Journal
+from hivegent.workspace.paths import Journal, write_workspace_file
 
 
 def _journal(data_dir: Path) -> tuple[Path, Journal]:
@@ -151,3 +151,22 @@ def test_housekeeping_sweeps_old_partial_files_anywhere_but_spares_young_ones(
 
     assert paths.sweep_partials(data_dir, now) == 1
     assert not old.exists() and young.exists()
+
+
+def test_a_folder_swapped_for_a_symlink_refuses_the_write(data_dir: Path) -> None:
+    """A path checked as inside the workspace never leads a write out of it."""
+    root = data_dir / "workspace" / "user:u"
+    outside = data_dir / "outside"
+    outside.mkdir()
+    root.mkdir(parents=True)
+    root.joinpath("docs").symlink_to(outside)
+    journal = Journal(data_dir / "workspace" / ".stage-swap")
+    staged = write_workspace_file(journal.staging / "new", "a.md", b"x")
+
+    with pytest.raises(OSError):
+        journal.install(staged, root / "docs" / "a.md")
+
+    with pytest.raises(OSError):
+        _ = write_workspace_file(root, "docs/a.md", b"x")
+
+    assert not list(outside.iterdir())

@@ -150,6 +150,8 @@ def _api(source_id: str, config: ApiSettings) -> DataSource:
             yaml.safe_load(config.spec.read_text())
         ),
         operations=tuple(config.operations),
+        headers=tuple(config.header_parameters),
+        cookies=tuple(config.cookie_parameters),
         prefix=f"{source_id}_",
         max_response_bytes=config.max_response_bytes,
         timeout_seconds=config.timeout_seconds,

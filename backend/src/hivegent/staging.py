@@ -26,18 +26,16 @@ guessing its id.
 
 import logging
 from collections.abc import Collection
-from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
 import anyio
 import anyio.to_thread
-from exar.helpers import atomic_write
 from pydantic import TypeAdapter, ValidationError
 
 from .config import parse_uuid, settings
 from .db.conversations import OwnedConversation
-from .files import rmdir_if_empty
+from .files import data_dir, remove_path, rmdir_if_empty
 from .tools.changes import Changeset
 
 logger = logging.getLogger(__name__)
@@ -77,7 +75,7 @@ async def stage(conversation: OwnedConversation, changeset: Changeset[str]) -> s
     changeset_id = str(uuid4())
     data = _ADAPTER.dump_json(changeset)
     await anyio.to_thread.run_sync(
-        atomic_write, _folder(conversation) / f"{changeset_id}.json", data
+        data_dir().write, _folder(conversation) / f"{changeset_id}.json", data
     )
 
     return changeset_id
@@ -98,7 +96,7 @@ def _read(path: Path | None) -> Changeset[str] | None:
         logger.warning(
             "Dropping the unreadable staged changeset %s", path, exc_info=True
         )
-        path.unlink(missing_ok=True)
+        remove_path(path)
 
         return None
 
@@ -123,7 +121,7 @@ async def discard_staged(conversation: OwnedConversation, changeset_id: str) -> 
     path = _path(conversation, changeset_id)
 
     if path is not None:
-        await anyio.to_thread.run_sync(partial(path.unlink, missing_ok=True))
+        await anyio.to_thread.run_sync(remove_path, path)
 
 
 def _retain(folder: Path, keep: frozenset[str], since: float) -> None:
@@ -135,7 +133,7 @@ def _retain(folder: Path, keep: frozenset[str], since: float) -> None:
     for path in staged:
         try:
             if path.name not in keep and path.stat().st_mtime < since:
-                path.unlink(missing_ok=True)
+                remove_path(path)
         except FileNotFoundError:
             pass
 

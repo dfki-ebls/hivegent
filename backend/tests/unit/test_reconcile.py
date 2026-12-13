@@ -10,20 +10,20 @@ from pathlib import Path
 import pytest
 
 from hivegent import reconcile
-from hivegent.store import Workspace
+from hivegent.store import WritableWorkspace
 from tests.helpers import FakeIndex, entry
 
 
 @pytest.fixture()
-def workspace_dir(user_store: Workspace) -> Path:
-    path = user_store.workspace_dir()
+def workspace_dir(user_store: WritableWorkspace) -> Path:
+    path = user_store.path
     path.mkdir(parents=True, exist_ok=True)
 
     return path
 
 
 async def test_reconcile_ingests_markdown_and_keeps_every_other_file(
-    user_store: Workspace, workspace_dir: Path, index: FakeIndex
+    user_store: WritableWorkspace, workspace_dir: Path, index: FakeIndex
 ) -> None:
     """A file dropped by hand is no entry until it is uploaded, and keeps its name."""
     index.add(user_store, entry("doc"))
@@ -40,7 +40,7 @@ async def test_reconcile_ingests_markdown_and_keeps_every_other_file(
 
 
 async def test_reconcile_skips_a_failing_entry_and_ingests_the_rest(
-    user_store: Workspace, workspace_dir: Path, index: FakeIndex
+    user_store: WritableWorkspace, workspace_dir: Path, index: FakeIndex
 ) -> None:
     index.failing = {"bad"}
 
@@ -52,7 +52,7 @@ async def test_reconcile_skips_a_failing_entry_and_ingests_the_rest(
 
 
 async def test_reconcile_drops_rows_whose_description_vanished(
-    user_store: Workspace, workspace_dir: Path, index: FakeIndex
+    user_store: WritableWorkspace, workspace_dir: Path, index: FakeIndex
 ) -> None:
     index.add(user_store, entry("ghost"))
 
@@ -62,7 +62,10 @@ async def test_reconcile_drops_rows_whose_description_vanished(
 
 @pytest.mark.parametrize("unreachable", ["root", "folder"])
 async def test_reconcile_keeps_every_row_of_a_store_it_cannot_list(
-    user_store: Workspace, workspace_dir: Path, index: FakeIndex, unreachable: str
+    user_store: WritableWorkspace,
+    workspace_dir: Path,
+    index: FakeIndex,
+    unreachable: str,
 ) -> None:
     """An unmounted or unreadable store fails loudly rather than reading as empty."""
     index.add(user_store, entry("doc"))

@@ -24,8 +24,7 @@ from http import HTTPStatus
 from pathlib import PurePosixPath
 from typing import Literal
 from urllib.parse import quote
-from xml.etree.ElementTree import Element, TreeBuilder, XMLParser
-from xml.sax.saxutils import escape
+from xml.etree.ElementTree import Element, TreeBuilder, XMLParser, tostring
 
 import httpx2
 from exar.helpers import gather
@@ -41,11 +40,42 @@ _WALK_CONCURRENCY = 4
 
 _DAV = "{DAV:}"
 _OC = "{http://owncloud.org/ns}"
-_NAMESPACES = 'xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"'
-_PROPS = (
-    "<d:prop><d:resourcetype/><d:getetag/><d:getlastmodified/><oc:fileid/></d:prop>"
-)
-_PROPFIND = f'<?xml version="1.0"?><d:propfind {_NAMESPACES}>{_PROPS}</d:propfind>'
+_NAMESPACES = {"xmlns:d": "DAV:", "xmlns:oc": "http://owncloud.org/ns"}
+_PROPS = ("d:resourcetype", "d:getetag", "d:getlastmodified", "oc:fileid")
+
+
+def _request(tag: str, *children: Element) -> bytes:
+    """The body of a request, an element of the namespaces with the children, which `tostring` escapes."""
+    root = Element(tag, _NAMESPACES)
+    root.extend(children)
+
+    return tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def _props() -> Element:
+    prop = Element("d:prop")
+    prop.extend(Element(name) for name in _PROPS)
+
+    return prop
+
+
+def _propfind() -> bytes:
+    return _request("d:propfind", _props())
+
+
+def _sync_collection(token: str | None) -> bytes:
+    """The `sync-collection` report since a sync token, from the start for None.
+
+    Examples:
+        >>> b"&lt;&amp;&gt;" in _sync_collection("<&>")
+        True
+    """
+    sync_token = Element("d:sync-token")
+    sync_token.text = token or ""
+    sync_level = Element("d:sync-level")
+    sync_level.text = "infinite"
+
+    return _request("d:sync-collection", sync_token, sync_level, _props())
 
 
 class _NoDoctype(TreeBuilder):
@@ -135,13 +165,13 @@ class WebDAV:
         self,
         method: Literal["PROPFIND", "REPORT"],
         url: httpx2.URL,
-        body: str,
+        body: bytes,
         depth: Literal["0", "1"],
     ) -> httpx2.Response:
         return await self.client.request(
             method,
             url,
-            content=body.encode(),
+            content=body,
             headers={"Depth": depth, "Content-Type": "application/xml; charset=utf-8"},
         )
 
@@ -207,7 +237,7 @@ class WebDAV:
         """The listing of *folder*, or the failure of the server to give one."""
         try:
             response = await self._multistatus(
-                "PROPFIND", self._url(folder, collection=True), _PROPFIND, "1"
+                "PROPFIND", self._url(folder, collection=True), _propfind(), "1"
             )
 
             return response.raise_for_status()
@@ -272,13 +302,8 @@ class WebDAV:
         if not self.sync_collection:
             return await self.walk()
 
-        body = (
-            f'<?xml version="1.0"?><d:sync-collection {_NAMESPACES}>'
-            f"<d:sync-token>{escape(cursor or '')}</d:sync-token>"
-            f"<d:sync-level>infinite</d:sync-level>{_PROPS}</d:sync-collection>"
-        )
         response = await self._multistatus(
-            "REPORT", self._url("", collection=True), body, "0"
+            "REPORT", self._url("", collection=True), _sync_collection(cursor), "0"
         )
 
         if response.status_code != HTTPStatus.MULTI_STATUS:

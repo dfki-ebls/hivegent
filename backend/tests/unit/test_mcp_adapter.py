@@ -30,7 +30,7 @@ from tests.conftest import Configure
 def user(data_dir: Path) -> User:
     """Every call is made as ``u``, whose workspace holds one note."""
     user = User("u")
-    workspace = user.home.workspace_dir()
+    workspace = user.home.path
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / "notes.md").write_text("needle\n")
 

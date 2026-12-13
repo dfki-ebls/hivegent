@@ -16,7 +16,8 @@ from cbrkit.io import COMPANION_SUFFIXES
 from PIL.PngImagePlugin import PngInfo
 
 from hivegent import workspace
-from hivegent.store import Workspace
+from hivegent.files import Anchor
+from hivegent.store import WritableWorkspace
 from hivegent.tools.changes import ChangeRefused
 from hivegent.tools.entries import ContentStat, Part
 from hivegent.workspace import IndexingFailed, indexing, prepare
@@ -59,15 +60,17 @@ def caption(monkeypatch: pytest.MonkeyPatch) -> Caption:
 
 
 @pytest.fixture()
-def workspace_dir(user_store: Workspace, caption: Caption, index: FakeIndex) -> Path:
+def workspace_dir(
+    user_store: WritableWorkspace, caption: Caption, index: FakeIndex
+) -> Path:
     """The workspace of *user_store*, with its rows in the shared index and its images captioned."""
     _ = caption, index
 
-    return user_store.workspace_dir()
+    return user_store.path
 
 
 async def test_image_upload_reports_stage_and_stores_sidecar_and_original_verbatim(
-    user_store: Workspace, workspace_dir: Path
+    user_store: WritableWorkspace, workspace_dir: Path
 ) -> None:
     """The stored original keeps its ancillary chunks, sanitising is the model's job."""
     raw, ctx = _png_with_metadata(), Mock()
@@ -80,7 +83,7 @@ async def test_image_upload_reports_stage_and_stores_sidecar_and_original_verbat
 
 
 async def test_undescribed_image_replaces_entry_without_sidecar(
-    user_store: Workspace, workspace_dir: Path, caption: Caption
+    user_store: WritableWorkspace, workspace_dir: Path, caption: Caption
 ) -> None:
     await workspace.upload(user_store, "photo.png", png_bytes())
     caption.text = None
@@ -92,7 +95,7 @@ async def test_undescribed_image_replaces_entry_without_sidecar(
 
 
 async def test_failed_index_leaves_files_for_reconcile(
-    user_store: Workspace, workspace_dir: Path, index: FakeIndex
+    user_store: WritableWorkspace, workspace_dir: Path, index: FakeIndex
 ) -> None:
     index.failing = {"photo"}
 
@@ -104,7 +107,7 @@ async def test_failed_index_leaves_files_for_reconcile(
 
 
 async def test_markdown_and_companion_original_land_as_one_entry(
-    user_store: Workspace, workspace_dir: Path, index: FakeIndex
+    user_store: WritableWorkspace, workspace_dir: Path, index: FakeIndex
 ) -> None:
     await workspace.upload(
         user_store, "report.md", b"# Report\n", companion=("report.pdf", b"%PDF")
@@ -116,7 +119,7 @@ async def test_markdown_and_companion_original_land_as_one_entry(
 
 
 async def test_upload_into_assets_is_refused(
-    user_store: Workspace, workspace_dir: Path
+    user_store: WritableWorkspace, workspace_dir: Path
 ) -> None:
     """An `.assets` payload would be disowned by its entry, so no upload lands there."""
     with pytest.raises(ChangeRefused) as exc:
@@ -127,23 +130,30 @@ async def test_upload_into_assets_is_refused(
 
 
 async def test_replace_restores_entry_when_staged_install_fails(
-    user_store: Workspace, workspace_dir: Path, monkeypatch: pytest.MonkeyPatch
+    user_store: WritableWorkspace, workspace_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await workspace.upload(user_store, "photo.png", b"old image")
     assets = workspace_dir / "photo.assets"
     assets.mkdir()
     (assets / "old.png").write_bytes(b"old asset")
-    real_replace = Path.replace
+    real_rename = Anchor.rename
     failed = False
 
-    def fail_new_original(self: Path, target: Path) -> Path:
+    def fail_new_original(
+        self: Anchor, source: Path, target: Path, *, durable: bool = False
+    ) -> None:
         nonlocal failed
-        if not failed and self.name == "photo.png" and self.parent.parent.name == "new":
+        if (
+            not failed
+            and source.name == "photo.png"
+            and source.parent.parent.name == "new"
+        ):
             failed = True
             raise OSError("simulated replacement failure")
-        return real_replace(self, target)
 
-    monkeypatch.setattr(Path, "replace", fail_new_original)
+        real_rename(self, source, target, durable=durable)
+
+    monkeypatch.setattr(Anchor, "rename", fail_new_original)
 
     with pytest.raises(OSError, match="simulated replacement failure"):
         await workspace.replace_original(
@@ -156,7 +166,7 @@ async def test_replace_restores_entry_when_staged_install_fails(
 
 
 async def test_replacement_reuses_chunks_when_the_projection_is_current(
-    user_store: Workspace, workspace_dir: Path, index: FakeIndex
+    user_store: WritableWorkspace, workspace_dir: Path, index: FakeIndex
 ) -> None:
     await workspace.upload(user_store, "photo.png", png_bytes())
 
@@ -174,7 +184,7 @@ async def test_replacement_reuses_chunks_when_the_projection_is_current(
 
 
 async def test_a_failed_index_leaves_the_replaced_row_naming_the_new_files(
-    user_store: Workspace,
+    user_store: WritableWorkspace,
     workspace_dir: Path,
     index: FakeIndex,
     caption: Caption,
@@ -199,7 +209,7 @@ async def test_a_failed_index_leaves_the_replaced_row_naming_the_new_files(
 
 
 async def test_reconversion_reuses_retained_asset_chunks_and_deletes_removed_rows(
-    user_store: Workspace, index: FakeIndex, monkeypatch: pytest.MonkeyPatch
+    user_store: WritableWorkspace, index: FakeIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asset = "report.assets/keep.png"
     asset_entry = prepare._derived_entry(
@@ -231,7 +241,7 @@ async def test_reconversion_reuses_retained_asset_chunks_and_deletes_removed_row
 
 
 async def test_a_conversion_cut_short_drops_the_stale_projection_until_a_retry_converts(
-    user_store: Workspace,
+    user_store: WritableWorkspace,
     workspace_dir: Path,
     index: FakeIndex,
     monkeypatch: pytest.MonkeyPatch,
@@ -274,7 +284,11 @@ async def test_a_conversion_cut_short_drops_the_stale_projection_until_a_retry_c
 
 @pytest.mark.parametrize(("name", "kept"), [("notes.txt", True), ("notes.ini", False)])
 async def test_an_upload_over_an_entry_keeps_or_takes_every_companion(
-    user_store: Workspace, workspace_dir: Path, index: FakeIndex, name: str, kept: bool
+    user_store: WritableWorkspace,
+    workspace_dir: Path,
+    index: FakeIndex,
+    name: str,
+    kept: bool,
 ) -> None:
     """Over its own original the cbrkit companions stay and the payload is converted afresh, over another suffix all go."""
     await workspace.upload(user_store, "notes.txt", b"old")
@@ -298,7 +312,7 @@ async def test_an_upload_over_an_entry_keeps_or_takes_every_companion(
 
 
 async def test_reconvert_refuses_an_original_changed_meanwhile(
-    user_store: Workspace, workspace_dir: Path, caption: Caption
+    user_store: WritableWorkspace, workspace_dir: Path, caption: Caption
 ) -> None:
     """A change to the original during the conversion wins."""
     await workspace.upload(user_store, "photo.png", png_bytes())
@@ -318,7 +332,7 @@ async def test_reconvert_refuses_an_original_changed_meanwhile(
 
 
 async def test_upload_dates_the_entry_and_reconvert_keeps_it(
-    user_store: Workspace, workspace_dir: Path
+    user_store: WritableWorkspace, workspace_dir: Path
 ) -> None:
     modified_at = datetime(2020, 5, 17, 12, 30, tzinfo=UTC)
     await workspace.upload(
@@ -331,7 +345,7 @@ async def test_upload_dates_the_entry_and_reconvert_keeps_it(
 
 
 async def test_reprocess_failure_preserves_existing_entry(
-    user_store: Workspace, workspace_dir: Path, caption: Caption
+    user_store: WritableWorkspace, workspace_dir: Path, caption: Caption
 ) -> None:
     """A failed reconversion leaves the prior entry intact, never destroyed.
 

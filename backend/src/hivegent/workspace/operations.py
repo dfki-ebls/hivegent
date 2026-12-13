@@ -7,7 +7,7 @@ An :class:`Upload` is the one item that exists only here, routed already,
 since it carries bytes no stored changeset may hold.
 
 A :class:`Root` answers for the rules its changes follow, so the gateway never
-asks which kind it holds: one of a :class:`~hivegent.store.Workspace`, whose
+asks which kind it holds: one of a :class:`~hivegent.store.WritableWorkspace`, whose
 entries carry rows, an index, and announcements, or one of plain files, such as
 a conversation's ``/tmp`` or a skill library.
 """
@@ -25,7 +25,7 @@ from exar.memory.mounts import Mount, claim
 from ..files import disk_size
 from ..metadata import EntryOrigin
 from ..shared.l10n import Localized, format_bytes
-from ..store import Workspace
+from ..store import WritableWorkspace
 from ..tools.base import CommitPolicy, PathFilter, SearchPath, strictest
 from ..tools.changes import (
     Basis,
@@ -159,11 +159,13 @@ class Root:
 
     search_path: SearchPath
     quota: Quota | None = None
-    store: Workspace | None = None
+    store: WritableWorkspace | None = None
 
     @classmethod
-    def of(cls, store: Workspace, filter_func: PathFilter | None = None) -> Self:
-        """The root of a workspace, its paths filtered by *filter_func*."""
+    def of(
+        cls, store: WritableWorkspace, filter_func: PathFilter | None = None
+    ) -> Self:
+        """The root of a writable workspace, its paths filtered by *filter_func*."""
         return cls(store.search_path(filter_func), store=store)
 
     @property

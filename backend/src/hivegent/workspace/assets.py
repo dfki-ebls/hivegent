@@ -21,7 +21,7 @@ from ..llm_config import aux_llm
 from ..media import guess_image_media_type
 from ..shared.formats import DOCUMENT_EXTENSION, media_type
 from ..shared.l10n import Localized
-from ..store import Workspace
+from ..store import Workspace, WritableWorkspace
 from ..tools.changes import ChangeRefused, Changeset, Delete, Write
 from ..tools.entries import Part, asset_ref_for, stem_path_from_reference
 from ..types import AssetEntry
@@ -121,7 +121,7 @@ async def _commit_as_host(item: Write[Location] | Delete[Location]) -> None:
 
 
 async def update_asset_description(
-    store: Workspace,
+    store: WritableWorkspace,
     safe: str,
     asset_name: str,
     content: str,
@@ -154,7 +154,7 @@ def _vision_input(asset: _Asset, safe: str) -> tuple[bytes, list[str]]:
 
 
 async def generate_asset_description(
-    store: Workspace,
+    store: WritableWorkspace,
     safe: str,
     asset_name: str,
 ) -> AssetEntry:
@@ -188,7 +188,7 @@ async def generate_asset_description(
 
 
 async def delete_asset_description(
-    store: Workspace,
+    store: WritableWorkspace,
     safe: str,
     asset_name: str,
 ) -> AssetEntry:

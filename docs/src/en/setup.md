@@ -196,7 +196,7 @@ The standard fields `command`, `args`, `env`, `cwd`, `url`, and `headers` keep t
 [mcp_servers.crm]
 url = "https://crm.example.com/mcp"
 groups = ["sales"]
-blocked_tools = ["delete_account"]
+allowed_tools = ["find_contact", "add_note"]
 effects = { find_contact = "read" }
 
 [mcp_servers.crm.oauth]
@@ -210,7 +210,7 @@ scopes = ["crm"]
 - `secret_headers.<name>`: a static header such as an API key, given as the secret `hivegent.MCP_SERVERS__<ID>__SECRET_HEADERS__<NAME>`.
 - `oauth`: OAuth client credentials, whose `client_secret` is the secret `hivegent.MCP_SERVERS__<ID>__OAUTH__CLIENT_SECRET` and is sent only to the authorization server `issuer` names.
 - `groups`: the groups whose members see the server, everyone and the Teams bridge when empty.
-- `allowed_tools` and `blocked_tools`: the tools offered, by their names on the server, all when `allowed_tools` is unset.
+- `allowed_tools`, required: the tools offered, by their names on the server, so a tool the server adds later stays withheld until you name it, or `"*"` for all of them, which only a `trusted` server may have.
 - `effects`: what tools may do by their names on the server, `read`, `write`, or `execute`, which overrides their hints.
 - `trusted`: whether the server's tool hints count (default `false`).
   A tool hinted read-only reads, one hinted neither destructive nor open-world writes, and any other executes.
@@ -232,6 +232,7 @@ A stdio server such as a community package is started with `command` and `args`,
 command = "uvx"
 args = ["mcp-server-git", "--repository", "/mnt/handbook"]
 groups = ["sales"]
+allowed_tools = ["git_log", "git_show"]
 
 [mcp_servers.git.env]
 LOG_LEVEL = "warning"
@@ -272,6 +273,7 @@ effect = "write"
 url = "https://crm.example.com/api/v1"
 spec = "/etc/hivegent/crm-openapi.yaml"
 operations = ["getContact", "addNote"]
+header_parameters = ["X-Request-Id"]
 headers = {}
 ```
 
@@ -288,7 +290,7 @@ headers = {}
   The privileges of the database account still bound what a statement touches, so grant it what the tables and statements need alone.
 - `apis.<id>.url` and `spec`: the base URL requests go to, whose origin is the only one they may reach, and the path of the OpenAPI 3 document, JSON or YAML, whose `$ref`s into its own `components` are resolved.
 - `operations`: the `operationId`s offered, each as a tool `<id>_<operationId>` with the parameters of the operation, and an unknown id stops the server at startup.
-  Header and cookie parameters are not offered, the deployment authenticates instead.
+  Header and cookie parameters are offered only when `header_parameters` (compared without case) and `cookie_parameters` name them, none by default, since the deployment authenticates instead.
 - `headers.<name>`: a static header with a plain value, such as `OCS-APIRequest = "true"` for the OCS API of Nextcloud.
 - `secret_headers.<name>`: a static header such as an API key, given as the secret `hivegent.APIS__<ID>__SECRET_HEADERS__<NAME>`.
   A name is either plain or secret, not both.

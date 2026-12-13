@@ -17,12 +17,7 @@ from pathlib import Path
 from typing import ClassVar, Protocol, Self
 
 from cbrkit.io import COMPANION_SUFFIXES
-from exar.memory.mounts import (
-    Mount,
-    canonical,
-    claim,
-    resolve,
-)
+from exar.memory.mounts import Mount, canonical, claim, resolve
 from exar.text import truncate_line
 from exar.tools import common as exar_common
 from exar.tools.common import Refusal, is_in_excluded_dir
@@ -35,6 +30,7 @@ from .entries import (
     is_description_file,
     is_reserved_path,
     leads_with,
+    respell,
     stem_path_from_reference,
 )
 
@@ -299,7 +295,9 @@ def resolve_accessible_file(
     traversal and symlink-escape defense, and the filter predicate. The
     filter is applied to the canonical path rather than the spelling the
     caller sent, so no alias (``a/../b.md`` or a symlink) reaches a
-    document the filter excludes. Does *not* require the file to exist.
+    document the filter excludes. A *listdir* spells the canonical name by
+    its names where the filesystem folds case, such as those of a program that
+    created them. Does *not* require the file to exist.
     Callers that need that should check :py:meth:`pathlib.Path.is_file` on
     the returned path.
     """
@@ -307,12 +305,15 @@ def resolve_accessible_file(
     if resolved is None:
         return None
     sp, local = resolved
-    found = canonical(sp.path, local, listdir)
+    found = canonical(sp.path, local)
 
-    if found is None or sp.mount.excludes(found[0]):
+    if found is not None and listdir is not None:
+        found = respell(sp.path, found, listdir)
+
+    if found is None or sp.mount.excludes(found):
         return None
 
-    return sp, *found
+    return sp, found, sp.mount.root() / found
 
 
 def refusal_hint(refusal: Refusal, path: str) -> str:
@@ -347,12 +348,11 @@ def resolve_file_or_retry(
     A path naming no root is told which roots exist, a missing file which
     sibling it almost matched, and a directory to be listed instead.
     """
-    mount, local, _absolute = exar_common.resolve_file_or_retry(
+    mount, local = exar_common.resolve_file_or_retry(
         mounts_of(paths), file_path, refusal_hint
     )
-    sp = _path_of(paths, mount)
 
-    return sp, local, sp.path / local
+    return _path_of(paths, mount), local, mount.root() / local
 
 
 def _query_phrase(file_path: str) -> str:

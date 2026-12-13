@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...audit import AuditPrincipal, AuditSurface, audit
 from ...db import confirmations
-from ...store import AccessDenied
 from ...tools.base import CommitPolicy, Reviewed
 from ...tools.changes import (
     CaseRevision,
@@ -20,7 +19,7 @@ from ...tools.changes import (
     ChangesetSummary,
     WriteApproval,
 )
-from ..operations import Item, Location, Root, locations, policy_of, route
+from ..operations import Item, Location, Root, policy_of, route
 from .apply import AppliedChangeset, ApprovalRefused, Wipe, apply_changeset
 from .resolve import plan_changeset
 
@@ -109,11 +108,8 @@ class Gateway:
     def _audited(self, tool_call_id: str | None = None) -> Generator[None]:
         try:
             yield
-        except (AccessDenied, ChangeRefused) as exc:
-            if (
-                isinstance(exc, AccessDenied | ApprovalRefused)
-                or exc.status_code == 403
-            ):
+        except ChangeRefused as exc:
+            if isinstance(exc, ApprovalRefused) or exc.status_code == 403:
                 self._log(
                     "deny",
                     review=isinstance(exc, ApprovalRefused),
@@ -123,15 +119,8 @@ class Gateway:
             raise
 
     def _require(
-        self,
-        roots: Iterable[Root],
-        policies: Iterable[CommitPolicy],
-        approval: WriteApproval | None = None,
+        self, policies: Iterable[CommitPolicy], approval: WriteApproval | None = None
     ) -> None:
-        for root in roots:
-            if root.store is not None:
-                root.store.require_writable()
-
         if approval is None and any(map(self.asks, policies)):
             raise ApprovalRefused(403, "This change requires approval.")
 
@@ -143,12 +132,7 @@ class Gateway:
         tool_call_id: str | None = None,
     ) -> AppliedChangeset:
         with self._audited(tool_call_id):
-            roots = [location.root for location in locations(items)]
-
-            if revision is not None:
-                roots.append(revision.folder.root)
-
-            self._require(roots, map(policy_of, items), approval)
+            self._require(map(policy_of, items), approval)
 
             return await apply_changeset(
                 items,
@@ -171,7 +155,6 @@ class Gateway:
         """Route and apply *changeset*, consuming its review in the same commit when it has one.
 
         Raises:
-            AccessDenied: When a workspace is not granted for writing.
             ValueError: When a path names none of :attr:`roots`.
             ChangeRefused: When the change or its approval is invalid.
         """
@@ -185,7 +168,6 @@ class Gateway:
         """Apply the already granted *items* of a direct request, which no review precedes.
 
         Raises:
-            AccessDenied: When a workspace is not granted for writing.
             ChangeRefused: When the change is invalid.
         """
         return await self._commit(items)
@@ -194,11 +176,10 @@ class Gateway:
         """Clear the roots of *wipe*, see :class:`Wipe`.
 
         Raises:
-            AccessDenied: When a workspace is not granted for writing.
             ChangeRefused: When a root asks for a review.
         """
         with self._audited():
-            self._require(wipe.roots, (root.policy for root in wipe.roots))
+            self._require(root.policy for root in wipe.roots)
             applied = await wipe.commit()
 
         self._log("allow")

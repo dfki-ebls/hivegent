@@ -45,5 +45,4 @@ def stem_subtree_filter(prefix: str) -> ColumnElement[bool]:
     deleted.  LIKE wildcards in the prefix are escaped so a stem containing
     ``%`` or ``_`` cannot widen the match.
     """
-    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return Document.stem_path.like(escaped + "/%", escape="\\")
+    return Document.stem_path.startswith(f"{prefix}/", autoescape=True)

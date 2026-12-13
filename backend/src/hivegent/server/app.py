@@ -8,6 +8,7 @@ from functools import partial
 import anyio
 import anyio.to_thread
 from exar.helpers import task_group
+from exar.memory.mounts import folds_case
 from fastapi import FastAPI
 from starlette.middleware import Middleware
 
@@ -34,7 +35,6 @@ from ..sandbox import monty_pool_lifespan
 from ..sources.sync import prune_sources, sources_lifespan
 from ..store import HostGrant
 from ..tools.changes import ChangeRefused
-from ..tools.entries import folds_case
 from ..workspace import sweep_partials
 from .access_log import install_probe_access_filter
 from .language import LanguageMiddleware

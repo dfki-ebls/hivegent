@@ -224,7 +224,6 @@ def _client(
         name=server_id,
         toolset=toolset,
         allowed=config.allowed_tools,
-        blocked=config.blocked_tools,
         effects=config.effects,
         trusted=config.trusted,
         refresh_seconds=config.refresh_seconds,

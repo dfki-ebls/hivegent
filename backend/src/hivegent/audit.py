@@ -15,6 +15,8 @@ from .store import AccessDenied, PrincipalKind
 __all__ = ["AuditPrincipal", "AuditSurface", "ToolSurface", "audit", "audited"]
 
 logger = logging.getLogger(__name__)
+# Decisions are recorded whatever level the rest of the host logs at.
+logger.setLevel(logging.INFO)
 
 type AuditPrincipal = PrincipalKind | Literal["host", "anonymous"]
 type ToolSurface = Literal["agent", "mcp", "debug"]
@@ -33,9 +35,6 @@ def audit(
     tool_call_id: str | None = None,
 ) -> None:
     """Log the decision, hashing tool call IDs so a deferred reply can span traces."""
-    if not logger.isEnabledFor(logging.INFO):
-        return
-
     fields: dict[str, str] = {
         "event": event,
         "decision": decision,
