@@ -62,15 +62,13 @@ def _rate_limits(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _memory(monkeypatch: pytest.MonkeyPatch) -> None:
     """Report a stored memory without reaching the database."""
-    from exar.memory import InMemory
-
     from hivegent.agents.tools import memory
     from hivegent.store import User
 
-    def stored(user: User) -> InMemory[str, str]:
-        return InMemory(key_type=str, entries={user.id: "- likes tea"})
+    async def stored(_user: User) -> str:
+        return "- likes tea"
 
-    monkeypatch.setattr(memory, "user_memory", stored)
+    monkeypatch.setattr(memory, "load_memory", stored)
 
 
 @pytest.fixture(autouse=True)

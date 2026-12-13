@@ -66,7 +66,8 @@ flowchart LR
   Changing mode, tools, model, or language between turns changes it by design, and so does an external MCP server that lists other tools after reconnecting.
   A request stores its system prompt in `messages.instructions` only where it differs from the one in effect at its parent, so a conversation keeps each prompt once per change and stays self-contained.
 - PostgreSQL with `pgvector` and cbrkit 2 (its async `Pgvector` storage, embedders through Pydantic AI or sentence-transformers, and `Rerank`) provide dense, sparse, and hybrid retrieval, plus conversations and memory.
-  The chunks a caller may read and each person's memory page are exar memories over cbrkit storages scoped by SQL to them (`retrieval.document_memory`, `db.memory.user_memory`).
+  The caller reads authorized chunks through exar over cbrkit storage (`retrieval.document_memory`).
+  Personal memory is one PostgreSQL row per person, shared by the account API and the agent tools (`db.memory`).
 - A table, JSON, or BPMN file or folder is a case base that `similar_cases` and the document dialog rank by example with cbrkit, by attribute or by graph mapping, configured by what cbrkit infers from its data in memory (`tools.cases`, `cases.py`), `similar_cases` being exar's `case_base_tools` (`retrieve`, `describe`) over a per-call resolver that opens the case base, with exar rendering the ranking as text.
   Every file that belongs to another one, a description, an original, an `.assets` payload, or a cbrkit companion of a case base (sidecar, cache, lock), is derived from its subject by one relation (`tools.entries.Part`), so every move, delete, upload, listing, sync, and import carries them consistently by construction.
   A cbrkit companion is never indexed, loaded as a case, written, imported, or mirrored, and the `<name>.cbrkit.json` sidecar is not read while the format of cbrkit's specifications still evolves, so no configuration is persisted.

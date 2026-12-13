@@ -1,8 +1,9 @@
 """Memory: edited in place, approved before a write, and reported when a conversation or compaction window starts."""
 
+from unittest.mock import AsyncMock
+
 import pytest
-from exar.errors import Retry
-from exar.memory import InMemory
+from exar.errors import Conflict, Retry
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ApprovalRequired
 from pydantic_ai.messages import (
@@ -13,12 +14,42 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from hivegent.agents import invoke_agent_tool
 from hivegent.agents.common import UserDeps
 from hivegent.agents.tools import memory
 from hivegent.agents.tools.memory import MEMORY_NOTE, edit_memory, memory_toolset
-from hivegent.store import User
+from hivegent.db import memory as pages
+from hivegent.store import AccessDenied, User
+
+
+async def test_deleted_page_invalidates_an_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even an unchanged edit must not recreate a deleted page."""
+    session = AsyncMock(spec=AsyncSession)
+    session.__aenter__.return_value = session
+    session.get.return_value = None
+    monkeypatch.setattr(pages, "session", lambda: session)
+
+    with pytest.raises(Conflict):
+        await pages.update_memory(User("u"), "old", "old")
+
+    session.add.assert_not_called()
+    await pages.update_memory(User("u"), "new", None)
+    assert session.add.call_args.args[0].content == "new"
+
+
+async def test_memory_requires_a_person() -> None:
+    """Service principals cannot access personal memory."""
+    user = User("u", kind="service")
+
+    with pytest.raises(AccessDenied):
+        await pages.load_memory(user)
+
+    with pytest.raises(AccessDenied):
+        await pages.update_memory(user, "new", None)
 
 
 def test_an_edit_names_one_passage_and_fits() -> None:
@@ -67,16 +98,22 @@ async def test_the_memory_is_reported_once_per_window() -> None:
 
 
 @pytest.fixture()
-def page(monkeypatch: pytest.MonkeyPatch) -> InMemory[str, str]:
-    """The memory of ``u``, which every call reads and writes in place of the database's."""
-    page = InMemory[str, str](key_type=str, entries={"u": "- tea"})
-    monkeypatch.setattr(memory, "user_memory", lambda _user: page)
+def page(monkeypatch: pytest.MonkeyPatch) -> pages.Memory:
+    """The memory of ``u``, reached through the actual reader and writer."""
+    page = pages.Memory(user_id="u", content="- tea")
+    session = AsyncMock(spec=AsyncSession)
+    session.__aenter__.return_value = session
+    session.get.return_value = page
+    session.scalar.side_effect = lambda _: page.content
+    monkeypatch.setattr(pages, "session", lambda: session)
+    monkeypatch.setattr(pages, "ensure_user", AsyncMock())
+    monkeypatch.setattr(memory, "load_memory", pages.load_memory)
 
     return page
 
 
 async def test_write_memory_asks_even_in_write_mode(
-    page: InMemory[str, str],
+    page: pages.Memory,
 ) -> None:
     """A write outside the gateway is reviewed in every mode, and only an approved call saves."""
     deps = UserDeps(user=User(id="u"), mode="write")
@@ -85,8 +122,13 @@ async def test_write_memory_asks_even_in_write_mode(
     with pytest.raises(ApprovalRequired):
         await invoke_agent_tool("write_memory", args, deps)
 
-    assert await page.read(["u"]) == {"u": "- tea"}
+    assert page.content == "- tea"
 
     await invoke_agent_tool("write_memory", args, deps, approved=True)
 
-    assert await page.read(["u"]) == {"u": "- tea\n- green"}
+    assert page.content == "- tea\n- green"
+
+    with pytest.raises(Conflict):
+        await pages.update_memory(deps.user, "- stale edit", "- tea")
+
+    assert page.content == "- tea\n- green"

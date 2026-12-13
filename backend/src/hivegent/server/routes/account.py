@@ -8,7 +8,7 @@ from starlette.responses import StreamingResponse
 from ...auth import CurrentUser
 from ...config import model_settings
 from ...db.conversations import owned_conversations
-from ...db.memory import clear_memory, load_memory, memory_fits, save_memory
+from ...db.memory import clear_memory, load_memory, save_memory
 from ...db.users import update_preferences
 from ...shared.l10n import Localized
 from ...tmp import clear_tmp
@@ -67,14 +67,12 @@ async def put_memory(page: MemoryPage, user: CurrentUser) -> MemoryPage:
     """
     limit = model_settings.limits.max_memory_chars
 
-    if not memory_fits(page.content, await load_memory(user) or "", limit):
+    if not await save_memory(user, page.content, limit):
         detail = Localized(
             en=f"The memory holds at most {limit} characters",
             de=f"Das Gedächtnis fasst höchstens {limit} Zeichen",
         )
         raise HTTPException(status_code=422, detail=detail.current)
-
-    await save_memory(user, page.content)
 
     return page
 

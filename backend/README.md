@@ -604,13 +604,12 @@ pydantic-ai explains that tag in the system prompt, and every model is built wit
 ### Memory is a tool result
 
 The memory is model-written, possibly after reading a web page or a document, so it never becomes an instruction.
-`MEMORY_NOTE` (`agents/tools/memory.py`), an `exar.pydantic_ai.ToolNote`, reports it as a synthetic `read_memory` call and result, enqueued into the first request of a conversation, and of every window a compaction opens, and persisted with it, hidden from the transcript, and the model can call `read_memory` again after a change.
+`MEMORY_NOTE` (`agents/tools/memory.py`), an `exar.pydantic_ai.notes.ToolNote`, reports it as a synthetic `read_memory` call and result, enqueued into the first request of a conversation, and of every window a compaction opens, and persisted with it, hidden from the transcript, and the model can call `read_memory` again after a change.
 `write_memory` appends to the memory or replaces one exact passage, so a save never has to repeat what it keeps.
-The page is an `exar.cbrkit.StorageMemory` (`db.memory.user_memory`) over a cbrkit `SQLAlchemy` storage of the `memory` table in plain-text mode, keyed by user id, its `content` the page, and scoped to the person's row, so a read sees only that row and a write outside it is refused.
-It materializes the person's `users` row before a write, refuses a service principal, and searches the page by the words it shares with a query (`WordCoverage`).
-The storage replaces a row by deleting and inserting it, so `created_at` and `updated_at` both read the time of the last write, which nothing reads.
-The tool body runs only once `guards.HOST_GATE` let the call through, which for a write outside the changeset gateway means once the user approved it, so it writes the page directly.
-A write names the page it edited as expected and is checked under a row lock, so a conversation saving in between makes the edit retry rather than be overwritten.
+The account API and agent tools share one page per person in the `memory` table (`db.memory`).
+The repository checks the caller is a person and creates their `users` row on the first write.
+The agent needs approval from `guards.HOST_GATE` before it writes.
+A transaction locks the person's page, including the first write, and checks the content the agent read so a concurrent edit causes a retry.
 The person reads and replaces the whole page with `GET` and `PUT /api/v1/memory` (`db.memory.save_memory`), an empty page clearing it, and it stays a tool result whoever wrote it, so text a person pastes there carries no more authority than the model's.
 Every write asks the user in every mode, `write` included, since an instruction planted in a page or document and saved there would reach every later conversation, and the edit is tried on the current memory first, so the user only approves a change that lands.
 `limits.max_memory_chars` bounds the memory, which keeps the note at the start of every conversation small, and an edit that shrinks an oversized memory is still accepted.

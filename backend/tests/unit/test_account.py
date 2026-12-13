@@ -1,13 +1,13 @@
 """Tests for the account and conversation cleanup routes."""
 
-from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
-from exar.typing import Edit, Update
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from hivegent import conversation_files
 from hivegent.config import model_settings
@@ -143,34 +143,27 @@ async def test_the_user_edits_their_memory_and_an_empty_page_clears_it(
     limit = model_settings.limits.max_memory_chars
     stored = "x" * (limit + 10)
     shorter = "y" * (limit + 5)
-    written: list[Sequence[Edit[str, str]]] = []
-    cleared: list[User] = []
-
-    class Page:
-        async def write(
-            self, changes: Sequence[Edit[str, str]]
-        ) -> Sequence[Edit[str, str]]:
-            written.append(changes)
-            return changes
-
-    async def clear(owner: User) -> bool:
-        cleared.append(owner)
-        return True
-
-    async def load(_owner: User) -> str:
-        return stored
-
-    monkeypatch.setattr(memory, "user_memory", lambda _owner: Page())
-    monkeypatch.setattr(memory, "clear_memory", clear)
-    monkeypatch.setattr(account, "load_memory", load)
+    row = memory.Memory(user_id=user.id, content=stored)
+    session = AsyncMock(spec=AsyncSession)
+    session.__aenter__.return_value = session
+    session.scalar.return_value = stored
+    session.get.return_value = row
+    monkeypatch.setattr(memory, "session", lambda: session)
 
     assert (await account.get_memory(user)).content == stored
     page = MemoryPage(content=shorter)
     assert await account.put_memory(page, user) == page
-    assert [item.value for item in written[0] if isinstance(item, Update)] == [shorter]
+    assert row.content == shorter
 
-    with pytest.raises(HTTPException):
-        _ = await account.put_memory(MemoryPage(content=stored + "!"), user)
+    # Another edit shortened the page after the client read it.
+    with pytest.raises(HTTPException) as error:
+        _ = await account.put_memory(MemoryPage(content=shorter + "!"), user)
 
+    assert error.value.status_code == 422
+    assert row.content == shorter
+    session.scalar.assert_awaited_once()
+
+    clear = AsyncMock()
+    monkeypatch.setattr(memory, "clear_memory", clear)
     _ = await account.put_memory(MemoryPage(content="  "), user)
-    assert cleared == [user]
+    clear.assert_awaited_once_with(user)

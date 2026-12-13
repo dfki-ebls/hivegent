@@ -9,7 +9,7 @@ instruction, and every write asks the user first, whatever the mode, since a
 planted instruction saved there would reach every later conversation.  That
 is the host policy for a write outside the changeset gateway
 (``agents/policy.py``), which ``guards.HOST_GATE`` applies before the tool
-writes :func:`~hivegent.db.memory.user_memory`.  So a write lands only once the
+writes with :func:`~hivegent.db.memory.update_memory`.  So a write lands only once the
 user approved the call, and the tool refuses a change that would not land
 before the user is asked.
 """
@@ -19,17 +19,17 @@ from functools import partial
 from typing import Annotated
 
 from exar.errors import Conflict, Retry
-from exar.pydantic_ai import Read, ToolNote, ToolOptions, latest_read
+from exar.pydantic_ai.notes import Read, ToolNote, latest_read
+from exar.pydantic_ai.tools import ToolOptions
 from exar.text import replace_once
 from exar.tools import effect, retry_on
-from exar.typing import Update
 from pydantic import Field
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelMessage
 
 from ...config import model_settings
 from ...db.conversations import HIDDEN_KEY
-from ...db.memory import memory_fits, user_memory
+from ...db.memory import load_memory, memory_fits, update_memory
 from ...store import User
 from ..common import AgentTools, ToolEntry, UserDeps
 
@@ -60,12 +60,8 @@ MemoryOldTextArg = Annotated[
 ]
 
 
-async def _load(user: User) -> str:
-    return (await user_memory(user).read([user.id])).get(user.id, "")
-
-
 async def _read(user: User) -> str:
-    return await _load(user) or "Your memory is empty."
+    return await load_memory(user) or "Your memory is empty."
 
 
 def edit_memory(memory: str, content: str, old_text: str | None, max_chars: int) -> str:
@@ -129,7 +125,7 @@ async def validate_memory_write(
     ctx: RunContext[UserDeps], content: str, old_text: str | None = None
 ) -> None:
     """Refuse a change that would not land, before the user is asked to approve it."""
-    _ = _change(content, old_text)(await _load(ctx.deps.user))
+    _ = _change(content, old_text)(await load_memory(ctx.deps.user) or "")
 
 
 @effect("write")
@@ -145,13 +141,11 @@ async def write_memory(
     The user approves every change.
     """
     user = ctx.deps.user
-    memory = user_memory(user)
-    page = await memory.read([user.id])
-    updated = _change(content, old_text)(page.get(user.id, ""))
-    change = Update(key=user.id, value=updated, reason="The model edited its memory")
+    previous = await load_memory(user)
+    updated = _change(content, old_text)(previous or "")
 
     with retry_on(Conflict):
-        _ = await memory.write([change], expected=page)
+        await update_memory(user, updated, previous)
 
     return (
         f"Memory saved, it holds {len(updated)} of "
