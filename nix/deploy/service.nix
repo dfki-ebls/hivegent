@@ -64,27 +64,8 @@ let
     { name, config, ... }:
     {
       options = {
-        text = mkOption {
-          type = types.str;
-          description = "Contents to write unless the service supplies a generated file.";
-        };
-        format = mkOption {
-          type = types.nullOr types.str;
-          default = null;
-          example = lib.literalExpression ''"''${lib.getExe pkgs.caddy} fmt -"'';
-          description = ''
-            A command formatting the file at build time, reading it from
-            stdin and writing it to stdout, which fails the build on an invalid one.
-          '';
-        };
         file = mkOption {
           type = types.package;
-          default =
-            if config.format == null then
-              pkgs.writeText name config.text
-            else
-              pkgs.runCommand name { } "${config.format} < ${pkgs.writeText name config.text} > $out";
-          defaultText = lib.literalMD "the formatted text in the store";
           description = "The file in the store, which a host reads and an image carries.";
         };
         path = mkOption {

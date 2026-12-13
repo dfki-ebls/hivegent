@@ -81,7 +81,7 @@ in
   };
 
   # Web fetch may open every public page the user or a search named.
-  webUrls.allowHosts = [ "*" ];
+  network.web.allowHosts = [ "*" ];
 
   services = {
     backend = {

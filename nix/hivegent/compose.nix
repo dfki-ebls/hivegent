@@ -5,14 +5,7 @@
 #   publishing a port, terminating TLS with certificates provisioned outside.
 #   It has no admin API and makes no outbound connection, though the network of
 #   its published port is not internal.
-# - `operator`, a second Smokescreen carrying the backend's traffic to the
-#   endpoints the operator configured, since the backend has no route outside,
-#   while the web tools keep `egress`, which never reaches those. It has a
-#   bridge of its own, and shares a network with the backend and the services
-#   it depends on alone, so none of the web tools can connect to it.
-#   Direct connections to a database cannot pass an HTTP proxy, so the backend
-#   alone gets a route outside with `directDatabases`, while the database of
-#   the bridge is a service of the stack.
+# - Outbound access is configured in `network.nix`.
 {
   lib,
   config,
@@ -22,40 +15,7 @@
 let
   inherit (lib) mkOption types;
   cfg = config;
-  inherit (cfg) settings;
-  inherit (cfg.services) operator web;
-  egressAcl = import ../egress-acl.nix lib;
-
-  settingsUrls = lib.filter lib.isString (
-    [
-      (settings.auth.issuer or null)
-      (settings.tools.search_url or null)
-    ]
-    ++ map (provider: provider.base_url or null) (lib.attrValues (settings.llm.providers or { }))
-    ++ map (api: api.url or null) (lib.attrValues (settings.apis or { }))
-    ++ lib.concatMap (server: [
-      (server.url or null)
-      (server.oauth.issuer or null)
-    ]) (lib.attrValues (settings.mcp_servers or { }))
-    ++ map (source: source.url or null) (lib.attrValues (settings.sources or { }))
-  );
-
-  # A source may reach hosts besides its URL's.
-  sourceHosts = lib.concatMap (source: source.hosts or [ ]) (
-    lib.attrValues (settings.sources or { })
-  );
-
-  # Checks the Caddyfile and formats it, like the Caddy module of NixOS.
-  caddyfmt = toString (
-    pkgs.writeShellScript "caddyfmt" ''
-      set -eu
-      caddyfile=$(mktemp)
-      cat > "$caddyfile"
-      ${lib.getExe pkgs.caddy} fmt --overwrite "$caddyfile"
-      ${lib.getExe pkgs.caddy} adapt --adapter caddyfile --config "$caddyfile" > /dev/null
-      cat "$caddyfile"
-    ''
-  );
+  inherit (cfg.services) web;
 
   tls = cfg.web.tls != null;
 in
@@ -95,42 +55,10 @@ in
         description = "Addresses of the Docker host the web server is published on.";
       };
     };
-
-    directDatabases = mkOption {
-      type = types.bool;
-      default = false;
-      description = ''
-        Whether the backend gets a bridge of its own reaching whatever the
-        Docker host reaches, private networks included, since a connection to
-        a PostgreSQL server outside the stack, its own or that of an
-        integration, is no HTTP request the operator proxy could carry.
-        Set it explicitly for external databases only with an independent
-        network policy limiting the backend to those destinations.
-        The bridge ends the backend's confinement to the operator proxy.
-      '';
-    };
-
-    operator = {
-      hosts = mkOption {
-        type = types.listOf types.str;
-        default = lib.unique (map egressAcl.hostOf settingsUrls ++ sourceHosts);
-        defaultText = lib.literalMD "the hosts of the URLs and sources of `settings`";
-        description = ''
-          Hosts the backend reaches through its operator proxy, matching their
-          subdomains too, by default those of the issuer, LLM providers, MCP
-          servers, sources, OpenAPI integrations, and the search service the settings name.
-          A host the issuer's discovery document names, such as that of its
-          keys, must be added unless it is one of these.
-        '';
-      };
-    };
   };
 
   config = {
-    settings = {
-      security.operator_proxy_url = lib.mkDefault operator.url;
-      docs_url = lib.mkIf (cfg.web.docs != null) (lib.mkDefault "${cfg.web.docsPath}/");
-    };
+    settings.docs_url = lib.mkIf (cfg.web.docs != null) (lib.mkDefault "${cfg.web.docsPath}/");
 
     services = {
       fetch = {
@@ -138,22 +66,7 @@ in
         container.user = "65533:65533";
       };
       bridge = lib.mkIf cfg.bridge.enable { image = "bridge"; };
-      backend = {
-        image = "backend";
-        dependsOn.operator = { };
-        internet = cfg.directDatabases;
-      };
-
-      operator = {
-        imports = [ ./smokescreen.nix ];
-        description = "Proxy of Hivegent's traffic to the endpoints of its operator";
-        inherit (cfg.egress) port;
-        smokescreen = {
-          inherit (cfg.egress) package;
-          allowHosts = egressAcl.globs cfg.operator.hosts;
-          allowRanges = cfg.allowedAddresses;
-        };
-      };
+      backend.image = "backend";
 
       web = {
         description = "Hivegent web server";
@@ -173,23 +86,29 @@ in
           XDG_CONFIG_HOME = "/tmp/caddy";
           XDG_DATA_HOME = "/tmp/caddy";
         };
-        configData.Caddyfile.format = caddyfmt;
-        configData.Caddyfile.text = ''
-          {
-            admin off
-            persist_config off
-            auto_https off
-            http_port 8080
-            https_port 8443
-          }
+        configData.Caddyfile.file = pkgs.writeTextFile {
+          name = "Caddyfile";
+          text = ''
+            {
+              admin off
+              persist_config off
+              auto_https off
+              http_port 8080
+              https_port 8443
+            }
 
-          ${if tls then "https" else "http"}://:${toString web.port} {
-            ${lib.optionalString tls ''
-              tls ${web.credentials.directory}/web.tls.crt ${web.credentials.directory}/web.tls.key
-            ''}
-            ${cfg.web.vhost}
-          }
-        '';
+            ${if tls then "https" else "http"}://:${toString web.port} {
+              ${lib.optionalString tls ''
+                tls ${web.credentials.directory}/web.tls.crt ${web.credentials.directory}/web.tls.key
+              ''}
+              ${cfg.web.vhost}
+            }
+          '';
+          checkPhase = ''
+            ${lib.getExe pkgs.caddy} fmt --overwrite "$out"
+            ${lib.getExe pkgs.caddy} adapt --adapter caddyfile --config "$out" > /dev/null
+          '';
+        };
         credentials.files = lib.optionalAttrs tls {
           "web.tls.crt" = cfg.web.tls.certificate;
           "web.tls.key" = cfg.web.tls.key;

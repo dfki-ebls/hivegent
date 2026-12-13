@@ -18,13 +18,11 @@ let
   inherit (cfg.services)
     backend
     bridge
-    egress
     fetch
     ;
   container = target == "compose";
 
   inherit (import ../deploy/types.nix lib target) secretPath;
-  egressAcl = import ../egress-acl.nix lib;
 
   tomlFormat = pkgs.formats.toml { };
   jsonFormat = pkgs.formats.json { };
@@ -57,9 +55,6 @@ let
     import ../environment.nix
     // {
       HIVEGENT_CONFIG_FILE = service.configData."config.toml".path;
-    }
-    // cfg.environment
-    // {
       HF_HOME = models;
       HF_XET_CACHE = "${cache}/xet";
       HF_MODULES_CACHE = "${cache}/modules";
@@ -67,25 +62,10 @@ let
       TIKTOKEN_CACHE_DIR = "${models}/tiktoken";
       XDG_CACHE_HOME = cache;
     };
-
-  viaProxy = proxy: direct: {
-    HTTP_PROXY = proxy.url;
-    HTTPS_PROXY = proxy.url;
-    NO_PROXY = lib.concatStringsSep "," direct;
-    NODE_USE_ENV_PROXY = "1";
-  };
-
-  proxy = description: port: hosts: {
-    imports = [ ./smokescreen.nix ];
-    inherit description port;
-    smokescreen = {
-      inherit (cfg.egress) package;
-      allowHosts = egressAcl.globs hosts;
-    };
-  };
 in
 {
   _class = "deployStack";
+  imports = [ ./network.nix ];
 
   options = {
     services = mkOption {
@@ -197,17 +177,8 @@ in
         `SKILL.md` each. `llm.instructions` holds the operator's own
         instructions, which every chat follows.
 
-        Every endpoint the operator names is reached as `allowedAddresses`
-        describes.
-      '';
-    };
-
-    environment = mkOption {
-      type = types.attrsOf types.str;
-      default = { };
-      description = ''
-        Plain environment variables of the backend and the fetcher, such as
-        non-secret `HIVEGENT_*` overrides of TOML values.
+        Configure outbound access in `network` and extra environment variables
+        per service in `services.<name>.environment`.
       '';
     };
 
@@ -238,25 +209,6 @@ in
       '';
     };
 
-    # No default, so that a host can require it, while a list left undefined
-    # is empty elsewhere.
-    allowedAddresses = mkOption {
-      type = types.listOf types.str;
-      example = [
-        "192.0.2.10"
-        "10.0.0.0/8"
-      ];
-      description = ''
-        Addresses and CIDR ranges of the endpoints the operator configured,
-        such as `auth.issuer`, an LLM provider's `base_url`, an MCP server, or
-        a source, which the backend may reach besides the services of the
-        deployment. A host's backend reaches only 127.0.0.1 and these, while in
-        containers its operator proxy reaches public addresses and these
-        private ones. The fetcher and bridge have separate policies.
-        Required on a host, `[ ]` for local services alone.
-      '';
-    };
-
     limits = {
       maxFileSizeBytes = mkOption {
         type = types.ints.positive;
@@ -275,70 +227,6 @@ in
           which the backend enforces and the web server caps the bodies of
           `/api/v1/documents/collections/*` just above.
         '';
-      };
-    };
-
-    # Options rather than `settings`, since they decide the services, which the settings name.
-    webUrls = {
-      allowHosts = mkOption {
-        type = types.listOf types.str;
-        default = [ ];
-        example = [ "*" ];
-        description = ''
-          Hosts `web_fetch` may open, matching their subdomains too, where `*`
-          permits any public page the user or a search named, as
-          `security.web_urls.allow_hosts`. Any host runs the egress proxy
-          carrying the requests, whose ACL enforces the same.
-        '';
-      };
-
-      denyHosts = mkOption {
-        type = types.listOf types.str;
-        default = [ ];
-        description = "Hosts `web_fetch` never opens, which win over `allowHosts`, as `security.web_urls.deny_hosts`.";
-      };
-    };
-
-    fetch.hosts = mkOption {
-      type = types.listOf types.str;
-      default = [
-        "huggingface.co"
-        "hf.co"
-        "openaipublic.blob.core.windows.net"
-      ];
-      description = ''
-        Hosts the model fetcher reaches through the platform proxy, matching
-        their subdomains too, by default the Hugging Face hub with its CDNs and
-        the tokenizer files of tiktoken. Add the hosts a plugin downloads from.
-      '';
-    };
-
-    platform.port = mkOption {
-      type = types.port;
-      default = 4751;
-      description = ''
-        Port of the download proxy, which allows only `fetch.hosts`.
-      '';
-    };
-
-    egress = {
-      enable = mkOption {
-        type = types.bool;
-        readOnly = true;
-        default = cfg.webUrls.allowHosts != [ ];
-        defaultText = lib.literalMD "whether `webUrls` allows a host";
-        description = "Whether the egress proxy runs, which carries the requests of `web_fetch` alone.";
-      };
-
-      package = mkOption {
-        type = types.package;
-        description = "Smokescreen, which every proxy of the deployment runs. Defaults to the one the hivegent flake builds.";
-      };
-
-      port = mkOption {
-        type = types.port;
-        default = 4750;
-        description = "Port of the egress proxy, Smokescreen's own by default.";
       };
     };
 
@@ -409,12 +297,6 @@ in
     bridge = {
       enable = lib.mkEnableOption "the chat bridge, relaying between Hivegent and chat platforms such as Teams";
 
-      proxyPort = mkOption {
-        type = types.port;
-        default = 4752;
-        description = "Port of the chat proxy, which allows only `bridge.hosts`.";
-      };
-
       package = mkOption {
         type = types.package;
         description = "The bridge, providing `bin/hivegent-bridge`. Defaults to the `bridge` package of the hivegent flake.";
@@ -450,45 +332,12 @@ in
           `adapters.teams` is required, and the Teams adapter refuses to
           start without `oidc` and a `teams` section with a nonempty
           `allowedTenants`, the Entra tenant ids whose activities it answers.
+          For the example above, include `auth.example.com` and any separate
+          token host alongside the Teams hosts in `network.bridge.hosts`.
 
           Do NOT put secrets here, `POSTGRES_URL`, `OIDC_CLIENT_SECRET`, and
           `TEAMS_APP_PASSWORD` belong in `credentials`.
         '';
-      };
-
-      hosts = mkOption {
-        type = types.listOf types.str;
-        default = [
-          "botframework.com"
-          "login.microsoftonline.com"
-          "graph.microsoft.com"
-          "smba.trafficmanager.net"
-        ]
-        ++ lib.optional (cfg.bridge.settings ? oidc.issuer) (
-          egressAcl.hostOf cfg.bridge.settings.oidc.issuer
-        );
-        defaultText = lib.literalMD "the hosts of Microsoft's Bot Framework and Entra ID, and that of `settings.oidc.issuer`";
-        description = ''
-          Hosts the bridge reaches through the chat proxy, matching their
-          subdomains too, which a chat platform other than Teams extends.
-        '';
-      };
-
-      directHosts = mkOption {
-        type = types.listOf types.str;
-        default = [ ];
-        example = [ "auth.internal" ];
-        description = ''
-          Hosts the bridge reaches directly instead of through the chat
-          proxy, besides the services it depends on, such as an identity
-          provider on a private address it may reach.
-        '';
-      };
-
-      environment = mkOption {
-        type = types.attrsOf types.str;
-        default = { };
-        description = "Plain environment variables of the bridge.";
       };
 
       credentials = mkOption {
@@ -511,13 +360,6 @@ in
         limits = {
           max_file_size_bytes = lib.mkDefault cfg.limits.maxFileSizeBytes;
           max_collection_size_bytes = lib.mkDefault cfg.limits.maxCollectionSizeBytes;
-        };
-        security = {
-          web_urls = {
-            allow_hosts = lib.mkIf (cfg.webUrls.allowHosts != [ ]) cfg.webUrls.allowHosts;
-            deny_hosts = lib.mkIf (cfg.webUrls.denyHosts != [ ]) cfg.webUrls.denyHosts;
-          };
-          egress_proxy_url = lib.mkIf cfg.egress.enable (lib.mkDefault egress.url);
         };
       };
 
@@ -561,14 +403,11 @@ in
           };
           workingDirectory = dataDir;
           credentials.files = credentials "hivegent" cfg.credentials;
-          dependsOn = {
-            egress = lib.mkIf cfg.egress.enable { };
-            # A failed fetch leaves the cached models, and one still missing
-            # fails where it is loaded, naming it.
-            fetch = {
-              condition = "completed";
-              required = false;
-            };
+          # A failed fetch leaves the cached models, and one still missing
+          # fails where it is loaded, naming it.
+          dependsOn.fetch = {
+            condition = "completed";
+            required = false;
           };
           healthcheck.path = "/api/v1/health";
           # A server that lost the database connection holding its locks stops
@@ -591,16 +430,12 @@ in
             "fetch"
           ];
           type = "oneshot";
-          dependsOn.platform = { };
-          environment =
-            environment fetch fetchCache
-            // viaProxy cfg.services.platform [ ]
-            // {
-              # Preparing the weights loads the models, even for a download.
-              HIVEGENT_COMPUTE__DEVICE = "cpu";
-              HOME = fetchCache;
-              HF_TOKEN_PATH = "${fetch.credentials.directory}/hivegent-fetch.HF_TOKEN";
-            };
+          environment = environment fetch fetchCache // {
+            # Preparing the weights loads the models, even for a download.
+            HIVEGENT_COMPUTE__DEVICE = "cpu";
+            HOME = fetchCache;
+            HF_TOKEN_PATH = "${fetch.credentials.directory}/hivegent-fetch.HF_TOKEN";
+          };
           configData."config.toml" = configToml;
           volumes = {
             hivegent-models = { };
@@ -615,44 +450,20 @@ in
             // lib.optionalAttrs (cfg.hfToken != null) { "hivegent-fetch.HF_TOKEN" = cfg.hfToken; };
           tasksMax = 4096;
         };
-
-        # The SSRF-safe proxy of the web tools, which refuses private
-        # addresses and every host the web policy of the settings does not allow.
-        egress = lib.mkIf cfg.egress.enable {
-          imports = [ ./smokescreen.nix ];
-          description = "Egress proxy of Hivegent's web tools";
-          inherit (cfg.egress) port;
-          smokescreen = {
-            inherit (cfg.egress) package;
-          }
-          // egressAcl.acl cfg.webUrls;
-        };
-
-        platform = proxy "Hivegent download proxy" cfg.platform.port cfg.fetch.hosts;
       };
     }
 
     (lib.mkIf cfg.bridge.enable {
-      services.chat-proxy = proxy "Hivegent chat proxy" cfg.bridge.proxyPort cfg.bridge.hosts;
       services.bridge = {
         description = "Hivegent chat bridge";
         process.argv = [ (lib.getExe cfg.bridge.package) ];
         port = cfg.bridge.port;
-        # The chat platforms are public, and the services it depends on are not proxied.
-        environment =
-          viaProxy cfg.services.chat-proxy (
-            lib.concatMap (
-              name: [ cfg.services.${name}.host ] ++ (cfg.services.${name}.container.aliases or [ ])
-            ) (lib.attrNames bridge.dependsOn)
-            ++ cfg.bridge.directHosts
-          )
-          // {
-            HOME = bridge.volumes.bridge.path;
-            NODE_ENV = "production";
-            BRIDGE_CONFIG_FILE = bridge.configData."config.json".path;
-          }
-          // cfg.bridge.environment;
-        configData."config.json".text = lib.toJSON (
+        environment = {
+          HOME = bridge.volumes.bridge.path;
+          NODE_ENV = "production";
+          BRIDGE_CONFIG_FILE = bridge.configData."config.json".path;
+        };
+        configData."config.json".file = jsonFormat.generate "config.json" (
           cfg.bridge.settings
           // {
             backendUrl = backend.url;
@@ -666,10 +477,7 @@ in
         workingDirectory = bridge.volumes.bridge.path;
         credentials.files = credentials "hivegent-bridge" cfg.bridge.credentials;
         # It answers through the backend, which may still be booting, so it starts after it without requiring it.
-        dependsOn = {
-          backend.required = false;
-          chat-proxy = { };
-        };
+        dependsOn.backend.required = false;
         # Must exceed the graceful shutdown window.
         stopTimeout = 15;
         tasksMax = 256;

@@ -46,7 +46,7 @@ let
 
   # The options a host has beyond the deployment, and how they shape its services.
   host =
-    { config, options, ... }:
+    { config, ... }:
     let
       hivegent = config;
 
@@ -58,13 +58,7 @@ let
         // lib.optionalAttrs hivegent.cuda { enableCuda = true; }
         // lib.optionalAttrs (hivegent.plugins != [ ]) { inherit (hivegent) plugins; };
 
-      inherit (hivegent.services)
-        backend
-        bridge
-        platform
-        ;
-      egressAddresses = lib.optional hivegent.egress.enable hivegent.services.egress.host;
-      cache = backend.volumes.hivegent-cache.path;
+      cache = hivegent.services.backend.volumes.hivegent-cache.path;
     in
     {
       options = {
@@ -117,7 +111,7 @@ let
             Packages whose `bin` directories join the backend's `PATH`, so the
             `command` of a stdio server of `settings.mcp_servers` resolves.
             The server runs confined as the backend, so one that downloads
-            needs the addresses it uses in `allowedAddresses`.
+            needs the addresses it uses in `network.operator.allowedAddresses`.
           '';
         };
 
@@ -127,7 +121,8 @@ let
           example = "/etc/hivegent/hivegent.env";
           description = ''
             The backend's `EnvironmentFile=`, a `KEY=VALUE` file read at start
-            that overrides `environment` and the TOML file. Prefer `credentials` for secrets.
+            that overrides `services.backend.environment` and the TOML file.
+            Prefer `credentials` for secrets.
           '';
         };
 
@@ -157,19 +152,6 @@ let
         };
 
         bridge = {
-          allowedAddresses = mkOption {
-            type = types.listOf types.str;
-            default = [ ];
-            example = [ "10.0.0.5" ];
-            description = ''
-              Addresses and CIDR ranges the bridge reaches directly, such as
-              its identity provider, which `bridge.directHosts` then names, or a
-              PostgreSQL on a private network. It reaches every other endpoint
-              through the chat proxy alone, so the backend's own,
-              `services.hivegent.allowedAddresses`, stay out of its reach.
-            '';
-          };
-
           environmentFile = mkOption {
             type = types.nullOr types.externalPath;
             default = null;
@@ -188,58 +170,16 @@ let
             lib.mkDefault "${hivegent.web.docsPath}/"
           );
 
-          services = {
-            backend = {
-              environment = {
-                TORCHINDUCTOR_CACHE_DIR = lib.mkIf hivegent.torchCompile "${cache}/inductor";
-                CUDA_CACHE_PATH = lib.mkIf hivegent.cuda "${cache}/cuda";
-                PYTORCH_ALLOC_CONF = lib.mkIf hivegent.cuda "expandable_segments:True";
-              };
-              loopback = false;
-              # A forgotten entry would silently cut the backend off its endpoints.
-              allowedAddresses =
-                assert lib.assertMsg options.allowedAddresses.isDefined
-                  "services.hivegent.allowedAddresses must be set, [ ] for local services alone.";
-                [ backend.host ] ++ egressAddresses ++ hivegent.allowedAddresses;
-              deniedAddresses = [
-                platform.host
-              ]
-              ++ lib.optional hivegent.bridge.enable hivegent.services.chat-proxy.host;
-            };
-
-            # The proxy of the model's requests never reaches an operator endpoint.
-            egress = lib.mkIf hivegent.egress.enable {
-              bind = "127.0.0.4";
-              deniedAddresses = hivegent.allowedAddresses;
-            };
-
-            platform.bind = "127.0.0.2";
-            fetch = {
-              environment.DOCLING_INFERENCE_COMPILE_TORCH_MODELS = lib.mkIf hivegent.torchCompile "0";
-              loopback = false;
-              allowedAddresses = [ platform.host ];
-            };
+          services.backend.environment = {
+            TORCHINDUCTOR_CACHE_DIR = lib.mkIf hivegent.torchCompile "${cache}/inductor";
+            CUDA_CACHE_PATH = lib.mkIf hivegent.cuda "${cache}/cuda";
+            PYTORCH_ALLOC_CONF = lib.mkIf hivegent.cuda "expandable_segments:True";
           };
+          services.fetch.environment.DOCLING_INFERENCE_COMPILE_TORCH_MODELS = lib.mkIf hivegent.torchCompile "0";
         }
 
         (lib.mkIf hivegent.postgresql.createLocally {
           settings.db.url = lib.mkDefault "postgresql+psycopg://hivegent@/hivegent?host=/run/postgresql";
-        })
-
-        (lib.mkIf hivegent.bridge.enable {
-          services.chat-proxy.bind = "127.0.0.3";
-          services.bridge = {
-            loopback = false;
-            allowedAddresses = lib.unique (
-              [
-                bridge.host
-                backend.host
-                hivegent.services.chat-proxy.host
-              ]
-              ++ hivegent.bridge.allowedAddresses
-            );
-            deniedAddresses = [ platform.host ] ++ egressAddresses;
-          };
         })
       ];
     };
@@ -326,7 +266,7 @@ in
       };
     };
     default = { };
-    description = "Hivegent, its options described in `nix/hivegent/module.nix` and `nix/hivegent/nixos.nix`.";
+    description = "Hivegent, its options described in `nix/hivegent/module.nix`, `nix/hivegent/network.nix` and `nix/hivegent/nixos.nix`.";
   };
 
   config = lib.mkIf cfg.enable (
@@ -338,7 +278,7 @@ in
             message = "`services.hivegent.postgresql.createLocally` requires `services.postgresql.enable = true`.";
           }
           {
-            assertion = cfg.bridge.enable -> lib.hasAttrByPath [ "adapters" "teams" ] cfg.bridge.settings;
+            assertion = cfg.bridge.enable -> cfg.bridge.settings ? adapters.teams;
             message = "`services.hivegent.bridge.settings.adapters.teams` must be set.";
           }
         ];

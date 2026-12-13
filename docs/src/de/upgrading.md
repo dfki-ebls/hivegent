@@ -11,13 +11,13 @@ Die Container und das NixOS-Modul stammen nun aus einer Definition, deren Änder
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ghcr.io/dfki-ebls/hivegent`, ein einzelnes Image       | `ghcr.io/dfki-ebls/hivegent/backend`, `web` und `bridge`, mit Tag aus `HIVEGENT_TAG` (Standard das Release der `compose.yaml`), und das Upstream-Image `ghcr.io/stripe/smokescreen` |
 | `docker.override { enableBridge = true; }`              | `bridge.enable` in den Stack-Modulen mit `bridge.settings` und `bridge.credentials`, ein eigener Dienst                                                                             |
-| `webUrls` von `docker.override`                         | `webUrls`, das Backend, Egress-Proxy und dessen ACL gleichermaßen steuert                                                                                                           |
+| `webUrls` von `docker.override`                         | `network.web`                                                                                                                                                                       |
 | `docker.override { backend = ...; }`                    | ein Override von `image-backend`, siehe [Plugins](plugins.md#container-image)                                                                                                       |
 | `/data` des Containers                                  | `/var/lib/hivegent`, im selben Volume `hivegent-data`                                                                                                                               |
 | `/data/config.toml`                                     | die Compose-Config `config.toml` unter `/etc/config.toml` von `backend` und `fetch`                                                                                                 |
 | `docker compose exec hivegent hivegent-manage <Befehl>` | `docker compose run --rm backend <Befehl>`                                                                                                                                          |
 | `services.hivegent.caddy.*`                             | `services.hivegent.web.*`                                                                                                                                                           |
-| `services.smokescreen.*`                                | entfernt, der Egress-Proxy läuft, solange `webUrls` einen Host erlaubt, konfiguriert über `services.hivegent.egress.package` und `port`                                             |
+| `services.smokescreen.*`                                | verwenden Sie `services.hivegent.network.smokescreen` und `network.web.port`                                                                                                        |
 | `services.hivegent.host`                                | entfernt, das Backend bindet an `127.0.0.1`                                                                                                                                         |
 | `services.hivegent.hfTokenCredential`                   | `services.hivegent.hfToken`, eine Datei, geladen als `hivegent-fetch.HF_TOKEN`                                                                                                      |
 | `hivegent.service`, `smokescreen.service`               | `hivegent-backend.service`, `hivegent-egress.service`                                                                                                                               |
@@ -36,12 +36,6 @@ Befüllen Sie `hivegent-models` unter `/var/lib/hivegent-models` beim ersten Sta
 Das Backend bindet es schreibgeschützt ein und nutzt `hivegent-cache` allein.
 Der Container `fetch` nutzt nun die UID 65533 und `hivegent-fetch-cache`, passen Sie die Leserechte für die Zugangsdaten der Downloads entsprechend an.
 Die Images haben keine Shell und laufen ohne besondere Rechte, daher fehlt ihnen `hivegent-manage`, und `reset`, `reindex` und `migrate` laufen in einem einmaligen Container bei gestopptem Backend, wie [Gruppen und Rollen](setup.md#gruppen-und-rollen) zeigt.
-
-Das Compose-Backend hat standardmäßig auch bei SQL-Integrationen keine direkte Route nach außen.
-Nutzen Sie für Datenbanken ein privates Netzwerk.
-Aktivieren Sie `directDatabases` nur mit unabhängigen Regeln für ausgehende Verbindungen, da die Option uneingeschränkten Zugriff gewährt.
-Web-Tools laufen über `egress`, und alles, was der Betreiber konfiguriert hat, etwa Aussteller, LLM-Anbieter, MCP-Server, Quellen und Suchdienst, läuft über den neuen Proxy `operator`, gesetzt als `security.operator_proxy_url`.
-Seine ACL erlaubt die Hosts dieser Einstellungen (`operator.hosts`) und die privaten Bereiche aus `allowedAddresses`, ergänzen Sie also einen Host, den nur das Discovery-Dokument des Ausstellers nennt, etwa den seiner Schlüssel, und die Bereiche jedes privaten Endpunkts.
 
 Unter NixOS läuft der Download-Dienst als `hivegent-fetch` und das Backend liest die Modelle über die Gruppe `hivegent-models`.
 Beim ersten Start werden die Modelle automatisch nach `/var/lib/hivegent-models` heruntergeladen, das das Backend schreibgeschützt einbindet.
@@ -144,16 +138,13 @@ Die Kontingente liegen im Speicher des Servers, und ein aufgefülltes Kontingent
 `jobs.max_owner_jobs` (Standard 20) und `jobs.max_owner_spool_bytes` (Standard 2 GiB) begrenzen die unfertigen Upload-Jobs einer Person und die Bytes, die diese zwischengespeichert auf der Platte halten, wer eine überschreitet, erhält ein 429.
 Das Löschen einer Person bricht zuvor ihre Jobs ab.
 
-Betreiber-Endpunkte erreicht nun ein direkter Client, der auf ihren eigenen Origin beschränkt ist.
+Der Client des Betreibers beschränkt Anfragen auf die konfigurierten Origins.
 Ein externer MCP-Server mit OAuth-Client-Credentials erreicht seinen eigenen Origin, den von `oauth.issuer` und die Origins der Endpunkte, die die Discovery-Metadaten des Issuers selbst nennen, etwa seinen Token-Endpunkt.
-Das NixOS-Modul und der Stapel betreiben den Egress-Proxy, solange ihr `webUrls` einen Host erlaubt, und leiten `security.web_urls` und die ACL daraus ab.
-`security.egress_proxy_url` hat keinen Standardwert mehr, und das Backend startet nicht, wenn `security.web_urls` ohne sie einen Host erlaubt.
+NixOS und Compose leiten `security.web_urls` und die ACL des Web-Proxys aus `network.web` ab.
+Setzen Sie bei manueller Einrichtung `security.egress_proxy_url`, sobald `security.web_urls` einen Host erlaubt.
 `services.hivegent.searxng.createLocally` entfällt, daher setzt ein Host `tools.search_url` und das Format `json` von SearXNG selbst.
 `services.hivegent.environmentFile` und `services.hivegent.bridge.environmentFile` nehmen nur einen Pfad außerhalb des Nix-Stores, als Zeichenkette wie `"/run/secrets/hivegent.env"`.
-`services.hivegent.allowedAddresses` ist erforderlich, verwenden Sie `[ ]` für lokale Dienste allein.
-Das Backend erreicht `127.0.0.1`, die aufgeführten Adressen und den optionalen Web-Proxy auf `127.0.0.4`.
-Modelldownloads laufen über `hivegent-platform` auf `127.0.0.2`, die Bridge nutzt `hivegent-chat-proxy` auf `127.0.0.3`.
-Tragen Sie private Endpunkte der Bridge in `services.hivegent.bridge.allowedAddresses` ein.
+Tragen Sie private Endpunkte der Bridge separat in `services.hivegent.network.bridge.allowedAddresses` ein.
 `host.http_client()` eines Plugins ist nun der Web-Client, der über den Egress-Proxy nur die öffentlichen Hosts erreicht, die `security.web_urls` erlaubt.
 
 ## Teams-Bridge

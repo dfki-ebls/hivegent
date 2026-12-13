@@ -7,37 +7,49 @@
 # files of `secrets/`, as the setup guide shows.
 # Each upstream container runs as the unprivileged user its image owns its
 # data under.
-{ lib, config, ... }:
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
 let
   issuer = "http://auth.localhost:8081";
+  gateway = "host.docker.internal";
   inherit (config.services) egress search;
+  searchEnabled = config.network.web.enable;
 in
 {
   _class = "deployStack";
 
-  # Set to "true" to accept the additional terms of use (TERMS in the
-  # repository), the backend refuses to start otherwise.
-  environment.HIVEGENT_ACCEPT_TERMS = "false";
-
   web.idpOrigins = [ issuer ];
 
-  # The Docker networks, which the operator proxy reaches the identity
-  # provider, the search service, and the inference server on.
-  allowedAddresses = [
-    "10.0.0.0/8"
-    "172.16.0.0/12"
-    "192.168.0.0/16"
-  ];
+  # Only the inference server runs outside the stack, on the host gateway.
+  network = {
+    operator = {
+      internal = [ "auth" ] ++ lib.optional searchEnabled "search";
+      external = [ gateway ];
+      privateRanges = [
+        "10.0.0.0/8"
+        "172.16.0.0/12"
+        "192.168.0.0/16"
+      ];
+    };
+    web.allowHosts = [ "*" ];
+  };
 
   # It holds the password of the role `hivegent`, `HIVEGENT_DB_PASSWORD` of `secrets/db.env`.
   credentials.DB__URL = "./secrets/hivegent.DB__URL";
 
   settings = {
+    # Set to true after accepting the additional terms of use in TERMS.
+    accept_terms = lib.mkDefault false;
+
     llm = {
       default = "qwen";
       aux = "small";
       providers.local = {
-        base_url = "http://host.docker.internal:18000/v1";
+        base_url = "http://${gateway}:18000/v1";
         inference_provider = "llama.cpp";
       };
       models = {
@@ -76,21 +88,13 @@ in
       service_client_id = "hivegent-bot";
     };
 
-    # Removing the service `search` turns web search off.
-    tools.search_url = search.url;
+    tools.search_url = lib.mkIf searchEnabled search.url;
   };
-
-  # Web fetch may open every public page the user or a search named, through `egress`.
-  webUrls.allowHosts = [ "*" ];
 
   services = {
     backend.dependsOn.db.condition = "healthy";
-    operator = {
-      dependsOn = {
-        auth = { };
-        search = { };
-      };
-      container.extraHosts."host.docker.internal" = "host-gateway";
+    operator = lib.mkIf (lib.elem gateway config.network.operator.external) {
+      container.extraHosts.${gateway} = "host-gateway";
     };
     # The bridge keeps its state in `db` and gets its token from `auth`.
     bridge = lib.mkIf config.bridge.enable {
@@ -115,7 +119,7 @@ in
       };
       configData."init.sql" = {
         path = "/docker-entrypoint-initdb.d/init.sql";
-        text = ''
+        file = pkgs.writeText "init.sql" ''
           -- The unprivileged role the backend connects as, owning the database
           -- so that its migrations create the schema.
           \getenv password HIVEGENT_DB_PASSWORD
@@ -157,7 +161,7 @@ in
         # Loopback alone, since the demo serves plain HTTP.
         publish = [ "127.0.0.1:8081" ];
         # A *.localhost URL resolves to loopback in the browser, while the
-        # operator proxy reaches it by this name, on the same port.
+        # backend reaches it by this name, on the same port.
         aliases = [ "auth.localhost" ];
       };
       port = 8081;
@@ -184,7 +188,7 @@ in
     };
 
     # Queries the search engines for the agent.
-    search = {
+    search = lib.mkIf searchEnabled {
       description = "SearXNG, the web search of the agent";
       image = "searxng/searxng:2026.12.11-810901eb5";
       container.user = "977:977";
@@ -195,7 +199,7 @@ in
       environmentFile = "./secrets/search.env";
       configData."settings.yml" = {
         path = "/etc/searxng/settings.yml";
-        text = lib.toJSON (
+        file = (pkgs.formats.yaml { }).generate "settings.yml" (
           import ./searxng.nix
           // {
             use_default_settings = true;

@@ -40,8 +40,9 @@ flowchart LR
 - A token of `auth.service_client_id`, the Teams bridge, is a service principal: it sees the global workspace alone, runs in read mode, is offered no memory or conversation tools, and reaches only the chat route.
 - One verifier (`auth.authenticate`) checks every token of the API, its streams, and `/mcp`, an asymmetric signature of the configured issuer with `exp` and `iat` on an access token naming its client, and a stream ends when its token expires.
 - One uvicorn process serves the API, so the admission of every request, the maintenance gate and a request bucket for the API and `/mcp` alike, and per-user rate limits on the costly routes are token buckets in memory (`server.rate_limit`), forgetting a bucket once it refilled, while the unfinished upload jobs and spooled bytes of a user are bounded by `jobs.max_owner_jobs` and `jobs.max_owner_spool_bytes` and refused with 429.
-- Operator endpoints are `OperatorUrl`s only the settings mint, and the direct client opened for them reaches their origins alone (`http_client`).
+- Operator endpoints are `OperatorUrl`s minted by the settings, and their HTTP client checks each request against the configured and discovered origins.
   Neither it nor the shared web client keeps cookies, since each serves every caller.
+  `nix/hivegent/network.nix` defines all outbound access across NixOS and Compose.
 - The admin debugging consoles exist only with `debug.enable`, and their chat debugger reads only the caller's own conversations.
 - Pydantic AI binds models, user-scoped dependencies, and toolsets into one agent, and each chat turn is one native run of it, streamed by pydantic-ai's Vercel adapter, as the root of an exar run whose trace holds the spans of pydantic-ai, instrumented into exar's tracer provider, which Logfire only adds exporters to.
   The main agent delegates through Pydantic AI Harness (`agents/subagents.py`).

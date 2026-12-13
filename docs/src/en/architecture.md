@@ -25,7 +25,8 @@ flowchart TD
     agent --> llm
     agent --> egress
     agent --> search
-    search --> engines
+    search --> egress
+    egress --> engines
     egress --> external
     backend --> db
 ```
@@ -41,7 +42,7 @@ flowchart TD
   Group and admin permissions come from the token claims.
 - Language model: any OpenAI-compatible endpoint, hosted or local, from the operator's model catalog.
 - Outbound proxy: Smokescreen carries every model-chosen connection and rejects private and reserved addresses.
-  Operator-configured services connect directly.
+  Operator endpoints use direct connections on NixOS and private service networks or a separate proxy for named external hosts in Compose.
 - Web search: an optional SearXNG or OpenSERP instance, run beside Hivegent like the database, which queries public search engines for the agent.
 
 ## Interfaces
@@ -54,6 +55,7 @@ flowchart TD
 
 ## Deployment
 
-The container image bundles the backend, the frontend, the Caddy inbound proxy, and the Smokescreen outbound proxy.
-A typical deployment runs three containers: Hivegent, PostgreSQL, and the identity provider, plus a search service such as SearXNG for web search.
+Compose runs the backend, model fetcher, Caddy with the frontend, and each outbound proxy in separate containers.
+The example adds PostgreSQL, Rauthy and SearXNG.
+NixOS uses confined systemd units with per-service IP rules.
 See [Setup](setup.md).

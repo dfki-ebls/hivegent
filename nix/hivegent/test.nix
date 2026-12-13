@@ -98,10 +98,11 @@
         package = lib.makeOverridable (_: hivegent) { };
         cuda = true;
         postgresql.createLocally = true;
-        allowedAddresses = [ ];
+        network = {
+          operator.allowedAddresses = [ ];
+          web.allowHosts = [ "*" ];
+        };
         credentials.LLM__API_KEY = "/etc/hivegent/llm-api-key";
-        # Runs the egress proxy of web_fetch.
-        webUrls.allowHosts = [ "*" ];
         web = {
           enable = true;
           hostName = ":80";

@@ -6,7 +6,7 @@ packages:
   _class = "deployStack";
 
   package = lib.mkDefault packages.backend;
-  egress.package = lib.mkDefault packages.smokescreen;
+  network.smokescreen = lib.mkDefault packages.smokescreen;
   bridge.package = lib.mkDefault packages.bridge;
   web.frontend = lib.mkDefault packages.frontend;
   web.docs = lib.mkDefault (packages.docs.override { sitePath = "${config.web.docsPath}/"; });

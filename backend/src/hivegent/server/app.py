@@ -208,7 +208,7 @@ def _create_app(*, dev: bool) -> FastAPI:
     if not settings.accept_terms:
         raise ValueError(
             "Read the additional terms of use (TERMS) and accept them "
-            "by setting HIVEGENT_ACCEPT_TERMS=true."
+            "by setting accept_terms = true in config.toml or HIVEGENT_ACCEPT_TERMS=true."
         )
 
     _validate_auth_settings(dev=dev)

@@ -45,7 +45,8 @@ Der Flake des Repositorys baut `compose.yaml`, ein sofort lauffähiges Beispiel 
    Rootless Podman bildet diese UID in einen eigenen Bereich ab, ändern Sie den Besitzer dort daher mit `podman unshare chown 65534:65534 secrets/hivegent.DB__URL`.
    Rootless Docker bildet sie ebenso ab, ändern Sie den Besitzer dort daher aus einem Container heraus, etwa mit `docker run --rm -v "$PWD/secrets:/secrets" busybox chown 65534:65534 /secrets/hivegent.DB__URL`.
 
-3. Lesen Sie die [Ergänzenden Nutzungsbedingungen](terms.md) und erkennen Sie diese an, indem Sie `HIVEGENT_ACCEPT_TERMS` im `environment` von `backend` und `fetch` auf `true` setzen, andernfalls startet Hivegent nicht.
+3. Lesen Sie die [Ergänzenden Nutzungsbedingungen](terms.md) und erkennen Sie diese an, indem Sie am Anfang der in `compose.yaml` eingebetteten `config.toml` den Wert `accept_terms = true` setzen.
+   Wenn Sie Compose mit Nix erzeugen, setzen Sie `settings.accept_terms` auf `true`.
 4. Setzen Sie Sprachmodell und OIDC-Aussteller wie unten beschrieben.
 5. Starten Sie mit `docker compose up -d`, der erste Start dauert einige Minuten.
 6. Öffnen Sie <http://localhost:8080>.
@@ -64,14 +65,14 @@ Jeder Container läuft als unprivilegierter Benutzer mit schreibgeschütztem Roo
 Je zwei Dienste, die miteinander kommunizieren, teilen ein privates Netzwerk.
 Das Backend wartet auf `fetch`, ohne ein Netzwerk mit ihm zu teilen.
 Jeder Proxy hat eine eigene ausgehende Bridge `<Dienst>.internet` und filtert die Ziele.
-`operator` vermittelt Anfragen an konfigurierte Endpunkte, `egress` die der Web-Tools und der Suche, und `platform` erlaubt Downloads von `fetch.hosts`.
-Mit der Chat-Bridge kommt ein eigener `chat-proxy` für `bridge.hosts` hinzu.
+Das Backend erreicht `auth` und `search` direkt und nutzt `operator` nur für den Inferenzserver auf dem Docker-Host.
+`egress` vermittelt Webzugriffe und Suchanfragen, `platform` Modelldownloads und der optionale `chat-proxy` externe Chat-Anfragen.
 Um Ports zu veröffentlichen, gibt Docker auch `web` und `auth` über `ingress` eine Verbindung nach außen.
 Ein Dienst, der von nichts abhängt und keine Bridge hat, erhält gar kein Netzwerk.
 Dienstnamen werden mit Bindestrichen verbunden und dürfen Bindestriche und Punkte enthalten, daher schlägt die Auswertung fehl, wenn zwei verschiedene Netzwerke denselben Namen erhielten, etwa das Paar `foo` und `x.internet` mit der Bridge von `foo-x`, und abgeholfen wird durch Umbenennen eines Dienstes.
 Jedes Abhängigkeitspaar und jede Bridge ist ein Docker-Netzwerk, und Docker vergibt sie aus seinen Standard-Adresspools, die etwa 30 Netzwerke fassen, ein Stapel mit vielen Diensten oder Abhängigkeiten braucht daher größere `default-address-pools` in der Daemon-Konfiguration.
 Für SQL-Integrationen empfiehlt sich ein privates Netzwerk zur Datenbank.
-Erst `directDatabases = true` fügt `backend.internet` hinzu und gibt dem Backend uneingeschränkten Zugriff nach außen, auch auf private Netzwerke.
+Erst `network.operator.directDatabases = true` fügt `backend.internet` hinzu und gibt dem Backend uneingeschränkten Zugriff nach außen, auch auf private Netzwerke.
 Verwenden Sie diese Option nur mit unabhängigen Netzwerkregeln, die das Backend auf die benötigten Ziele beschränken.
 Die Daten liegen in `hivegent-data` unter `/var/lib/hivegent`.
 Das Backend bindet `hivegent-models` unter `/var/lib/hivegent-models` schreibgeschützt ein und schreibt in seinen eigenen `hivegent-cache` unter `/var/cache/hivegent`.
@@ -164,7 +165,7 @@ service_client_id = "hivegent-bot"
 - `auth.service_client_id`: der Client der Teams-Bridge, dessen Tokens nur den globalen Arbeitsbereich lesen, nur im Lesemodus, ohne Erinnerungs- und Unterhaltungs-Tools, und nur die Chat-Route erreichen.
   Die Bridge erklärt diese Prinzipalart bei jeder Anfrage, sodass das Backend ihr Token andernfalls ablehnt, und antwortet nur den Teams-Mandanten, die ihr `teams.allowedTenants` nennt (`bridge/README.md`).
 
-Häufige Ergänzungen sind `HIVEGENT_TOOLS__SEARCH_URL` für die Websuche, `HIVEGENT_SECURITY__WEB_URLS__ALLOW_HOSTS='["*"]'` für den Web-Abruf, `HIVEGENT_EMBEDDING__MODEL` für das Embedding-Modell und `HIVEGENT_MCP__BASE_URL`, die öffentliche URL des Endpunkts, deren Pfad genau `/mcp` sein muss, etwa `https://hivegent.example.com/mcp`, für den MCP-Endpunkt, der das Secret `hivegent.MCP__CONFIRMATION_KEY` braucht, eine Zufallszeichenkette wie `openssl rand -hex 32`, die die Bestätigungen seiner Clients signiert.
+Häufige Ergänzungen sind `HIVEGENT_TOOLS__SEARCH_URL` für die Websuche, `HIVEGENT_EMBEDDING__MODEL` für das Embedding-Modell und `HIVEGENT_MCP__BASE_URL`, die öffentliche URL des Endpunkts, deren Pfad genau `/mcp` sein muss, etwa `https://hivegent.example.com/mcp`, für den MCP-Endpunkt, der das Secret `hivegent.MCP__CONFIRMATION_KEY` braucht, eine Zufallszeichenkette wie `openssl rand -hex 32`, die die Bestätigungen seiner Clients signiert.
 `HIVEGENT_DOCS_URL` nennt, wo dieses Handbuch bereitgestellt wird, etwa `/docs/`, und zeigt in der App einen Link darauf, das NixOS-Modul und der Stapel setzen es dorthin, wo sie das Handbuch bereitstellen, sofern sie eines mitliefern.
 In Compose lenkt `HIVEGENT_DOCS_URL: https://docs.example.com/` im `environment` von `backend` den Link auf ein anderswo bereitgestelltes Handbuch.
 
@@ -255,7 +256,8 @@ Der Prozess erhält nur diese Variablen und eine minimale Basis (`PATH`, `HOME` 
 Er wird mit dem Backend gestartet, nach einem Fehler wie jeder andere Server neu gestartet und beendet, wenn das Backend stoppt.
 Er läuft mit den Rechten des Backends und außerhalb der Egress-Beschränkung von Hivegent, kann also jede Adresse erreichen, die der Host erlaubt, und nur ein Operator kann einen deklarieren.
 Installieren Sie nur Server, denen Sie vertrauen, und setzen Sie `trusted` nur, wenn Sie auch ihren Hinweisen vertrauen.
-Mit dem NixOS-Modul legt `services.hivegent.mcpPackages` die Pakete, die den Befehl bereitstellen, in den `PATH` des Dienstes, etwa `[ pkgs.uv ]`, und ein Server, der das Netz braucht, wozu auch `uvx` und `npx` beim Laden eines Pakets gehören, braucht `allowedAddresses` für seine Adressen.
+Unter NixOS ergänzt `services.hivegent.mcpPackages` den `PATH` des Dienstes um Pakete wie `[ pkgs.uv ]`.
+Tragen Sie die Zieladressen des Servers in `network.operator.allowedAddresses` ein, auch für Paketdownloads mit `uvx` oder `npx`.
 
 Ein lesendes Tool läuft in jedem Modus, jedes andere wird im Modus Lesen nicht angeboten und fragt vor jedem Aufruf nach, sodass der Teams-Bridge nur die lesenden Tools von Servern ohne `groups` bleiben.
 Jeder Aufruf handelt mit den Zugangsdaten des Deployments statt denen der Person, geben Sie einem Server daher nur, was jedes Mitglied seiner `groups` tun darf.
@@ -342,7 +344,7 @@ Ein Ordner oder eine Datei, deren Auflistung der Server verweigert, etwa weil da
 Admins sehen unter Administration, Quellen den letzten Abgleich, die Anzahl der Dateien, den Fehler, den Fortschritt und die zurückgehaltenen Löschungen jeder Quelle und fordern dort einen Abgleich an, den ein Serverprozess innerhalb einer Minute startet, oder gleich nach dem noch laufenden Abgleich.
 Ein Abgleich, der Löschungen zurückhält, lädt und verschiebt trotzdem alles andere, und ein Admin bestätigt die Löschungen dort, nachdem er die Quelle geprüft hat.
 Eine aus der Konfiguration entfernte Quelle verliert beim nächsten Start ihren Spiegel und ihre Dokumente.
-Die Quelle ist ein Endpunkt des Betriebs, der direkt erreicht wird, in Containern über den Operator-Proxy, auch in einem privaten Netz, sodass `allowedAddresses` sie abdecken muss.
+Tragen Sie die Quelle und alle zusätzlich benötigten Hosts des Konnektors unter `network.operator` ein.
 
 Eine `local`-Quelle spiegelt ein Verzeichnis, das der Betrieb in den Server eingehängt hat, ohne eigene `url`, `hosts` oder Zugangsdaten, da das Betriebssystem den Zugriff übernimmt.
 Sie listet bei jedem Abgleich alle Dateien auf, nutzen Sie für Nextcloud daher stattdessen `webdav`, das Änderungen und Umbenennungen günstig meldet.
@@ -401,37 +403,66 @@ Jeder Serverprozess hält eigene Buckets, hinter einem Load Balancer mit mehrere
 Das `/tmp` einer Unterhaltung wird nach `conversations.ttl_hours` ohne Aktivität gelöscht (Standard 72), einstellbar mit `HIVEGENT_CONVERSATIONS__TTL_HOURS`.
 Zur Freigabe vorgemerkte Änderungen bleiben, bis sie beantwortet sind oder die Unterhaltung gelöscht wird.
 
-Jede vom Modell gesteuerte Web-Anfrage läuft durch den mitgelieferten Smokescreen-Proxy, der private und reservierte Adressen ablehnt.
-Vom Betreiber konfigurierte URLs wie die `base_url` eines Anbieters verbinden sich direkt, oder über `security.operator_proxy_url`, wo das Backend keine Route nach außen hat, wie in Containern, und keine Anfrage kann einen anderen Endpunkt nennen.
-Der Proxy setzt außerdem seine eigene ACL durch und lehnt jeden Host ab, solange sie keinen erlaubt, und das Backend startet nicht, wenn `security.web_urls` einen Host ohne `egress_proxy_url` erlaubt, die standardmäßig nicht gesetzt ist.
-Das NixOS-Modul und der Stapel betreiben den Proxy, als `hivegent-egress` und `egress`, solange ihr `webUrls.allowHosts` einen Host erlaubt, und setzen daraus `security.web_urls` und die ACL des Proxys, die der Beispielstapel auf jeden öffentlichen Host setzt.
-Jeder Proxy lehnt private, Link-Local- und andere reservierte Adressen selbst ab (`deny_ranges`), und seine Unit verwehrt sie ebenfalls, bei `egress` zusätzlich die aus `allowedAddresses`, sodass das Modell nie einen Endpunkt des Betriebs erreicht.
-In Compose vermittelt `operator` Anfragen an den Aussteller, LLM-Anbieter, MCP-Server, Quellen, OpenAPI-Integrationen und den Suchdienst.
-Seine ACL erlaubt die Hosts dieser Einstellungen, `operator.hosts` in Nix und `global_allow_list` der Config `operator-acl.yaml` in der Datei, und die privaten Bereiche aus `allowedAddresses`, `allow_ranges` von `operator-config.yaml`, die das Beispiel auf die der Docker-Netzwerke setzt.
-Ergänzen Sie einen Host, den nur das Discovery-Dokument des Ausstellers nennt, etwa den seiner Schlüssel.
+### Ausgehende Verbindungen
+
+Die Regeln stehen in `nix/hivegent/network.nix`.
+Setzen Sie die folgenden Optionen unter `services.hivegent.network` auf NixOS oder `network` in Compose.
+Die Nix-Module erzeugen daraus die Proxy-Einstellungen der Anwendung und die Proxy-Umgebungsvariablen von `fetch` und `bridge`.
+Setzen Sie andere Umgebungsvariablen beim jeweiligen Dienst, etwa in `services.backend.environment`.
+
+| Verkehr                  | NixOS                                                                                                     | Compose                                                                                                                        |
+| ------------------------ | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Endpunkte des Betreibers | Direkt zu `operator.allowedAddresses`                                                                     | Private Netze zu Diensten in `operator.internal`, optionaler Proxy `operator` für die genauen Hostnamen in `operator.external` |
+| Web-Tools                | `web.allowHosts` und `web.denyHosts` über `egress`, ohne die IP-Adressen des Betreibers                   | Gleiche Regeln für `web_fetch` und die Suchmaschinen im Beispiel, ohne die externen Hostnamen des Betreibers                   |
+| Modelldownloads          | `fetch.hosts` über `platform`                                                                             | Gleiche Regeln in einem eigenen Netz                                                                                           |
+| Chat                     | `bridge.hosts` über `chat-proxy`, direkte Ausnahmen in `bridge.directHosts` und `bridge.allowedAddresses` | Gleicher Proxy, direkter Zugriff auf Dienstnamen und Aliasse aus `services.bridge.dependsOn`                                   |
+
+Webregeln schließen Subdomains ein und Verbote haben Vorrang.
+Der Download-Proxy erlaubt `huggingface.co` und `hf.co` mit ihren Subdomains sowie den exakten Tokenizer-Host `openaipublic.blob.core.windows.net`.
+In `fetch.hosts` erfasst `*.example.org` nur Subdomains.
+Die Proxys für Betreiber und Chat verwenden exakte Hostnamen.
+Bei leerer Hostliste entfällt der jeweilige Proxy.
+Tragen Sie Hosts für Discovery, Schlüssel und Tokens in die jeweilige Liste ein.
+In Compose startet das Backend nicht, wenn ein Host seiner Einstellungen weder in `operator.internal` noch in `operator.external` steht.
+Wenn Sie `bridge.hosts` überschreiben, geben Sie neben dem externen Identitätsanbieter auch die benötigten Teams-Hosts an.
+
+Compose setzt `security.operator_proxy_url`, sobald `operator.external` Hosts enthält.
+Nur die Dienstnamen und Aliasse aus `operator.internal` umgehen den Proxy über `security.operator_direct_hosts`.
+Ohne diesen Proxy verbindet sich das Backend direkt innerhalb seiner erlaubten Netze.
+`operator.privateRanges` gilt für alle externen Hosts des Betreibers.
+Die Bereiche müssen in RFC 1918 oder im eindeutig lokalen IPv6-Bereich `fc00::/7` liegen, andere wie `100.64.0.0/10` lehnt der Build ab.
+Beschränken Sie die Bereiche im Beispiel möglichst auf die Adresse Ihres Docker-Gateways.
+
 Unter NixOS bereitet der eigene Benutzer `hivegent-fetch` standardmäßig vor dem ersten Start und nach Konfigurationsänderungen mit `hivegent fetch` die Modelle vor.
 Dazu lädt er die Modelle der installierten Pipelines und die lokalen Embedding- und Rerank-Modelle.
 Das Backend liest `/var/lib/hivegent-models` offline und schreibt seinen privaten Cache nach `/var/cache/hivegent`.
 Ein noch fehlendes Modell schlägt dort fehl, wo es geladen wird, und nennt sich dabei, und `systemctl restart hivegent-fetch` lädt es herunter.
 Der Dienst `fetch` macht es genauso mit dem Backend-Image und läuft bei jedem Start des Stapels vor dem Backend, und `docker compose run --rm fetch` lädt ein fehlendes Modell herunter.
-Die erforderliche NixOS-Option `services.hivegent.allowedAddresses` nennt IP-Adressen oder CIDR-Bereiche, die das Backend neben `127.0.0.1` und dem optionalen Web-Proxy auf `127.0.0.4` erreicht.
-Ungültige Einträge, alle Adressen umfassende Netze und Bereiche, die den Download- oder Chat-Proxy einschließen, lassen den Build scheitern.
-Diese Adressregeln setzen die cgroup-BPF-Unterstützung des Kernels voraus, die NixOS-Kernel aktivieren, da systemd sie ohne sie stillschweigend übergeht.
-Jede Unit ist auf ihre Closure, ihre Volumes und ihre Credentials beschränkt, daher braucht ein Pfad außerhalb des Nix-Stores, den das Backend lesen muss, etwa ein Skill-Verzeichnis oder der Mount einer `local`-Quelle, `systemd.services.hivegent-backend.serviceConfig.BindReadOnlyPaths`, und ein eigenes `settings.data_dir` wird eingebunden.
-`hivegent-fetch` erreicht nur den Proxy `hivegent-platform`, der ausschließlich die Hosts aus `fetch.hosts` erlaubt, liest nur die Modelleinstellungen, keine Zugangsdaten außer denen der Plugins und `HF_TOKEN`, dem Hugging-Face-Token geschützter Modelle, erhält und weder die Daten noch die Datenbank erreicht.
-Das Token ist die Datei, die `services.hivegent.hfToken` nennt, geladen als Credential `hivegent-fetch.HF_TOKEN`, oder ein gleichnamiges im Credential-Speicher des Systems, getrennt von den `hivegent.*`, die das Backend importiert, sodass das Backend es nie erhält.
+Der Download-Dienst erreicht nur `hivegent-platform` auf `127.0.0.2`.
+Er liest die Modelleinstellungen und erhält nur die Zugangsdaten der Plugins und `HF_TOKEN` für geschützte Hugging-Face-Modelle.
+Das Backend erhält kein `HF_TOKEN`, der Download-Dienst hat keinen Zugriff auf die Daten oder die Datenbank.
+Stellen Sie `hivegent-fetch.HF_TOKEN` über `services.hivegent.hfToken` oder den Credential-Speicher des Systems bereit.
 Der Container `fetch` erhält dieselben Zugangsdaten und bindet nur die Modelle und seinen eigenen Cache ein.
 
-Für eine statische Namensauflösung setzen Sie `services.hivegent.services.backend.hostResolver = false` und tragen die Hostnamen des Ausstellers und der Modellserver in `networking.hosts` ein.
-Das Backend löst Namen dann nur über `/etc/hosts` auf.
-Die Adressregeln gelten für alle Ports der freigegebenen Adressen, einschließlich `127.0.0.1`.
-Beschränken Sie Ports über die Firewall des Hosts und prüfen Sie die Empfänger von Inferenzanfragen, Client-Antworten, Protokollen und Backups gesondert.
+Tragen Sie unter NixOS die benötigten IP-Adressen oder CIDR-Bereiche des Backends in `network.operator.allowedAddresses` ein, standardmäßig erreicht es nur lokale Dienste.
+Das Backend erreicht außerdem `127.0.0.1` und den optionalen Web-Proxy auf `127.0.0.4`.
+Der Build lehnt ungültige Einträge, alle Adressen umfassende Netze und Überschneidungen mit dem Download- oder Chat-Proxy (`127.0.0.3`) ab.
+Die Regeln erfordern die unter NixOS aktivierte cgroup-BPF-Unterstützung des Kernels und gelten für alle Ports einer Adresse.
+Beschränken Sie Ports über die Firewall des Hosts.
+Prüfen Sie die Empfänger von Inferenzanfragen, Client-Antworten, Protokollen und Backups gesondert.
+Für statische Namensauflösung setzen Sie `network.operator.hostResolver = false` und tragen die Hostnamen des Ausstellers und der Modellserver in `networking.hosts` ein.
 
-Die Websuche braucht einen Metasuchdienst, den Hivegent nicht mitliefert, so wie es auch PostgreSQL Ihnen überlässt.
+Jede Unit sieht ihre Closure, Volumes und Zugangsdaten.
+Geben Sie zusätzliche Pfade für Skills oder lokale Quellen über `systemd.services.hivegent-backend.serviceConfig.BindReadOnlyPaths` frei.
+Das Modul bindet ein eigenes `settings.data_dir` automatisch ein.
+
+Die Websuche braucht einen Metasuchdienst.
+Im Compose-Beispiel entfernt eine leere Liste `network.web.allowHosts` auch SearXNG und sein privates Netz.
 SearXNG ist das voreingestellte Backend: Die Beispiel-`compose.yaml` startet dessen offizielles Image, und ein NixOS-Host kann `services.searx` auf Loopback betreiben.
 OpenSERP funktioniert ebenfalls mit `tools.search_backend = "openserp"`, durchsucht allerdings nur das allgemeine Web und meldet kein Veröffentlichungsdatum.
 Setzen Sie `tools.search_url` auf den Dienst, sonst bleibt `web_search` verborgen, und tragen Sie bei SearXNG `json` unter `search.formats` ein.
-`web_fetch` wird getrennt über `[security.web_urls] allow_hosts` aktiviert, oder über `webUrls.allowHosts` des NixOS-Moduls und des Stapels, die auch den Egress-Proxy betreiben, wobei `"*"` jede öffentliche Seite erlaubt, die der Benutzer oder eine Suche genannt hat, und eine Liste von Domains den Abruf auf diese beschränkt.
+Aktivieren Sie `web_fetch` mit `network.web.allowHosts` oder in TOML mit `[security.web_urls] allow_hosts`.
+Geben Sie einzelne Domains an oder verwenden Sie `"*"` für jede öffentliche Seite, die der Benutzer oder eine Suche genannt hat.
 `web_fetch` lehnt eine URL ab, die das Modell selbst schreibt, damit auf einer Seite platzierte Anweisungen keine Gesprächsdaten in einer Anfrage hinausschleusen können.
 Es behält keine Cookies, sodass keine Seite eine Sitzung sieht, die eine Anfrage einer anderen Unterhaltung begonnen hat.
 Der Chat lädt nie ein Bild aus der Antwort des Modells und fragt nach, bevor er einen darin enthaltenen Link öffnet, sodass beides beim Anzeigen keine Daten preisgibt.
@@ -439,7 +470,7 @@ Der Chat lädt nie ein Bild aus der Antwort des Modells und fragt nach, bevor er
 Um einen Betreiber-Endpunkt über einen Unix-Socket zu erreichen, ordnen Sie seinen Hostnamen unter `[network.unix_sockets]` zu, etwa mit `HIVEGENT_NETWORK__UNIX_SOCKETS='{"llmhop": "/run/llmhop/default.sock"}'`.
 Ein Anbieter mit `base_url = "http://llmhop/v1"` verbindet sich dann mit dem Socket.
 Web-Anfragen nutzen diese Zuordnung nie.
-Ein direkter Client erreicht nur die Origins der für ihn konfigurierten Endpunkte und lehnt eine Weiterleitung oder einen Pfad zu jedem anderen Host ab.
+Ein Client des Betreibers erreicht nur die Origins der für ihn konfigurierten Endpunkte und lehnt eine Weiterleitung oder einen Pfad zu jedem anderen Host ab.
 Das NixOS-Modul läuft als dynamischer Benutzer, geben Sie dem Socket daher eine eigene statische Gruppe (nicht `hivegent`) mit Modus `0660` und fügen Sie sie zu `systemd.services.hivegent-backend.serviceConfig.SupplementaryGroups` hinzu und binden Sie ihr Verzeichnis mit `BindPaths` in die Unit ein.
 
 ## Identitätsanbieter (OIDC)
@@ -572,6 +603,7 @@ Unter NixOS betreibt `nixosModules.instances` jede Instanz in einem Container mi
     hostAddress = "10.233.2.1";
     address = "10.233.2.2";
     config.services.hivegent = {
+      network.operator.allowedAddresses = [ "192.0.2.10" ]; # Adresse von auth.example.com
       web.idpOrigins = [ "https://auth.example.com" ];
       settings = { /* wie bei einer einzelnen Instanz */ };
     };

@@ -45,7 +45,8 @@ The flake of the repository builds `compose.yaml`, a ready-to-run example with R
    Rootless Podman maps that uid into a range of your own, so change the owner with `podman unshare chown 65534:65534 secrets/hivegent.DB__URL` there.
    Rootless Docker maps it the same way, so change the owner from inside a container there, such as with `docker run --rm -v "$PWD/secrets:/secrets" busybox chown 65534:65534 /secrets/hivegent.DB__URL`.
 
-3. Read the [additional terms of use](terms.md) and accept them by setting `HIVEGENT_ACCEPT_TERMS` to `true` in the `environment` of `backend` and `fetch`, Hivegent does not start otherwise.
+3. Read the [additional terms of use](terms.md) and accept them by setting `accept_terms = true` at the top of the embedded `config.toml` in `compose.yaml`.
+   When generating Compose with Nix, set `settings.accept_terms` to `true`.
 4. Set the language model and the OIDC issuer as described below.
 5. Run `docker compose up -d`, the first start takes a few minutes.
 6. Open <http://localhost:8080>.
@@ -64,14 +65,14 @@ Each container runs unprivileged with a read-only root, no capabilities and no n
 Each pair of services that communicates shares a private network.
 The backend waits for `fetch` without sharing a network with it.
 Each proxy has its own outbound bridge, `<service>.internet`, and filters destinations.
-`operator` handles configured endpoints, `egress` handles web tools and search, and `platform` allows downloads from `fetch.hosts`.
-Enabling the chat bridge adds a separate `chat-proxy` for `bridge.hosts`.
+The backend contacts `auth` and `search` directly and uses `operator` only for the inference server on the Docker host.
+`egress` handles web tools and search, `platform` handles model downloads and `chat-proxy` handles external chat requests when enabled.
 Docker also gives `web` and `auth` outbound connectivity through `ingress` to publish their ports.
 A service that depends on nothing and has no bridge gets no network at all.
 Service names are joined by hyphens and may hold hyphens and dots, so the evaluation fails if two different networks would get one name, such as the pair `foo` and `x.internet` with the bridge of `foo-x`, and the fix is to rename a service.
 Every dependency pair and every bridge is one Docker network, and Docker draws each from its default address pools, which hold about 30 networks, so a stack with many services or dependencies needs larger `default-address-pools` in the daemon configuration.
 For SQL integrations, prefer a private network to the database.
-Only `directDatabases = true` adds `backend.internet`, giving the backend unrestricted outbound connectivity including private networks.
+Only `network.operator.directDatabases = true` adds `backend.internet`, giving the backend unrestricted outbound connectivity including private networks.
 Use it only with independent network rules limiting the backend to the required destinations.
 Data lives in `hivegent-data` at `/var/lib/hivegent`.
 The backend mounts `hivegent-models` at `/var/lib/hivegent-models` read-only and writes its own `hivegent-cache` at `/var/cache/hivegent`.
@@ -164,7 +165,7 @@ service_client_id = "hivegent-bot"
 - `auth.service_client_id`: the client of the Teams bridge, whose tokens read only the global workspace, only in read mode, without memory or conversation tools, and reach only the chat route.
   The bridge declares that principal kind on every request, so the backend refuses its token if it is another, and answers only the Teams tenants its `teams.allowedTenants` lists (`bridge/README.md`).
 
-Common extras are `HIVEGENT_TOOLS__SEARCH_URL` for web search, `HIVEGENT_SECURITY__WEB_URLS__ALLOW_HOSTS='["*"]'` for web fetch, `HIVEGENT_EMBEDDING__MODEL` for the embedding model, and `HIVEGENT_MCP__BASE_URL`, the endpoint's public URL, whose path must be exactly `/mcp`, such as `https://hivegent.example.com/mcp`, for the MCP endpoint, which needs the secret `hivegent.MCP__CONFIRMATION_KEY`, a random string such as `openssl rand -hex 32` that signs the approvals of its clients.
+Common extras are `HIVEGENT_TOOLS__SEARCH_URL` for web search, `HIVEGENT_EMBEDDING__MODEL` for the embedding model, and `HIVEGENT_MCP__BASE_URL`, the endpoint's public URL, whose path must be exactly `/mcp`, such as `https://hivegent.example.com/mcp`, for the MCP endpoint, which needs the secret `hivegent.MCP__CONFIRMATION_KEY`, a random string such as `openssl rand -hex 32` that signs the approvals of its clients.
 `HIVEGENT_DOCS_URL` names where this handbook is served, such as `/docs/`, which shows a link to it in the app, and the NixOS module and the stack set it from where they serve the handbook, if they bundle one.
 In Compose, `HIVEGENT_DOCS_URL: https://docs.example.com/` in the `environment` of `backend` points the link at a handbook served elsewhere.
 
@@ -255,7 +256,8 @@ The process gets only these variables and a minimal base (`PATH`, `HOME`, and a 
 It is started with the backend, started again after a failure like any other server, and ended when the backend stops.
 It runs with the privileges of the backend and outside Hivegent's egress confinement, so it can reach any address the host allows, and only an operator can declare one.
 Install only servers you trust, and set `trusted` only when you trust their hints too.
-With the NixOS module, `services.hivegent.mcpPackages` puts the packages providing the command on the service's `PATH`, such as `[ pkgs.uv ]`, and a server that needs the network, which includes `uvx` and `npx` downloading a package, needs `allowedAddresses` to cover its addresses.
+On NixOS, `services.hivegent.mcpPackages` adds packages such as `[ pkgs.uv ]` to the service's `PATH`.
+List the server's destination IPs in `network.operator.allowedAddresses`, including any needed for package downloads by `uvx` or `npx`.
 
 A tool that reads runs in every mode, any other is not offered in Read mode and asks before every call, which leaves the Teams bridge only the reading tools of servers without `groups`.
 Every call acts with the deployment's credentials rather than the user's, so grant a server only what every member of its `groups` may do.
@@ -342,7 +344,7 @@ A folder or file the server refuses to list, such as one the account may not rea
 Admins see each source's last sync, file count, error, progress, and held deletions under Administration, Sources, and request a sync there, which one server process starts within a minute, or right after the sync still running.
 A sync that held deletions still downloads and moves everything else, and an admin confirms the deletions there after checking the source.
 A source removed from the configuration loses its mirror and documents at the next start.
-The source is an operator endpoint reached directly, in containers through the operator proxy, also on a private network, so `allowedAddresses` must cover it.
+Configure the source as an operator endpoint under `network.operator`, including any additional hosts the connector needs.
 
 A `local` source mirrors a directory the operator mounted into the server, with no `url`, `hosts`, or credentials of its own, since the operating system handles the access.
 It lists every file at each sync, so use `webdav` instead for Nextcloud, which reports changes and renames cheaply.
@@ -401,37 +403,66 @@ Each server process holds its own buckets, so behind a load balancer with severa
 A conversation's `/tmp` is deleted after `conversations.ttl_hours` of inactivity (default 72), set with `HIVEGENT_CONVERSATIONS__TTL_HOURS`.
 Changes staged for approval stay until they are answered or the conversation is deleted.
 
-Every model-controlled web request passes through the bundled Smokescreen proxy, which rejects private and reserved addresses.
-Operator-configured URLs such as a provider's `base_url` connect directly, or through `security.operator_proxy_url` where the backend has no route outside, as in containers, and no request can name another endpoint.
-The proxy also enforces its own ACL, refusing every host while it allows none, and the backend refuses to start when `security.web_urls` allows a host without an `egress_proxy_url`, unset by default.
-The NixOS module and the stack run the proxy, as `hivegent-egress` and `egress`, while their `webUrls.allowHosts` allows a host, and set `security.web_urls` and the ACL of the proxy from it, which the example stack sets to every public host.
-Every proxy refuses private, link-local, and other reserved addresses itself (`deny_ranges`), and its unit denies them too, besides those of `allowedAddresses` for `egress`, so the model never reaches an operator endpoint.
-In Compose, `operator` carries requests to the issuer, LLM providers, MCP servers, sources, OpenAPI integrations and the search service.
-Its ACL allows the hosts of those settings, `operator.hosts` in Nix and `global_allow_list` of the config `operator-acl.yaml` in the file, and the private ranges of `allowedAddresses`, `allow_ranges` of `operator-config.yaml`, which the example sets to those of the Docker networks.
-Add a host that only the issuer's discovery document names, such as that of its keys.
+### Outbound access
+
+Review the rules in `nix/hivegent/network.nix`.
+Set the following options under `services.hivegent.network` on NixOS or `network` in Compose.
+The Nix modules generate the application's proxy settings and the proxy environment of `fetch` and `bridge` from these rules.
+Set other environment variables on the service that needs them, for example `services.backend.environment`.
+
+| Traffic            | NixOS                                                                                                    | Compose                                                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Operator endpoints | Direct access to `operator.allowedAddresses`                                                             | Private networks to `operator.internal` services, optional `operator` proxy for exact `operator.external` hosts |
+| Web tools          | `web.allowHosts` and `web.denyHosts` via `egress`, excluding operator IPs                                | Same policy for `web_fetch` and the example search engines, excluding external operator hostnames               |
+| Model downloads    | `fetch.hosts` via `platform`                                                                             | Same, on a separate network                                                                                     |
+| Chat               | `bridge.hosts` via `chat-proxy`, direct exceptions in `bridge.directHosts` and `bridge.allowedAddresses` | Same proxy, direct access to service names and aliases from `services.bridge.dependsOn`                         |
+
+Web rules include subdomains and denials take precedence.
+The download proxy allows `huggingface.co` and `hf.co` with their subdomains, plus the exact tokenizer host `openaipublic.blob.core.windows.net`.
+In `fetch.hosts`, `*.example.org` covers subdomains only.
+Operator and chat proxies match exact hosts.
+An empty host list omits the corresponding proxy.
+Include discovery, key and token hosts in the appropriate list.
+In Compose, the backend refuses to start when a host of its settings is in neither `operator.internal` nor `operator.external`.
+If you override `bridge.hosts`, include the required Teams hosts alongside any external identity provider.
+
+Compose sets `security.operator_proxy_url` when `operator.external` lists any hosts.
+Only the service names and aliases from `operator.internal` bypass it via `security.operator_direct_hosts`.
+Without this proxy, the backend connects directly within its permitted networks.
+Private ranges in `operator.privateRanges` apply to every external operator host.
+They must lie within RFC 1918 or the IPv6 unique local range `fc00::/7`, so the build refuses others such as `100.64.0.0/10`.
+Narrow the example's ranges to your Docker gateway address where possible.
+
 By default on NixOS, the dedicated user `hivegent-fetch` prepares models with `hivegent fetch` before the first start and after configuration changes.
 The command loads the models for the configured pipelines and local retrieval.
 The backend reads `/var/lib/hivegent-models` offline and writes its private cache in `/var/cache/hivegent`.
 A model still missing fails where it is loaded, naming it, and `systemctl restart hivegent-fetch` downloads it.
 The `fetch` service does the same with the backend image, running before the backend on every start of the stack, and `docker compose run --rm fetch` downloads a missing model.
-The required NixOS option `services.hivegent.allowedAddresses` lists IP addresses or CIDR ranges the backend reaches besides `127.0.0.1` and the optional web proxy at `127.0.0.4`.
-A malformed or catch-all entry or a range including the download or chat proxy fails the build.
-These address rules rely on the kernel's cgroup BPF support, which NixOS kernels enable, since systemd skips them silently without it.
-Every unit is confined to its closure, its volumes, and its credentials, so a path outside the Nix store that the backend must read, such as a skills directory or the mount of a `local` source, needs `systemd.services.hivegent-backend.serviceConfig.BindReadOnlyPaths`, and a custom `settings.data_dir` is bind mounted.
-`hivegent-fetch` reaches only the proxy `hivegent-platform`, which allows the hosts of `fetch.hosts` alone, reads only the model settings, gets no credential but those of the plugins and `HF_TOKEN`, the Hugging Face token of gated models, and reaches neither the data nor the database.
-The token is the file `services.hivegent.hfToken` names, loaded as the credential `hivegent-fetch.HF_TOKEN`, or one of that name in the system credential store, apart from the `hivegent.*` ones the backend imports, so the backend never receives it.
+The fetcher can reach only `hivegent-platform` at `127.0.0.2`.
+It reads the model settings and receives only plugin credentials and `HF_TOKEN` for gated Hugging Face models.
+The backend receives no `HF_TOKEN`, and the fetcher has no access to the data or database.
+Supply `hivegent-fetch.HF_TOKEN` through `services.hivegent.hfToken` or the system credential store.
 The `fetch` container gets the same credentials and mounts only the models and its own cache.
 
-For static name resolution, set `services.hivegent.services.backend.hostResolver = false` and map the issuer and model host names in `networking.hosts`.
-The backend then resolves names through `/etc/hosts` alone.
-The address policy covers all ports at each approved address, including `127.0.0.1`.
-Use host firewall rules for port restrictions and verify the recipients of inference requests, client responses, logs and backups separately.
+On NixOS, list the IP addresses or CIDRs the backend needs in `network.operator.allowedAddresses`, which defaults to local services alone.
+The backend also reaches `127.0.0.1` and the optional web proxy at `127.0.0.4`.
+The build rejects malformed entries, catch-all ranges and overlaps with the download or chat proxy (`127.0.0.3`).
+The rules require kernel cgroup BPF support, enabled on NixOS, and cover all ports on each address.
+Use the host firewall for port restrictions.
+Verify who receives inference requests, client responses, logs and backups separately.
+For static resolution, set `network.operator.hostResolver = false` and map the issuer and model hostnames in `networking.hosts`.
 
-Web search needs a metasearch service, which Hivegent does not ship, the same way it leaves PostgreSQL to you.
+Each unit sees its closure, volumes and credentials.
+Expose additional paths such as skills or local sources through `systemd.services.hivegent-backend.serviceConfig.BindReadOnlyPaths`.
+The module mounts a custom `settings.data_dir` automatically.
+
+Web search needs a metasearch service.
+In the Compose example, disabling `network.web.allowHosts` also removes SearXNG and its private network.
 SearXNG is the default backend: the example `compose.yaml` runs its upstream image, and a NixOS host can run `services.searx` on loopback.
 OpenSERP works as well with `tools.search_backend = "openserp"`, though it searches the general web only and reports no publication dates.
 Point `tools.search_url` at the service, otherwise `web_search` stays hidden, and for SearXNG list `json` under its `search.formats`.
-`web_fetch` is enabled separately by `[security.web_urls] allow_hosts`, or `webUrls.allowHosts` of the NixOS module and the stack, which also run the egress proxy, where `"*"` permits any public page the user or a search named and a list of domains confines it.
+Enable `web_fetch` with `network.web.allowHosts` or, in TOML, `[security.web_urls] allow_hosts`.
+List specific domains or use `"*"` for any public page the user or a search named.
 `web_fetch` refuses a URL the model writes itself, so instructions planted on a page cannot carry conversation data out in a request.
 It keeps no cookies, so no page sees a session that a request of another conversation started.
 The chat never loads an image from the model's answer and asks before opening a link it contains, so neither can leak data on display.
@@ -439,7 +470,7 @@ The chat never loads an image from the model's answer and asks before opening a 
 To reach an operator endpoint over a unix socket, map its host name under `[network.unix_sockets]`, for example `HIVEGENT_NETWORK__UNIX_SOCKETS='{"llmhop": "/run/llmhop/default.sock"}'`.
 A provider with `base_url = "http://llmhop/v1"` then connects to the socket.
 Web requests never use this mapping.
-A direct client reaches only the origins of the endpoints configured for it, so it refuses a redirect or a path to any other host.
+An operator client reaches only the origins of the endpoints configured for it, so it refuses a redirect or a path to any other host.
 The NixOS module runs as a dynamic user, so give the socket its own static group (not `hivegent`) with mode `0660` and add it to `systemd.services.hivegent-backend.serviceConfig.SupplementaryGroups`, and bind its directory into the unit with `BindPaths`.
 
 ## Identity provider (OIDC)
@@ -572,6 +603,7 @@ On NixOS, `nixosModules.instances` runs each instance in a container with the un
     hostAddress = "10.233.2.1";
     address = "10.233.2.2";
     config.services.hivegent = {
+      network.operator.allowedAddresses = [ "192.0.2.10" ]; # Address of auth.example.com
       web.idpOrigins = [ "https://auth.example.com" ];
       settings = { /* as for a single instance */ };
     };

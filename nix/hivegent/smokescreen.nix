@@ -16,33 +16,47 @@ let
   inherit (lib) mkOption types;
   cfg = config.smokescreen;
 
-  # The ranges only take CIDR notation, so an address becomes the range of its own.
-  cidr =
-    address:
-    if lib.hasInfix "/" address then
-      address
-    else
-      "${address}/${if lib.hasInfix ":" address then "128" else "32"}";
+  # Checks and normalizes the addresses of a file at build time, then writes it as YAML.
+  writeYaml =
+    file: value:
+    pkgs.runCommand file
+      {
+        data = lib.toJSON value;
+        passAsFile = [ "data" ];
+      }
+      ''
+        set -o pipefail
+        ${pkgs.python3.interpreter} ${normalize} < "$dataPath" | ${lib.getExe pkgs.yq-go} --prettyPrint > "$out"
+      '';
 
-  yaml = "${lib.getExe pkgs.yq-go} --prettyPrint";
-
-  # Smokescreen requires Go's net.IP.String spelling, including mapped IPv4.
-  normalize = pkgs.writeText "normalize-acl.py" ''
+  normalize = pkgs.writeText "normalize.py" ''
     import json
     import sys
-    from ipaddress import IPv6Address
+    from ipaddress import IPv6Address, ip_network
 
-    acl = json.load(sys.stdin)
+    PRIVATE = [ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
 
+    data = json.load(sys.stdin)
+
+    # Smokescreen requires Go's net.IP.String spelling, including mapped IPv4.
     for key in ("global_allow_list", "global_deny_list"):
-        hosts = acl.get(key, [])
+        if key in data:
+            data[key] = [
+                str(IPv6Address(host).ipv4_mapped or IPv6Address(host)) if ":" in host else host
+                for host in data[key]
+            ]
 
-        for index, host in enumerate(hosts):
-            if ":" in host:
-                address = IPv6Address(host)
-                hosts[index] = str(address.ipv4_mapped or address)
+    # Private exceptions must stay within RFC 1918 or IPv6 unique local space.
+    if "allow_ranges" in data:
+        ranges = [ip_network(value, strict=False) for value in data["allow_ranges"]]
 
-    json.dump(acl, sys.stdout)
+        for network in ranges:
+            if not any(network.version == block.version and network.subnet_of(block) for block in PRIVATE):
+                raise ValueError(f"{network} is outside private address space")
+
+        data["allow_ranges"] = [str(network) for network in ranges]
+
+    json.dump(data, sys.stdout)
   '';
 in
 {
@@ -81,9 +95,9 @@ in
       default = [ ];
       example = [
         "10.0.0.0/8"
-        "192.0.2.10"
+        "192.168.0.10"
       ];
-      description = "IP addresses and CIDR ranges the proxy may reach although they are reserved, such as private ones.";
+      description = "Private IPv4 and unique local IPv6 addresses and CIDRs allowed by the proxy.";
     };
   };
 
@@ -95,13 +109,7 @@ in
     ];
     internet = true;
     configData = {
-      "acl.yaml".format = toString (
-        pkgs.writeShellScript "acl-yaml" ''
-          set -eo pipefail
-          ${pkgs.python3.interpreter} ${normalize} | ${yaml}
-        ''
-      );
-      "acl.yaml".text = lib.toJSON {
+      "acl.yaml".file = writeYaml "acl.yaml" {
         version = "v1";
         services = [ ];
         # The name only labels the logs.
@@ -113,13 +121,12 @@ in
         global_allow_list = cfg.allowHosts;
         global_deny_list = cfg.denyHosts;
       };
-      "config.yaml".format = yaml;
-      "config.yaml".text = lib.toJSON {
+      "config.yaml".file = writeYaml "config.yaml" {
         ip = config.bind;
         inherit (config) port;
         allow_missing_role = true;
         acl_file = config.configData."acl.yaml".path;
-        allow_ranges = map cidr cfg.allowRanges;
+        allow_ranges = cfg.allowRanges;
         deny_ranges = import ../deploy/reserved-addresses.nix;
       };
     };

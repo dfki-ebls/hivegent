@@ -25,7 +25,8 @@ flowchart TD
     agent --> llm
     agent --> egress
     agent --> search
-    search --> engines
+    search --> egress
+    egress --> engines
     egress --> external
     backend --> db
 ```
@@ -41,7 +42,7 @@ flowchart TD
   Gruppen- und Administratorrechte stammen aus den Token-Claims.
 - Sprachmodell: ein beliebiger OpenAI-kompatibler Endpunkt, gehostet oder lokal, aus dem Modellkatalog des Betreibers.
 - Ausgehender Proxy: Smokescreen führt jede vom Modell gewählte Verbindung und lehnt private und reservierte Adressen ab.
-  Vom Betreiber konfigurierte Dienste verbinden sich direkt.
+  Endpunkte des Betreibers nutzen unter NixOS direkte Verbindungen und in Compose private Dienstnetze oder einen eigenen Proxy für benannte externe Hosts.
 - Websuche: eine optionale SearXNG- oder OpenSERP-Instanz, die wie die Datenbank neben Hivegent läuft und für den Agenten öffentliche Suchmaschinen abfragt.
 
 ## Schnittstellen
@@ -54,6 +55,7 @@ flowchart TD
 
 ## Bereitstellung
 
-Das Container-Image bündelt Backend, Frontend, den eingehenden Caddy-Proxy und den ausgehenden Smokescreen-Proxy.
-Eine typische Bereitstellung besteht aus drei Containern: Hivegent, PostgreSQL und dem Identitätsanbieter, dazu ein Suchdienst wie SearXNG für die Websuche.
+Compose betreibt Backend, Modelldownload, Caddy mit dem Frontend und jeden ausgehenden Proxy in eigenen Containern.
+Das Beispiel ergänzt PostgreSQL, Rauthy und SearXNG.
+NixOS verwendet abgeschottete systemd-Units mit eigenen IP-Regeln pro Dienst.
 Siehe [Einrichtung](setup.md).
