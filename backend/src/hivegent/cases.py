@@ -30,6 +30,7 @@ from .llm import (
     thinking_model_settings,
 )
 from .llm_config import LlmConfig, decision_llm, turn_llm
+from .media import ISOLATED
 from .retrieval import embedding_func
 from .tools.cases import (
     DECISION_MODEL,
@@ -97,4 +98,5 @@ def case_host(llm: LlmConfig | None = None) -> CaseHost:
         host_limits(model_settings.limits.max_file_size_bytes),
         partial(bindings, llm),
         CASE_BASES,
+        executor=ISOLATED,
     )

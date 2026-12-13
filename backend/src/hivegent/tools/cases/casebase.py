@@ -17,6 +17,7 @@ A configuration naming anything else is refused when it is used.
 """
 
 from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -41,6 +42,7 @@ from cbrkit.spec import Config, Embedders, Models
 from cbrkit.system import CaseBaseCache, Loaded, System, load
 from cbrkit.typing import Casebase
 from exar.errors import Retry
+from exar.ingest.executors import WORKER_ERRORS
 from exar.tools.common import DEFAULT_EXCLUDE_DIRS, read_bytes_or_retry
 from pydantic import JsonValue, WithJsonSchema
 from pydantic_core import to_json
@@ -129,11 +131,13 @@ class CaseHost:
         limits: What one case base and one query may cost.
         bind: Gets the embedders and language models of the host.
         cache: Where loaded case bases are kept.
+        executor: Where to decode spreadsheets on cache misses.
     """
 
     limits: Limits
     bind: Bind
     cache: CaseBaseCache
+    executor: Executor | None = None
 
 
 type _Stats = tuple[tuple[str, ContentStat | None], ...]
@@ -380,6 +384,7 @@ async def open_case_base(
             embedder=bound.embedder,
             cache=host.cache,
             key=listing.key(),
+            executor=host.executor,
         )
 
         system = System.from_loaded(loaded, bound.embedders, bound.models, host.limits)
@@ -390,5 +395,7 @@ async def open_case_base(
         return await anyio.to_thread.run_sync(build)
     except Unbound as exc:
         raise Retry(_unbound(path, exc)) from exc
+    except WORKER_ERRORS as exc:
+        raise Retry(f"Could not load case base '{path}' in the worker.") from exc
     except Error as exc:
         raise Retry(f"'{path}' cannot be read as a case base: {exc}") from exc

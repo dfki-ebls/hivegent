@@ -2,12 +2,14 @@
 
 import inspect
 import threading
+from dataclasses import replace
 from pathlib import Path
 from time import time
 from typing import Any
 from unittest.mock import Mock
 from uuid import uuid4
 
+import openpyxl
 import pytest
 from cbrkit.io import FileKey
 from cbrkit.model import Changes
@@ -22,6 +24,8 @@ from pydantic import BaseModel, JsonValue
 from pydantic_core import to_jsonable_python
 
 from hivegent import staging
+from hivegent.cases import case_host
+from hivegent.media import ISOLATED
 from hivegent.server.routes import cases as routes
 from hivegent.server.routes.cases import (
     CaseQueryRequest,
@@ -86,6 +90,32 @@ def _keys(
     assert isinstance(result.data, Outcome)
 
     return [hit.key for hit in result.data.hits]
+
+
+async def test_workbook_cases_use_the_isolation_pool_only_on_cache_misses(
+    tmp_path: Path,
+) -> None:
+    book = openpyxl.Workbook()
+    sheet = book.active
+    assert sheet is not None
+    sheet.append(["model", "price"])
+    sheet.append(["Golf", 20000])
+    book.save(tmp_path / "cars.xlsx")
+    paths = (SearchPath.of(tmp_path),)
+    host = replace(case_host(), bind=_unbound, cache=CaseBaseCache())
+    assert host.executor is ISOLATED
+    worker = Mock(wraps=host.executor)
+    host = replace(host, executor=worker)
+    first = await open_case_base(paths, "cars.xlsx", host)
+    worker.submit.side_effect = TimeoutError()
+    cached = await open_case_base(paths, "cars.xlsx", host)
+
+    assert first.cases[0] == {"model": "Golf", "price": 20000}
+    assert cached.loaded is first.loaded
+    worker.submit.assert_called_once()
+
+    with pytest.raises(Retry, match="worker"):
+        await open_case_base(paths, "cars.xlsx", replace(host, cache=CaseBaseCache()))
 
 
 async def test_ranks_records_by_example_without_writing_and_caches_by_content(

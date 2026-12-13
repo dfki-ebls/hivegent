@@ -172,6 +172,7 @@ def query_table(
     """The tool that queries the tabular documents below *mounts* with SQL."""
     return Table(
         mounts=mounts,
+        executor=ISOLATED,
         max_cell_chars=max_cell_chars,
         max_named_columns=max_named_columns,
         max_document_chars=_MAX_DOCUMENT_CHARS,

@@ -187,7 +187,7 @@ class IsolationSettings(Section):
 
     ``max_workers`` caps how many fresh isolation processes run at once across
     the server, a ceiling, not a steady pool size, since a process is started
-    per crash-prone native call (pdfium paging, video sampling) and torn down when it
+    per native call (PDF paging, video sampling, spreadsheet decoding) and torn down when it
     returns.  ``timeout_seconds`` is the per-call wall-clock limit before the
     worker is killed and the call fails as unreadable input.
     ``max_memory_bytes`` caps the address space of a worker on Linux (``RLIMIT_AS``),

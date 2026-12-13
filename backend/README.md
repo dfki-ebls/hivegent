@@ -1143,7 +1143,12 @@ A column that falls short is reported as a `TextColumn` with the parsed share an
 The tool repairs nothing and asks instead, since a spilled header row, a `<100`, or a `0,05` each need a decision about someone else's data.
 When most mixed columns hold their unparsed values only in the first rows, those rows read as a title, group, or units row, and a `HeaderGuess` names the `skip_above_header` and `skip_below_header` that would drop them, in the hints, the failures, and the data a program receives.
 Both are applied to the loaded frame rather than by the readers, so a spreadsheet and a delimited file count rows alike, as the sample shows them.
-A Parquet file stays a lazy scan, bounded by the rows its metadata declare times its columns (`Table.max_cells`) and queried within DuckDB's memory limit, leaving out a nested column, of which one row may unpack to any number of values, while a spreadsheet is refused before it is decoded by what its zip parts unpack to (`Table.max_unpacked_bytes`) and the cells its sheets span.
+A Parquet file stays a lazy scan, bounded by the rows its metadata declare times its columns (`Table.max_cells`) and queried within DuckDB's memory limit, leaving out a nested column, of which one row may unpack to any number of values.
+Table queries and case bases decode spreadsheets in a fresh worker of `media.ISOLATED` on cache misses.
+The host reads the file and keeps the cache.
+The table worker checks the unpacked size of zipped workbooks before decoding and the cell and column counts of the selected sheet afterwards.
+The case base worker checks the decoded table against the byte and case limits.
+The `isolation` settings bound worker concurrency and duration, and on Linux the address space of each worker.
 Column names that are not bare identifiers are listed double-quoted (`_quoted`), and a parser error states that rule only when the query spells such a column unquoted.
 A parser error also shows the query line with a caret at the position sqlparser reports, since the token it names is rarely the mistake itself.
 
