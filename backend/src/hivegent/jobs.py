@@ -286,8 +286,16 @@ class Reservation:
 _JOB: ContextVar[tuple[_Job, Lease] | None] = ContextVar("_JOB", default=None)
 """The job the current task runs and the lease of its owner, which each of its document slots checks."""
 
-_SLOT: ContextVar[bool] = ContextVar("_SLOT", default=False)
-"""Whether the current task, or the one that started it, holds a document slot."""
+
+@dataclass(slots=True)
+class _DocumentSlot:
+    """Copied task contexts share the count of active document scopes."""
+
+    semaphore: anyio.Semaphore
+    users: int = 0
+
+
+_SLOT: ContextVar[_DocumentSlot | None] = ContextVar("_SLOT", default=None)
 
 
 @dataclass(slots=True)
@@ -390,12 +398,16 @@ class JobManager:
         lease of its owner, so a job whose grants lapsed fails before its next
         document rather than acting on them, and the first one starts it.
         """
-        if _SLOT.get():
-            yield
-            return
+        slot = _SLOT.get()
 
-        async with self._slots:
-            if (current := _JOB.get()) is not None:
+        if slot is None or slot.semaphore is not self._slots or not slot.users:
+            await self._slots.acquire()
+            slot = _DocumentSlot(self._slots)
+
+        slot.users += 1
+
+        try:
+            if slot.users == 1 and (current := _JOB.get()) is not None:
                 job, lease = current
                 starts = job.view.status == "queued"
 
@@ -415,12 +427,13 @@ class JobManager:
                     job.update(status="running")
                     self._publish(job)
 
-            token = _SLOT.set(True)
-
-            try:
+            with _SLOT.set(slot):
                 yield
-            finally:
-                _SLOT.reset(token)
+        finally:
+            slot.users -= 1
+
+            if not slot.users:
+                self._slots.release()
 
     async def _run(
         self,
@@ -434,6 +447,7 @@ class JobManager:
             with leases.hold(owner) as lease:
                 # The task's own context, which the tasks of its documents copy.
                 _JOB.set((job, lease))
+                _SLOT.set(None)
                 await work(JobContext(job, self._publish))
         except anyio.get_cancelled_exc_class():
             job.update(status="cancelled")

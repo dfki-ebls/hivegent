@@ -131,31 +131,44 @@ def test_reservations_bound_admission_until_released() -> None:
     assert manager.reserve("u1", 0) is not None
 
 
-async def test_a_slot_holds_no_other_for_the_tasks_of_its_document() -> None:
-    """A nested slot, also of a task it starts, would otherwise wait on itself."""
+async def test_document_slot_lasts_until_the_last_user_leaves() -> None:
+    """Nested scopes and child tasks share one slot until the last scope exits."""
     manager = JobManager(max_concurrency=1)
+    entered, finish = anyio.Event(), anyio.Event()
 
-    async def nested() -> None:
+    async def child() -> None:
         async with manager.document():
-            pass
+            entered.set()
+            await finish.wait()
 
-    async with manager.document():
-        with anyio.fail_after(1):
-            async with anyio.create_task_group() as group:
-                _ = group.start_soon(nested)
-                await nested()
+        assert manager._slots.value == 1
+
+        async with manager.document():
+            assert manager._slots.value == 0
+
+    with anyio.fail_after(1):
+        async with anyio.create_task_group() as group:
+            async with manager.document(), manager.document():
+                _ = group.start_soon(child)
+                await entered.wait()
+
+            assert manager._slots.value == 0
+            finish.set()
+
+    assert manager._slots.value == 1
 
 
 async def test_a_job_queued_past_its_deadline_never_starts() -> None:
     """Its grants expired with the token that queued it, so its first document fails it."""
-    manager = JobManager()
+    manager = JobManager(max_concurrency=2)
     ran: list[str] = []
 
     async def work(_ctx: JobContext) -> None:
         async with manager.document():
             ran.append("ran")
 
-    _, final = await _settle(manager, work, User("u1", expires_at=0))
+    async with manager.document():
+        _, final = await _settle(manager, work, User("u1", expires_at=0))
 
     assert final.status == "failed" and ran == []
 
