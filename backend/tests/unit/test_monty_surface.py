@@ -232,9 +232,7 @@ except RuntimeError as exc:
     refused = str(exc)
 refused
 """
-        result = await python(surface=_surface(search), max_host_calls=2)(
-            program
-        )
+        result = await python(surface=_surface(search), max_host_calls=2)(program)
 
         assert "limit of 2 host function calls" in str(result.data.result)
         assert [call.arguments for call in result.data.calls] == [
@@ -281,9 +279,7 @@ results
         with pytest.raises(
             Retry, match=r"1 host call finished(.|\n)*search\(query='a'\) -> \["
         ):
-            await python(surface=_surface(search))(
-                "await search(query='a')\n1 / 0"
-            )
+            await python(surface=_surface(search))("await search(query='a')\n1 / 0")
 
     async def test_type_checking_rejects_a_misread_field_before_the_run(
         self, python: PythonFactory
@@ -291,9 +287,7 @@ results
         checked = python(surface=_surface(search), type_check=True)
 
         with pytest.raises(Retry, match="filenam"):
-            await checked(
-                "hits = await search(query='inv')\nhits[0]['filenam']"
-            )
+            await checked("hits = await search(query='inv')\nhits[0]['filenam']")
 
 
 def test_the_injectable_set_is_taken_from_the_tools_the_model_holds() -> None:
