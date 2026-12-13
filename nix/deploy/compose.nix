@@ -12,8 +12,8 @@
 # Docker publishes no port of an internal network, so either reaches out.
 # A service on no network at all has none.
 # `<service>.internet` is a plain bridge that also reaches the private networks
-# of the host, which the proxies refuse on their own, while any other service
-# is not confined to public addresses.
+# of the host, so only a proxy that refuses them on its own should join it,
+# while any other service with `internet` is not confined to public addresses.
 #
 # Every value is escaped for Compose, so the file interpolates no variable but
 # the tag of the images, and refers to no store path, so it runs wherever the
@@ -30,6 +30,16 @@ let
 
   # Compose interpolates `$` in every value, so the generated ones escape it.
   escape = lib.replaceStrings [ "$" ] [ "$$" ];
+  escapeAll =
+    value:
+    if lib.isString value then
+      escape value
+    else if lib.isList value then
+      map escapeAll value
+    else if lib.isAttrs value then
+      lib.mapAttrs (_: escapeAll) value
+    else
+      value;
   nonEmpty = lib.filterAttrs (_: value: value != [ ] && value != { } && value != null);
 
   # Every pair of a service and a dependency it talks to, unlike one it only
@@ -93,50 +103,54 @@ let
         ++ lib.optional service.internet (outbound name)
         ++ lib.optional (service.container.publish != [ ]) "ingress";
     in
-    nonEmpty {
-      image = cfg.images.${service.image} or service.image;
-      # The entrypoint of the image is the program.
-      command = map escape (lib.drop 1 service.process.argv);
-      environment = lib.mapAttrs (_: escape) service.environment;
-      env_file = lib.optional (service.environmentFile != null) service.environmentFile;
-      working_dir = service.workingDirectory;
-      configs = lib.mapAttrsToList (file: value: {
-        source = configName name file;
-        target = value.path;
-      }) service.configData;
-      # Mounted under their own names in `/run/secrets`.
-      secrets = lib.attrNames service.credentials.files;
-      volumes =
-        lib.mapAttrsToList (volume: value: "${volume}:${value.path}${readOnly value}") (
-          kept service.volumes
-        )
-        ++ lib.mapAttrsToList (path: value: "${path}:${path}${readOnly value}") service.binds;
-      depends_on = lib.mapAttrs (_: dep: {
-        condition = conditions.${dep.condition};
-        inherit (dep) required;
-      }) service.dependsOn;
-      networks = lib.genAttrs networks (_: nonEmpty { inherit (service.container) aliases; });
-      # Compose's default bridge would reach outside.
-      network_mode = if networks == [ ] then "none" else null;
-      ports = map (address: "${address}:${toString service.port}") service.container.publish;
-      extra_hosts = lib.mapAttrsToList (host: address: "${host}:${address}") service.container.extraHosts;
-      healthcheck = lib.mapNullable (check: {
-        test = [ "CMD" ] ++ map escape check.command;
-        interval = "${toString check.interval}s";
-        timeout = "5s";
-        start_period = "${toString check.startPeriod}s";
-        retries = 5;
-      }) service.healthcheck;
-      stop_grace_period = "${toString service.stopTimeout}s";
-      pids_limit = service.tasksMax;
-      # Only daemons come back after an engine restart.
-      restart = if service.type == "daemon" then "unless-stopped" else null;
-      inherit (service.container) user;
-      read_only = true;
-      cap_drop = [ "ALL" ];
-      security_opt = [ "no-new-privileges:true" ];
-      tmpfs = [ "/tmp:${tmpfs}" ] ++ mounted service;
-    };
+    nonEmpty (
+      escapeAll {
+        # The entrypoint of the image is the program.
+        command = lib.drop 1 service.process.argv;
+        inherit (service) environment;
+        env_file = lib.optional (service.environmentFile != null) service.environmentFile;
+        working_dir = service.workingDirectory;
+        configs = lib.mapAttrsToList (file: value: {
+          source = configName name file;
+          target = value.path;
+        }) service.configData;
+        # Mounted under their own names in `/run/secrets`.
+        secrets = lib.attrNames service.credentials.files;
+        volumes =
+          lib.mapAttrsToList (volume: value: "${volume}:${value.path}${readOnly value}") (
+            kept service.volumes
+          )
+          ++ lib.mapAttrsToList (path: value: "${path}:${path}${readOnly value}") service.binds;
+        depends_on = lib.mapAttrs (_: dep: {
+          condition = conditions.${dep.condition};
+          inherit (dep) required;
+        }) service.dependsOn;
+        networks = lib.genAttrs networks (_: nonEmpty { inherit (service.container) aliases; });
+        # Compose's default bridge would reach outside.
+        network_mode = if networks == [ ] then "none" else null;
+        ports = map (address: "${address}:${toString service.port}") service.container.publish;
+        extra_hosts = lib.mapAttrsToList (host: address: "${host}:${address}") service.container.extraHosts;
+        healthcheck = lib.mapNullable (check: {
+          test = [ "CMD" ] ++ check.command;
+          interval = "${toString check.interval}s";
+          timeout = "5s";
+          start_period = "${toString check.startPeriod}s";
+          retries = 5;
+        }) service.healthcheck;
+        stop_grace_period = "${toString service.stopTimeout}s";
+        pids_limit = service.tasksMax;
+        # Only daemons come back after an engine restart.
+        restart = if service.type == "daemon" then "unless-stopped" else null;
+        inherit (service.container) user;
+        read_only = true;
+        cap_drop = [ "ALL" ];
+        security_opt = [ "no-new-privileges:true" ];
+        tmpfs = [ "/tmp:${tmpfs}" ] ++ mounted service;
+      }
+      // {
+        image = cfg.images.${service.image} or service.image;
+      }
+    );
 
   services = lib.mapAttrs generate cfg.services;
 
@@ -156,7 +170,7 @@ let
       lib.attrValues cfg.services
     )) (_: { });
     secrets = lib.concatMapAttrs (
-      _: service: lib.mapAttrs (_: file: { inherit file; }) service.credentials.files
+      _: service: lib.mapAttrs (_: file: { file = escape file; }) service.credentials.files
     ) cfg.services;
   };
 in

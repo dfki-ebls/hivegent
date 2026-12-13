@@ -1,8 +1,8 @@
 # A NixOS VM running the deployment confined, with a local PostgreSQL, the
-# egress proxy, and the Caddy site. The backend is a stand-in, which checks what
-# the deployment provides: its settings, credentials, volumes, the database
-# socket, and the health endpoint Caddy proxies to, while the backend's own
-# tests cover the app.
+# egress and platform proxies, and the Caddy site. The backend is a stand-in,
+# which checks what the deployment provides: its settings, credentials,
+# volumes, the database socket, and the health endpoint Caddy proxies to, while
+# the backend's own tests cover the app.
 {
   _class = "nixosTest";
 
@@ -34,6 +34,7 @@
             credentials = pathlib.Path(os.environ["CREDENTIALS_DIRECTORY"])
 
             if command == "fetch":
+                assert os.environ["HTTPS_PROXY"] == "http://127.0.0.2:4751"
                 pathlib.Path("/var/cache/hivegent/model").write_text("weights")
                 sys.exit(0)
 
@@ -93,6 +94,17 @@
     machine.wait_for_unit("hivegent-egress.service")
     machine.wait_for_open_port(4750)
     machine.fail("curl -fsS --proxy http://127.0.0.1:4750 http://10.0.0.1/")
+
+    # The fetcher ran through the platform proxy, which refuses hosts outside its list.
+    machine.wait_for_unit("hivegent-fetch.service")
+    machine.wait_for_unit("hivegent-platform.service")
+    machine.fail("curl -fsS --proxy http://127.0.0.2:4751 http://example.com/")
+
+    # A unit allowed that address alone reaches the proxy and no other loopback address.
+    curl = machine.succeed("which curl").strip()
+    unit = f"systemd-run --wait --collect --pipe -p IPAddressDeny=any -p IPAddressAllow=127.0.0.2 {curl} -sS --max-time 5"
+    machine.succeed(f"{unit} --proxy http://127.0.0.2:4751 http://example.com/")
+    machine.fail(f"{unit} http://127.0.0.1:4750/")
 
     machine.succeed("hivegent-manage --help")
   '';

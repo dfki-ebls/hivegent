@@ -11,7 +11,8 @@
 #   bridge of its own, and shares a network with the backend and the services
 #   it depends on alone, so none of the web tools can connect to it.
 #   Direct connections to a database cannot pass an HTTP proxy, so the backend
-#   alone gets a route outside with `directDatabases`.
+#   alone gets a route outside with `directDatabases`, while the database of
+#   the bridge is a service of the stack.
 {
   lib,
   config,
@@ -23,18 +24,7 @@ let
   cfg = config;
   inherit (cfg) settings;
   inherit (cfg.services) operator web;
-
-  # The host of a URL, which the operator proxy allows by name.
-  hostOf =
-    url:
-    let
-      parts = lib.match "[A-Za-z][A-Za-z0-9+.-]*://([^/?#@]*@)?(\\[([0-9A-Fa-f:.]+)]|[^][/:?#@]+)(:[0-9]+)?([/?#].*)?" url;
-      ipv6 = lib.elemAt parts 2;
-    in
-    assert lib.assertMsg (
-      parts != null
-    ) "The URL `${url}` of the settings is not absolute, so its host is unknown.";
-    lib.toLower (if ipv6 == null then lib.elemAt parts 1 else ipv6);
+  egressAcl = import ../egress-acl.nix lib;
 
   settingsUrls = lib.filter lib.isString (
     [
@@ -124,7 +114,7 @@ in
     operator = {
       hosts = mkOption {
         type = types.listOf types.str;
-        default = lib.unique (map hostOf settingsUrls ++ sourceHosts);
+        default = lib.unique (map egressAcl.hostOf settingsUrls ++ sourceHosts);
         defaultText = lib.literalMD "the hosts of the URLs and sources of `settings`";
         description = ''
           Hosts the backend reaches through its operator proxy, matching their
@@ -155,8 +145,8 @@ in
         inherit (cfg.egress) port;
         smokescreen = {
           inherit (cfg.egress) package;
-          acl.global_allow_list = (import ../egress-acl.nix lib).globs cfg.operator.hosts;
-          settings.allow_ranges = cfg.allowedAddresses;
+          allowHosts = egressAcl.globs cfg.operator.hosts;
+          allowRanges = cfg.allowedAddresses;
         };
       };
 

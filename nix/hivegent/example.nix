@@ -10,7 +10,7 @@
 { lib, config, ... }:
 let
   issuer = "http://auth.localhost:8081";
-  inherit (config.services) search;
+  inherit (config.services) egress search;
 in
 {
   _class = "deployStack";
@@ -189,7 +189,8 @@ in
       image = "searxng/searxng:2026.12.11-810901eb5";
       container.user = "977:977";
       port = 8080;
-      internet = true;
+      # Its engines are reached through `egress`, which allows every public host here.
+      dependsOn.egress = { };
       # `SEARXNG_SECRET`, which signs cookies the JSON API never hands out.
       environmentFile = "./secrets/search.env";
       configData."settings.yml" = {
@@ -198,6 +199,7 @@ in
           import ./searxng.nix
           // {
             use_default_settings = true;
+            outgoing.proxies."all://" = [ egress.url ];
             server = {
               limiter = false;
               public_instance = false;

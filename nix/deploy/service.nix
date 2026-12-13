@@ -303,15 +303,19 @@ in
 
     bind = mkOption {
       type = types.str;
-      readOnly = true;
       default = if container then "0.0.0.0" else "127.0.0.1";
-      description = "The address the service listens on, the loopback of the host or the networks of its container.";
+      description = ''
+        The address the service listens on, the loopback of the host or the
+        networks of its container, which a service on a host may give a
+        loopback address of its own, so that a unit reaches it without
+        reaching the rest of loopback.
+      '';
     };
 
     host = mkOption {
       type = types.str;
       readOnly = true;
-      default = if container then name else "127.0.0.1";
+      default = if container then name else config.bind;
       description = "The address its dependents reach it at.";
     };
 
@@ -335,10 +339,13 @@ in
       type = types.bool;
       default = false;
       description = ''
-        Whether the service reaches public addresses.
-        A systemd unit never reaches private or link-local ones, while a
-        container joins a plain bridge of its own, `<service>.internet`, reaching
-        whatever the container host reaches, private networks included.
+        Whether the service reaches the internet directly, which only a proxy
+        needs, since every other service reaches it through the proxy it
+        depends on, on a host by listing its address in `allowedAddresses`.
+        A systemd unit never reaches a reserved address (`reserved-addresses.nix`),
+        while a container joins a plain bridge of its own, `<service>.internet`,
+        reaching whatever the container host reaches, private networks included,
+        which the proxy must refuse itself.
       '';
     };
 
@@ -352,7 +359,7 @@ in
       type = types.listOf types.str;
       default = [ ];
       example = [ "10.0.0.5" ];
-      description = "Addresses and CIDR ranges a systemd unit reaches although they are private.";
+      description = "Addresses and CIDR ranges a systemd unit reaches besides loopback, such as the proxy it depends on or private ones.";
     };
 
     deniedAddresses = mkOption {

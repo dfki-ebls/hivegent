@@ -124,10 +124,11 @@ let
             default = [ ];
             example = [ "10.0.0.5" ];
             description = ''
-              Private addresses and CIDR ranges the bridge may reach, such as
-              its identity provider or a PostgreSQL on a private network,
-              although they are private. Those of `services.hivegent.allowedAddresses`,
-              the backend's own, stay out of its reach.
+              Addresses and CIDR ranges the bridge reaches directly, such as
+              its identity provider, which `bridge.directHosts` then names, or a
+              PostgreSQL on a private network. It reaches every other endpoint
+              through the platform proxy alone, so the backend's own,
+              `services.hivegent.allowedAddresses`, stay out of its reach.
             '';
           };
 
@@ -176,7 +177,9 @@ let
             };
           };
 
-          # The fetcher needs the public hub alone.
+          # The fetcher reaches the platform proxy alone, which listens on a
+          # loopback address of its own, so the rest of loopback stays out of reach.
+          services.platform.bind = "127.0.0.2";
           services.fetch = {
             # Share the model cache with the backend.
             user = hivegent.services.backend.user;
@@ -185,7 +188,7 @@ let
               "hivegent-fetch.HF_TOKEN"
             ];
             loopback = false;
-            deniedAddresses = hivegent.allowedAddresses;
+            allowedAddresses = [ hivegent.services.platform.host ];
           };
 
           # The proxy of the model's requests never reaches an operator endpoint.
@@ -216,8 +219,6 @@ let
           services.bridge = {
             inherit (hivegent.bridge) environmentFile allowedAddresses;
             credentials.imports = [ "hivegent-bridge.*" ];
-            # The backend's own endpoints stay out of its reach.
-            deniedAddresses = hivegent.allowedAddresses;
             binds = lib.optionalAttrs hivegent.postgresql.createLocally { "/run/postgresql" = { }; };
           };
         })

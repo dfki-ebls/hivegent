@@ -1,9 +1,12 @@
 # A service module running Smokescreen, imported into a service of the
-# deployment, with its config and egress ACL as plain values in YAML.
+# deployment, with its config and egress ACL generated in YAML from typed options.
 # The proxy refuses every host the ACL does not allow, and the default rule
 # applies to every client, since only client certificates would name a role.
+# It also refuses every address of `../deploy/reserved-addresses.nix`, which
+# its own defaults only cover in part, unless `allowRanges` names it.
 {
   lib,
+  name,
   config,
   pkgs,
   ...
@@ -11,6 +14,14 @@
 let
   inherit (lib) mkOption types;
   cfg = config.smokescreen;
+
+  # The ranges only take CIDR notation, so an address becomes the range of its own.
+  cidr =
+    address:
+    if lib.hasInfix "/" address then
+      address
+    else
+      "${address}/${if lib.hasInfix ":" address then "128" else "32"}";
 
   yaml = "${lib.getExe pkgs.yq-go} --prettyPrint";
 
@@ -42,16 +53,36 @@ in
       description = "Smokescreen, whose release names the upstream image of a container.";
     };
 
-    acl = mkOption {
-      type = types.attrsOf types.anything;
-      default = { };
-      description = "Rules of the ACL, over its default rule enforcing an empty allow list.";
+    open = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Whether the proxy allows every host `denyHosts` does not name, instead of the hosts of `allowHosts` alone.";
     };
 
-    settings = mkOption {
-      type = types.attrsOf types.anything;
-      default = { };
-      description = "Further settings of the config, besides the address, the port, and the ACL.";
+    allowHosts = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [
+        "example.com"
+        "*.example.com"
+      ];
+      description = "Globs of the hosts the proxy allows, where `*.example.com` names the subdomains alone.";
+    };
+
+    denyHosts = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Globs of the hosts the proxy never allows, which win over `allowHosts`.";
+    };
+
+    allowRanges = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [
+        "10.0.0.0/8"
+        "192.0.2.10"
+      ];
+      description = "IP addresses and CIDR ranges the proxy may reach although they are reserved, such as private ones.";
     };
   };
 
@@ -71,28 +102,27 @@ in
           ${pkgs.python3.interpreter} ${normalize} | ${yaml}
         ''
       );
-      "acl.yaml".text = lib.toJSON (
-        {
-          version = "v1";
-          services = [ ];
-          default = {
-            name = "default";
-            project = "default";
-            action = "enforce";
-          };
-        }
-        // cfg.acl
-      );
+      "acl.yaml".text = lib.toJSON {
+        version = "v1";
+        services = [ ];
+        # The name only labels the logs.
+        default = {
+          inherit name;
+          project = "hivegent";
+          action = if cfg.open then "open" else "enforce";
+        };
+        global_allow_list = cfg.allowHosts;
+        global_deny_list = cfg.denyHosts;
+      };
       "config.yaml".format = yaml;
-      "config.yaml".text = lib.toJSON (
-        cfg.settings
-        // {
-          ip = config.bind;
-          inherit (config) port;
-          allow_missing_role = true;
-          acl_file = config.configData."acl.yaml".path;
-        }
-      );
+      "config.yaml".text = lib.toJSON {
+        ip = config.bind;
+        inherit (config) port;
+        allow_missing_role = true;
+        acl_file = config.configData."acl.yaml".path;
+        allow_ranges = map cidr cfg.allowRanges;
+        deny_ranges = import ../deploy/reserved-addresses.nix;
+      };
     };
     tasksMax = 256;
   };

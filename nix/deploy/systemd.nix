@@ -5,10 +5,13 @@
 # alike, so a service gains only what the options of the schema grant.
 #
 # A service runs as a dynamic user, so the services sharing a volume share
-# its `user`. It reaches loopback, and with `internet` public addresses too,
-# never a private or link-local one but its `allowedAddresses`, which `check`
-# refuses to build when malformed or matching every address, since systemd
-# drops such an entry silently.
+# its `user`. It reaches loopback and its `allowedAddresses`, such as the
+# address of its proxy, which `check` refuses to build when malformed or
+# matching every address, since systemd drops such an entry silently.
+# Only a service with `internet`, a proxy, reaches public addresses too, and
+# it still never reaches a reserved one, which is a blocklist and so a second
+# line behind the refusal of the proxy itself, since the public internet has no
+# list of its own.
 {
   lib,
   pkgs,
@@ -69,17 +72,7 @@ let
     SystemCallErrorNumber = "EPERM";
   };
 
-  # The non-public addresses a host can route to: link-local (with cloud
-  # metadata), RFC 1918, shared CGNAT, and unique local, while loopback is
-  # `loopback` and the other reserved blocks route nowhere.
-  privateAddresses = [
-    "link-local"
-    "10.0.0.0/8"
-    "100.64.0.0/10"
-    "172.16.0.0/12"
-    "192.168.0.0/16"
-    "fc00::/7"
-  ];
+  reservedAddresses = import ./reserved-addresses.nix;
 
   # glibc and Go read these to resolve names and the local time, and NixOS
   # resolves users, dynamic ones included, through nscd alone, whose socket
@@ -173,7 +166,7 @@ let
           IPAddressAllow = lib.optional service.loopback "localhost" ++ service.allowedAddresses;
           IPAddressDeny =
             if service.internet then
-              privateAddresses ++ lib.optional (!service.loopback) "localhost" ++ service.deniedAddresses
+              reservedAddresses ++ lib.optional (!service.loopback) "localhost" ++ service.deniedAddresses
             else
               "any";
         }
