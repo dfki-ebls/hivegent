@@ -76,35 +76,71 @@ function parseInWorker<K extends keyof WorkerParsed>(
   });
 }
 
+/** What mammoth emits, which is all the page keeps of a converted document. */
+const DOCX_TAGS = [
+  "p",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "strong",
+  "em",
+  "u",
+  "s",
+  "sup",
+  "sub",
+  "br",
+  "a",
+  "ul",
+  "ol",
+  "li",
+  "table",
+  "thead",
+  "tbody",
+  "tr",
+  "th",
+  "td",
+  "img",
+];
+const DOCX_ATTRIBUTES = ["href", "colspan", "rowspan", "src", "alt"];
+
+/**
+ * *html* as mammoth emits it, reduced to what it can emit, so no script, style, form, or id reaches the page.
+ * Links leave in a new tab and may only be web or mail links, while images are embedded as data URIs.
+ */
+export async function sanitizeDocx(html: string): Promise<string> {
+  const { default: DOMPurify } = await import("dompurify");
+  const fragment = DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: DOCX_TAGS,
+    ALLOWED_ATTR: DOCX_ATTRIBUTES,
+    ALLOWED_URI_REGEXP: /^(?:https?|mailto):/i,
+    ADD_URI_SAFE_ATTR: ["colspan", "rowspan"],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+    RETURN_DOM_FRAGMENT: true,
+  });
+
+  if (!fragment) throw new Error("Could not sanitize the document preview.");
+
+  for (const link of fragment.querySelectorAll("a")) {
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
+
+  const container = document.createElement("div");
+  container.append(fragment);
+
+  return container.innerHTML;
+}
+
 /** The parsed original per kind, its library loaded on first use, away from the page where it can. */
 export const parseOriginal: {
   [K in DocumentKind]: (blob: Blob, signal?: AbortSignal) => Promise<OriginalContent[K]>;
 } = {
   // Retyped so the frame showing it never renders other content.
   pdf: async (blob) => URL.createObjectURL(new Blob([blob], { type: "application/pdf" })),
-  docx: async (blob, signal) => {
-    const [value, { default: DOMPurify }] = await Promise.all([
-      parseInWorker("docx", blob, signal),
-      import("dompurify"),
-    ]);
-    // Neither styles, forms, nor ids reach the app's page, and links leave it in a new tab.
-    const html = DOMPurify.sanitize(value, {
-      FORBID_TAGS: ["style", "form"],
-      FORBID_ATTR: ["style", "id", "name"],
-      RETURN_DOM_FRAGMENT: true,
-    });
-
-    if (!html) throw new Error("Could not sanitize the document preview.");
-
-    for (const link of html.querySelectorAll("a")) {
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-    }
-
-    const container = document.createElement("div");
-    container.append(html);
-
-    return container.innerHTML;
-  },
+  docx: async (blob, signal) => sanitizeDocx(await parseInWorker("docx", blob, signal)),
   xlsx: (blob, signal) => parseInWorker("xlsx", blob, signal),
 };
