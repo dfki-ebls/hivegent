@@ -9,7 +9,6 @@ The submodules hold the store (:mod:`~hivegent.db.conversations.postgres`), the 
 from .messages import (
     CHAT_ERROR_KEY,
     HIDDEN_KEY,
-    SERVER_KEYS,
     UNTITLED,
     extract_title,
     is_hidden,
@@ -42,7 +41,6 @@ from .queries import (
 __all__ = [
     "CHAT_ERROR_KEY",
     "HIDDEN_KEY",
-    "SERVER_KEYS",
     "UNTITLED",
     "ConversationData",
     "ConversationSummary",

@@ -74,8 +74,9 @@ from pydantic_ai_harness.sub_agents import TaskOutputPart
 from ...agents.approval import APPROVAL_NOTE, APPROVED_CHANGES, approval_metadata
 from ...agents.common import ASK_USER_TOOL
 from ...agents.tools.ask import ANSWERS, DISMISSED_QUESTIONS
-from ...db.conversations import SERVER_KEYS, prompt_items
+from ...db.conversations import CHAT_ERROR_KEY, prompt_items
 from ...shared.l10n import Localized
+from ...types import DOCUMENTS_KEY
 from ..turns import (
     INTERRUPTED_TOOL_ERROR,
     RUN_ERROR_CLOSED,
@@ -138,6 +139,9 @@ APPROVAL_METADATA_KEY = "approvalMetadata"
 # may differ from those the model sent.
 APPROVAL_ARGS_KEY = "approvalArgs"
 
+
+CLIENT_KEYS = frozenset({DOCUMENTS_KEY, CHAT_ERROR_KEY, REASONING_DURATIONS_KEY})
+"""The message metadata a client's message may carry, any other key being the server's."""
 
 _ASK_USER_PART = f"tool-{ASK_USER_TOOL}"
 
@@ -206,7 +210,9 @@ class RunEnd:
             metadata={
                 call.tool_call_id: binding
                 for call in output.approvals
-                if (binding := approval_metadata(output.metadata.get(call.tool_call_id)))
+                if (
+                    binding := approval_metadata(output.metadata.get(call.tool_call_id))
+                )
             },
             validated_args={},
         )
@@ -402,9 +408,9 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
         """Load the history a client supplied, a chat request's or an imported archive's.
 
         A client speaks for the user and the replies it was shown, never for
-        the operator, so its system messages are dropped, like the metadata
-        only the server writes (:data:`SERVER_KEYS`), which would hide a
-        message from the transcript while the model still reads it.
+        the operator, so its system messages are dropped, and its metadata
+        keeps only :data:`CLIENT_KEYS`, since a server key such as the hidden
+        flag would hide a message from the transcript while the model still reads it.
         """
         messages = [
             message.model_copy(update={"metadata": _client_metadata(message.metadata)})
@@ -568,7 +574,9 @@ class ChatAdapter[DepsT, OutputT](VercelAIAdapter[DepsT, OutputT]):
         """Never derived from the request alone, :meth:`resume` builds them."""
         return None
 
-    def resume(self, pending: DeferredToolRequests | None) -> DeferredToolResults | None:
+    def resume(
+        self, pending: DeferredToolRequests | None
+    ) -> DeferredToolResults | None:
         """Resume the run with the user's decisions, notes, and answers to *pending*.
 
         *pending* are the calls the conversation's record awaits.  An answer to
@@ -652,17 +660,15 @@ def _filename(item: BinaryContent) -> bool:
 
 
 def _client_metadata(metadata: object) -> object:
-    """A client message's *metadata* without the keys only the server writes.
+    """A client message's *metadata* reduced to the keys a client sets (:data:`CLIENT_KEYS`).
 
-    >>> _client_metadata({"hidden": True, "chatError": "failed"})
+    >>> _client_metadata({"hidden": True, "future": 1, "chatError": "failed"})
     {'chatError': 'failed'}
     """
     if not isinstance(metadata, Mapping):
         return metadata
 
-    server_only = {*SERVER_KEYS, APPROVAL_METADATA_KEY, APPROVAL_ARGS_KEY}
-
-    return {key: value for key, value in metadata.items() if key not in server_only}
+    return {key: value for key, value in metadata.items() if key in CLIENT_KEYS}
 
 
 def _named(item: UserContent, filenames: Mapping[str, str]) -> UserContent:

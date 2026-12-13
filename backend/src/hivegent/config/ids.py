@@ -1,6 +1,7 @@
 """Sanitizers for the ids and paths that name a workspace location."""
 
 import re
+import unicodedata
 from pathlib import PurePosixPath
 from uuid import UUID
 
@@ -16,6 +17,16 @@ __all__ = [
     "sanitize_group_id",
     "sanitize_user_id",
 ]
+
+# Control, format, and line or paragraph separator characters: invisible, so
+# they spoof names and break log lines and shell quoting.
+_FORBIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+# Join controls are part of words in scripts such as Persian and of emoji sequences.
+_JOIN_CONTROLS = {"\N{ZERO WIDTH JOINER}", "\N{ZERO WIDTH NON-JOINER}"}
+
+# The common filesystem limit of one name and the common limit of a whole path.
+_MAX_SEGMENT_BYTES = 255
+_MAX_PATH_BYTES = 4096
 
 # Only alphanumeric characters, underscores, and hyphens: an ID is a path
 # segment, so anything else could traverse out of the workspace it names.
@@ -59,6 +70,16 @@ def _unsafe_segment(segment: str) -> Localized[str]:
         de=f"Der Dokumentpfad enthält das unsichere Segment „{segment}“",
     )
 
+
+_CONTROL_CHARACTERS = Localized(
+    en="Document path contains control or invisible characters",
+    de="Der Dokumentpfad enthält Steuer- oder unsichtbare Zeichen",
+)
+
+_PATH_TOO_LONG = Localized(
+    en="Document path or one of its segments is too long",
+    de="Der Dokumentpfad oder eines seiner Segmente ist zu lang",
+)
 
 _EMPTY_SEGMENT = Localized(
     en="Document path contains empty segment",
@@ -145,7 +166,8 @@ def sanitize_document_path(path: str) -> str:
 
     Normalizes the path to POSIX forward slashes, Unicode NFC, and the
     lowercase markdown suffix, so a description is always ``<stem>.md``,
-    and rejects unsafe patterns.
+    and rejects unsafe patterns, controls and format characters other than joiners, and
+    segments over 255 bytes or paths over 4096 bytes of UTF-8.
 
     >>> sanitize_document_path("docs/Report.MD")
     'docs/Report.md'
@@ -157,8 +179,8 @@ def sanitize_document_path(path: str) -> str:
         The sanitized POSIX-style relative path.
 
     Raises:
-        ValueError: If the path is empty, absolute, or contains unsafe segments,
-            the name of a partial file among them.
+        ValueError: If the path is empty, absolute, too long, or contains unsafe
+            segments, the name of a partial file among them.
     """
     if not path:
         raise ValueError(_EMPTY_PATH.current)
@@ -172,6 +194,9 @@ def sanitize_document_path(path: str) -> str:
     if normalized.startswith("/"):
         raise ValueError(_ABSOLUTE_PATH.current)
 
+    if len(normalized.encode()) > _MAX_PATH_BYTES:
+        raise ValueError(_PATH_TOO_LONG.current)
+
     # Reject . and .. segments
     for segment in normalized.split("/"):
         if segment in (".", ".."):
@@ -182,6 +207,16 @@ def sanitize_document_path(path: str) -> str:
         # Reserved for interrupted writes, which the boot sweeps away.
         if is_partial(segment):
             raise ValueError(_unsafe_segment(segment).current)
+
+        if any(
+            unicodedata.category(char) in _FORBIDDEN_CATEGORIES
+            and char not in _JOIN_CONTROLS
+            for char in segment
+        ):
+            raise ValueError(_CONTROL_CHARACTERS.current)
+
+        if len(segment.encode()) > _MAX_SEGMENT_BYTES:
+            raise ValueError(_PATH_TOO_LONG.current)
 
     pure = PurePosixPath(normalized)
 

@@ -20,6 +20,7 @@ tool.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import assert_never
 
 from exar.typing import Action, Decision, Effect, Policy
 from pydantic import TypeAdapter
@@ -149,19 +150,24 @@ def host_policy(
     """
 
     def decide(action: Action) -> Decision:
-        if action.kind != "tool":
-            return "allow"
+        match action.kind:
+            case "agent":
+                return "allow"
 
-        flags = flags_of(action.metadata)
+            case "tool":
+                flags = flags_of(action.metadata)
 
-        if action.name in withheld or (service and flags.people_only):
-            return "deny"
+                if action.name in withheld or (service and flags.people_only):
+                    return "deny"
 
-        gateway = action.effect == "write" and flags.gateway
+                gateway = action.effect == "write" and flags.gateway
 
-        if not offered(action.effect, mode, gateway=gateway):
-            return "deny"
+                if not offered(action.effect, mode, gateway=gateway):
+                    return "deny"
 
-        return "allow" if action.effect == "read" or gateway else "ask"
+                return "allow" if action.effect == "read" or gateway else "ask"
+
+            case unreachable:
+                assert_never(unreachable)
 
     return decide

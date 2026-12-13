@@ -69,6 +69,7 @@ def load(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Load:
         ("dir/SÜVOA.md", "dir/SÜVOA.md"),
         # NFC and never NFKC, which would rename the document to "file.md".
         ("ﬁle.md", "ﬁle.md"),
+        ("می\u200cروم/👩\u200d💻.md", "می\u200cروم/👩\u200d💻.md"),
     ],
 )
 def test_document_paths_are_normalized(path: str, expected: str) -> None:
@@ -82,6 +83,11 @@ def test_document_paths_are_normalized(path: str, expected: str) -> None:
         ("../secret.md", "unsafe segment"),
         ("dir/.~0123456789abcdef.partial", "unsafe segment"),
         ("file\x00.md", "null bytes"),
+        ("a\nb.md", "control or invisible"),
+        ("a\N{RIGHT-TO-LEFT OVERRIDE}b.md", "control or invisible"),
+        ("a\N{ZERO WIDTH SPACE}b.md", "control or invisible"),
+        ("dir/" + "é" * 128 + ".md", "too long"),
+        ("/".join(["d" * 200] * 21), "too long"),
         ("", "empty"),
     ],
 )

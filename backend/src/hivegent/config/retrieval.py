@@ -125,7 +125,7 @@ class RemoteRerankSettings(_RerankSettings, ProviderEndpoint):
 
     provider: Literal["http"]
     request: dict[str, JsonValue] = {}
-    """Merged into every request body, such as ``{"truncate_prompt_tokens": -1}``
+    """Merged under every request body, whose model, query, and documents it cannot override, such as ``{"truncate_prompt_tokens": -1}``
     for vLLM, which truncates a chunk over the model's length rather than
     refusing the whole search."""
 

@@ -21,7 +21,6 @@ __all__ = [
     "CHAT_ERROR_KEY",
     "HIDDEN_KEY",
     "MESSAGE_METADATA_KEY",
-    "SERVER_KEYS",
     "UNTITLED",
     "extract_title",
     "is_hidden",
@@ -45,9 +44,6 @@ HIDDEN_KEY = "hidden"
 
 MESSAGE_METADATA_KEY = "__pydantic_ai__"
 """The reserved message metadata omitted from UI transcripts."""
-
-SERVER_KEYS = frozenset({HIDDEN_KEY, MESSAGE_METADATA_KEY})
-"""The message metadata only the server writes, which a client's message never carries."""
 
 UNTITLED = Localized(en="Untitled", de="Ohne Titel")
 """The title shown for a conversation that has none."""

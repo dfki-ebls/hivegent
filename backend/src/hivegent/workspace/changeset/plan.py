@@ -63,6 +63,22 @@ type _Claims = dict[_Key, tuple[int, Unit]]
 """Units by every path they consist of, with the item that claims each."""
 
 
+def _safe_path(path: str) -> PurePosixPath:
+    try:
+        return PurePosixPath(sanitize_document_path(path))
+    except ValueError as exc:
+        raise ChangeRefused(status_code=400, detail=str(exc)) from exc
+
+
+def _check_destination(unit: Unit) -> None:
+    """Check derived names before a conversion or move can create them."""
+    for path in unit.files:
+        _safe_path(path)
+
+    if unit.entry is not None and not is_inside_assets_dir(unit.path):
+        _safe_path(unit.paths.path("assets"))
+
+
 @dataclass(slots=True, frozen=True)
 class Plan:
     """The units a changeset vacates and lands, and the paths it fills.
@@ -114,11 +130,7 @@ class Plan:
         *keep_name* leaves the last segment as given, which is how a destination
         renames something case-only on a case-insensitive filesystem.
         """
-        try:
-            path = PurePosixPath(sanitize_document_path(location.path))
-        except ValueError as exc:
-            raise ChangeRefused(status_code=400, detail=str(exc)) from exc
-
+        path = _safe_path(location.path)
         root = location.root
         directory = root.path
         # Every path a change names passes here.
@@ -227,6 +239,7 @@ class Plan:
 
         They share one folder and one stem, so both are checked once.
         """
+        _check_destination(unit)
         root, first = unit.root, unit.files[0]
         self.check_parents(root, first)
 
@@ -485,6 +498,7 @@ def landing_of(
         )
 
     target = source.at(root, path)
+    _check_destination(target)
     plan.moves[index] = source, target
     plan.claim(plan.landed, index, target)
     # The destination named is the counterpart of the path the source was
