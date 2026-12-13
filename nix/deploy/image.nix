@@ -2,8 +2,7 @@
 # the time zones, the nobody user, and the probe of the healthchecks, with no
 # shell, no package manager, and no base distribution, while the Compose file
 # holds how a service runs it.
-# It runs as nobody, and the directories its volumes mount on belong to it, so a
-# fresh named volume does too.
+# Each mount point belongs to the service writing the volume.
 {
   lib,
   dockerTools,
@@ -17,13 +16,11 @@
   # The program in the root, such as `/bin/caddy`.
   entrypoint,
   port ? null,
-  # The mount points of the volumes.
-  directories ? [ ],
+  # The uid:gid of the writer by mount point.
+  directories ? { },
   labels ? { },
 }:
 let
-  owned = lib.escapeShellArgs (map (dir: ".${dir}") directories);
-
   # The binary alone, leaving behind the shell script `curl-config` and its shell.
   probe = runCommand "curl-probe" { } ''
     install -D ${lib.getExe curlMinimal} $out/bin/curl
@@ -39,9 +36,14 @@ dockerTools.streamLayeredImage {
   ]
   ++ contents;
   fakeRootCommands = ''
-    mkdir -p ./tmp ${owned}
+    mkdir -p ./tmp
     chmod 1777 ./tmp
-    ${lib.optionalString (directories != [ ]) "chown 65534:65534 ${owned}"}
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (path: owner: ''
+        mkdir -p ${lib.escapeShellArg ".${path}"}
+        chown ${lib.escapeShellArg owner} ${lib.escapeShellArg ".${path}"}
+      '') directories
+    )}
   '';
   config = {
     User = "65534:65534";

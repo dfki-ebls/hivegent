@@ -1,10 +1,8 @@
 # The deployment of Hivegent, the same on every target: the options an
 # operator sets and the services of the schema in `nix/deploy` they make, the
 # backend, its model fetcher, the egress proxy of its web tools, the chat
-# bridge, and the platform proxy, the only way the fetcher and the bridge reach
-# the internet, to the hosts they need. The Caddy site serving the SPA and
-# proxying the API is `web.vhost`, which a target serves natively or in a
-# service of its own.
+# bridge, and separate proxies for model downloads and chat platforms.
+# The Caddy site serving the SPA and proxying the API is `web.vhost`.
 #
 # `nixos.nix`, `compose.nix`, and `dev.nix` render it, and add what only their target has.
 {
@@ -21,7 +19,7 @@ let
     backend
     bridge
     egress
-    platform
+    fetch
     ;
   container = target == "compose";
 
@@ -50,35 +48,40 @@ let
   configToml.file = tomlFormat.generate "config.toml" cfg.settings;
 
   dataDir = backend.volumes.hivegent-data.path;
-  cacheDir = backend.volumes.hivegent-cache.path;
+  models = backend.volumes.hivegent-models.path;
+  fetchCache = fetch.volumes.hivegent-fetch-cache.path;
 
   # Shared by the backend and the fetcher, each reading its own copy of the settings.
   environment =
-    service:
+    service: cache:
     import ../environment.nix
     // {
-      HF_HOME = cacheDir;
-      # Third-party caches stay off the backed-up state.
-      XDG_CACHE_HOME = cacheDir;
-      TIKTOKEN_CACHE_DIR = "${cacheDir}/tiktoken";
       HIVEGENT_CONFIG_FILE = service.configData."config.toml".path;
     }
-    // cfg.environment;
+    // cfg.environment
+    // {
+      HF_HOME = models;
+      HF_XET_CACHE = "${cache}/xet";
+      HF_MODULES_CACHE = "${cache}/modules";
+      DOCLING_CACHE_DIR = "${models}/docling";
+      TIKTOKEN_CACHE_DIR = "${models}/tiktoken";
+      XDG_CACHE_HOME = cache;
+    };
 
-  # The fetcher and the bridge reach the internet through the platform proxy
-  # alone, which their HTTP clients read from the environment, Node's `fetch`
-  # with `NODE_USE_ENV_PROXY`, and which the `direct` hosts bypass.
-  viaPlatform = direct: {
-    HTTP_PROXY = platform.url;
-    HTTPS_PROXY = platform.url;
+  viaProxy = proxy: direct: {
+    HTTP_PROXY = proxy.url;
+    HTTPS_PROXY = proxy.url;
     NO_PROXY = lib.concatStringsSep "," direct;
     NODE_USE_ENV_PROXY = "1";
   };
 
-  # The volume of the backend's models and caches, which the fetcher fills.
-  cache = {
-    kind = "cache";
-    directory = "hivegent";
+  proxy = description: port: hosts: {
+    imports = [ ./smokescreen.nix ];
+    inherit description port;
+    smokescreen = {
+      inherit (cfg.egress) package;
+      allowHosts = egressAcl.globs hosts;
+    };
   };
 in
 {
@@ -121,7 +124,7 @@ in
     };
 
     settings = mkOption {
-      type = tomlFormat.type;
+      inherit (tomlFormat) type;
       default = { };
       example = lib.literalExpression ''
         {
@@ -247,10 +250,10 @@ in
         Addresses and CIDR ranges of the endpoints the operator configured,
         such as `auth.issuer`, an LLM provider's `base_url`, an MCP server, or
         a source, which the backend may reach besides the services of the
-        deployment. A host's backend reaches only loopback and these, while in
+        deployment. A host's backend reaches only 127.0.0.1 and these, while in
         containers its operator proxy reaches public addresses and these
-        private ones. The fetcher, the bridge, and the egress proxy of the web
-        tools never reach them. Required on a host, `[ ]` for loopback alone.
+        private ones. The fetcher and bridge have separate policies.
+        Required on a host, `[ ]` for local services alone.
       '';
     };
 
@@ -314,9 +317,7 @@ in
       type = types.port;
       default = 4751;
       description = ''
-        Port of the platform proxy, which carries the requests of the fetcher
-        and the bridge to the hosts of `fetch.hosts` and `bridge.hosts`
-        alone, and refuses private addresses.
+        Port of the download proxy, which allows only `fetch.hosts`.
       '';
     };
 
@@ -408,6 +409,12 @@ in
     bridge = {
       enable = lib.mkEnableOption "the chat bridge, relaying between Hivegent and chat platforms such as Teams";
 
+      proxyPort = mkOption {
+        type = types.port;
+        default = 4752;
+        description = "Port of the chat proxy, which allows only `bridge.hosts`.";
+      };
+
       package = mkOption {
         type = types.package;
         description = "The bridge, providing `bin/hivegent-bridge`. Defaults to the `bridge` package of the hivegent flake.";
@@ -420,7 +427,7 @@ in
       };
 
       settings = mkOption {
-        type = jsonFormat.type;
+        inherit (jsonFormat) type;
         default = { };
         example = lib.literalExpression ''
           {
@@ -462,7 +469,7 @@ in
         );
         defaultText = lib.literalMD "the hosts of Microsoft's Bot Framework and Entra ID, and that of `settings.oidc.issuer`";
         description = ''
-          Hosts the bridge reaches through the platform proxy, matching their
+          Hosts the bridge reaches through the chat proxy, matching their
           subdomains too, which a chat platform other than Teams extends.
         '';
       };
@@ -472,7 +479,7 @@ in
         default = [ ];
         example = [ "auth.internal" ];
         description = ''
-          Hosts the bridge reaches directly instead of through the platform
+          Hosts the bridge reaches directly instead of through the chat
           proxy, besides the services it depends on, such as an identity
           provider on a private address it may reach.
         '';
@@ -537,18 +544,20 @@ in
             "--port"
             (toString backend.port)
           ];
-          image = "backend";
-          port = cfg.port;
+          inherit (cfg) port;
           # It reads the models the fetcher downloaded and never reaches the hub itself.
-          environment = {
+          environment = environment backend backend.volumes.hivegent-cache.path // {
             HF_HUB_OFFLINE = "1";
             HOME = dataDir;
-          }
-          // environment backend;
+          };
           configData."config.toml" = configToml;
           volumes = {
             hivegent-data.directory = "hivegent";
-            hivegent-cache = cache;
+            hivegent-models.readOnly = true;
+            hivegent-cache = {
+              kind = "cache";
+              directory = "hivegent";
+            };
           };
           workingDirectory = dataDir;
           credentials.files = credentials "hivegent" cfg.credentials;
@@ -581,19 +590,24 @@ in
             (lib.getExe' cfg.finalPackage "hivegent")
             "fetch"
           ];
-          image = "backend";
           type = "oneshot";
           dependsOn.platform = { };
           environment =
-            viaPlatform [ ]
-            // environment cfg.services.fetch
+            environment fetch fetchCache
+            // viaProxy cfg.services.platform [ ]
             // {
-              HOME = cacheDir;
-              HF_TOKEN_PATH = "${cfg.services.fetch.credentials.directory}/hivegent-fetch.HF_TOKEN";
+              HOME = fetchCache;
+              HF_TOKEN_PATH = "${fetch.credentials.directory}/hivegent-fetch.HF_TOKEN";
             };
           configData."config.toml" = configToml;
-          volumes.hivegent-cache = cache;
-          workingDirectory = cacheDir;
+          volumes = {
+            hivegent-models = { };
+            hivegent-fetch-cache = {
+              kind = "cache";
+              directory = "hivegent-fetch";
+            };
+          };
+          workingDirectory = fetchCache;
           credentials.files =
             credentials "hivegent" (lib.filterAttrs (name: _: lib.hasPrefix "PLUGINS__" name) cfg.credentials)
             // lib.optionalAttrs (cfg.hfToken != null) { "hivegent-fetch.HF_TOKEN" = cfg.hfToken; };
@@ -612,32 +626,22 @@ in
           // egressAcl.acl cfg.webUrls;
         };
 
-        # Carries the downloads of the fetcher and the requests of the bridge,
-        # which have no route to the internet of their own.
-        platform = {
-          imports = [ ./smokescreen.nix ];
-          description = "Proxy of the downloads and requests of Hivegent's services";
-          inherit (cfg.platform) port;
-          smokescreen = {
-            inherit (cfg.egress) package;
-            allowHosts = egressAcl.globs (cfg.fetch.hosts ++ lib.optionals cfg.bridge.enable cfg.bridge.hosts);
-          };
-        };
+        platform = proxy "Hivegent download proxy" cfg.platform.port cfg.fetch.hosts;
       };
     }
 
     (lib.mkIf cfg.bridge.enable {
+      services.chat-proxy = proxy "Hivegent chat proxy" cfg.bridge.proxyPort cfg.bridge.hosts;
       services.bridge = {
         description = "Hivegent chat bridge";
         process.argv = [ (lib.getExe cfg.bridge.package) ];
-        image = "bridge";
         port = cfg.bridge.port;
         # The chat platforms are public, and the services it depends on are not proxied.
         environment =
-          viaPlatform (
-            lib.concatMap (name: [ cfg.services.${name}.host ] ++ cfg.services.${name}.container.aliases) (
-              lib.attrNames bridge.dependsOn
-            )
+          viaProxy cfg.services.chat-proxy (
+            lib.concatMap (
+              name: [ cfg.services.${name}.host ] ++ (cfg.services.${name}.container.aliases or [ ])
+            ) (lib.attrNames bridge.dependsOn)
             ++ cfg.bridge.directHosts
           )
           // {
@@ -662,7 +666,7 @@ in
         # It answers through the backend, which may still be booting, so it starts after it without requiring it.
         dependsOn = {
           backend.required = false;
-          platform = { };
+          chat-proxy = { };
         };
         # Must exceed the graceful shutdown window.
         stopTimeout = 15;

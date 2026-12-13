@@ -23,7 +23,7 @@
 }:
 let
   buildSbom = pkgs.callPackage ./sbom { inherit cyclonedx-spec; };
-  project = (lib.importTOML ../backend/pyproject.toml).project;
+  inherit (lib.importTOML ../backend/pyproject.toml) project;
 
   # An ecosystem that vendors its dependencies into a single derivation needs a
   # tool of its own to describe them; bombon merges whatever a package carries

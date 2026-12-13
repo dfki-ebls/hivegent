@@ -9,6 +9,7 @@
   name,
   config,
   pkgs,
+  target,
   ...
 }:
 let
@@ -92,8 +93,6 @@ in
       "--config-file"
       config.configData."config.yaml".path
     ];
-    # Upstream ships the release of the package as a distroless image.
-    image = "ghcr.io/stripe/smokescreen:v${cfg.package.version}";
     internet = true;
     configData = {
       "acl.yaml".format = toString (
@@ -125,5 +124,8 @@ in
       };
     };
     tasksMax = 256;
+  }
+  // lib.optionalAttrs (target == "compose") {
+    image = "ghcr.io/stripe/smokescreen:v${cfg.package.version}";
   };
 }

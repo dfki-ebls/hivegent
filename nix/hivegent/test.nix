@@ -9,7 +9,7 @@
   name = "hivegent";
 
   nodes.machine =
-    { pkgs, ... }:
+    { lib, pkgs, ... }:
     let
       hivegent =
         pkgs.writers.writePython3Bin "hivegent" { libraries = [ pkgs.python3Packages.psycopg ]; }
@@ -31,15 +31,21 @@
             settings = tomllib.loads(
                 pathlib.Path(os.environ["HIVEGENT_CONFIG_FILE"]).read_text()
             )
-            credentials = pathlib.Path(os.environ["CREDENTIALS_DIRECTORY"])
+            models = pathlib.Path(os.environ["HF_HOME"])
+            cache = pathlib.Path(os.environ["XDG_CACHE_HOME"])
 
             if command == "fetch":
                 assert os.environ["HTTPS_PROXY"] == "http://127.0.0.2:4751"
-                pathlib.Path("/var/cache/hivegent/model").write_text("weights")
+                (models / "model").write_text("weights")
+                (cache / "fetch").touch()
                 sys.exit(0)
 
+            credentials = pathlib.Path(os.environ["CREDENTIALS_DIRECTORY"])
             assert (credentials / "hivegent.LLM__API_KEY").read_text() == "secret"
-            assert pathlib.Path("/var/cache/hivegent/model").read_text() == "weights"
+            assert (models / "model").read_text() == "weights"
+            assert os.statvfs(models).f_flag & os.ST_RDONLY
+            assert not (cache / "fetch").exists()
+            (cache / "backend").touch()
             pathlib.Path(settings["data_dir"], "probe").write_text("written")
 
             with psycopg.connect("host=/run/postgresql dbname=hivegent") as db:
@@ -64,6 +70,9 @@
 
       environment.etc."hivegent/llm-api-key".text = "secret";
 
+      # Exercise management before starting the backend and its fetcher.
+      systemd.services.hivegent-backend.wantedBy = lib.mkForce [ ];
+
       services.hivegent = {
         enable = true;
         package = hivegent;
@@ -81,6 +90,10 @@
     };
 
   testScript = ''
+    machine.wait_for_unit("multi-user.target")
+    machine.succeed("test ! -e /var/lib/hivegent-models/model")
+    machine.succeed("hivegent-manage --help")
+    machine.succeed("systemctl start hivegent-backend.service")
     machine.wait_for_unit("hivegent-backend.service")
     machine.wait_until_succeeds("curl -fsS http://localhost/api/v1/health", timeout=120)
 
@@ -92,8 +105,8 @@
 
     # The egress proxy refuses private addresses.
     machine.wait_for_unit("hivegent-egress.service")
-    machine.wait_for_open_port(4750)
-    machine.fail("curl -fsS --proxy http://127.0.0.1:4750 http://10.0.0.1/")
+    machine.wait_for_open_port(4750, addr="127.0.0.4")
+    machine.fail("curl -fsS --proxy http://127.0.0.4:4750 http://10.0.0.1/")
 
     # The fetcher ran through the platform proxy, which refuses hosts outside its list.
     machine.wait_for_unit("hivegent-fetch.service")
@@ -104,8 +117,6 @@
     curl = machine.succeed("which curl").strip()
     unit = f"systemd-run --wait --collect --pipe -p IPAddressDeny=any -p IPAddressAllow=127.0.0.2 {curl} -sS --max-time 5"
     machine.succeed(f"{unit} --proxy http://127.0.0.2:4751 http://example.com/")
-    machine.fail(f"{unit} http://127.0.0.1:4750/")
-
-    machine.succeed("hivegent-manage --help")
+    machine.fail(f"{unit} http://127.0.0.4:4750/")
   '';
 }

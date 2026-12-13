@@ -12,7 +12,37 @@
 }:
 let
   inherit (lib) mkOption types;
+  inherit (import ../deploy/types.nix lib "systemd") extendServices;
   cfg = config.services.hivegent;
+  dataDir = cfg.settings.data_dir;
+
+  networkOptions = {
+    loopback = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Whether a systemd unit reaches the loopback addresses of its host.";
+    };
+
+    hostResolver = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Whether a systemd unit uses the host resolver beyond /etc/hosts.";
+    };
+
+    allowedAddresses = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "10.0.0.5" ];
+      description = "Addresses and CIDR ranges a systemd unit reaches besides loopback, such as the proxy it depends on or private ones.";
+    };
+
+    deniedAddresses = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "192.0.2.10" ];
+      description = "Addresses and CIDR ranges a systemd unit never reaches, although they are public.";
+    };
+  };
 
   # The options a host has beyond the deployment, and how they shape its services.
   host =
@@ -28,11 +58,28 @@ let
         // lib.optionalAttrs hivegent.cuda { enableCuda = true; }
         // lib.optionalAttrs (hivegent.plugins != [ ]) { inherit (hivegent) plugins; };
 
-      dataDir = hivegent.settings.data_dir;
+      inherit (hivegent.services)
+        backend
+        bridge
+        fetch
+        platform
+        ;
+      egressAddresses = lib.optional hivegent.egress.enable hivegent.services.egress.host;
+
+      cacheEnvironment =
+        cache:
+        lib.optionalAttrs hivegent.torchCompile {
+          TORCHINDUCTOR_CACHE_DIR = "${cache}/inductor";
+        }
+        // lib.optionalAttrs hivegent.cuda {
+          CUDA_CACHE_PATH = "${cache}/cuda";
+          PYTORCH_ALLOC_CONF = "expandable_segments:True";
+        };
     in
     {
       options = {
         enable = lib.mkEnableOption "Hivegent";
+        services = extendServices networkOptions;
 
         torchCompile = mkOption {
           type = types.bool;
@@ -127,7 +174,7 @@ let
               Addresses and CIDR ranges the bridge reaches directly, such as
               its identity provider, which `bridge.directHosts` then names, or a
               PostgreSQL on a private network. It reaches every other endpoint
-              through the platform proxy alone, so the backend's own,
+              through the chat proxy alone, so the backend's own,
               `services.hivegent.allowedAddresses`, stay out of its reach.
             '';
           };
@@ -150,76 +197,53 @@ let
             lib.mkDefault "${hivegent.web.docsPath}/"
           );
 
-          environment =
-            lib.optionalAttrs hivegent.torchCompile {
-              TORCHINDUCTOR_CACHE_DIR = "/var/cache/hivegent/inductor";
-            }
-            // lib.optionalAttrs hivegent.cuda {
-              CUDA_CACHE_PATH = "/var/cache/hivegent/cuda";
-              # Grows and returns the memory of every worker in place of fixed
-              # blocks, so the workers sharing the GPU each keep less than their peak.
-              PYTORCH_ALLOC_CONF = "expandable_segments:True";
+          services = {
+            backend = {
+              environment = cacheEnvironment backend.volumes.hivegent-cache.path;
+              loopback = false;
+              # A forgotten entry would silently cut the backend off its endpoints.
+              allowedAddresses =
+                assert lib.assertMsg options.allowedAddresses.isDefined
+                  "services.hivegent.allowedAddresses must be set, [ ] for local services alone.";
+                [ backend.host ] ++ egressAddresses ++ hivegent.allowedAddresses;
+              deniedAddresses = [
+                platform.host
+              ]
+              ++ lib.optional hivegent.bridge.enable hivegent.services.chat-proxy.host;
             };
 
-          services.backend = {
-            user = "hivegent";
-            path = hivegent.mcpPackages;
-            inherit (hivegent) environmentFile;
-            # A forgotten entry would silently cut the backend off its endpoints.
-            allowedAddresses =
-              assert lib.assertMsg options.allowedAddresses.isDefined
-                "services.hivegent.allowedAddresses must be set, [ ] for loopback alone.";
-              hivegent.allowedAddresses;
-            credentials.imports = [ "hivegent.*" ];
-            # A data directory of its own is the only other path it writes.
-            binds = lib.optionalAttrs (dataDir != hivegent.services.backend.volumes.hivegent-data.path) {
-              ${dataDir} = { };
+            # The proxy of the model's requests never reaches an operator endpoint.
+            egress = lib.mkIf hivegent.egress.enable {
+              bind = "127.0.0.4";
+              deniedAddresses = hivegent.allowedAddresses;
             };
-          };
 
-          # The fetcher reaches the platform proxy alone, which listens on a
-          # loopback address of its own, so the rest of loopback stays out of reach.
-          services.platform.bind = "127.0.0.2";
-          services.fetch = {
-            # Share the model cache with the backend.
-            user = hivegent.services.backend.user;
-            credentials.imports = [
-              "hivegent.PLUGINS__*"
-              "hivegent-fetch.HF_TOKEN"
-            ];
-            loopback = false;
-            allowedAddresses = [ hivegent.services.platform.host ];
-          };
-
-          # The proxy of the model's requests never reaches an operator endpoint.
-          services.egress = lib.mkIf hivegent.egress.enable {
-            deniedAddresses = hivegent.allowedAddresses;
+            platform.bind = "127.0.0.2";
+            fetch = {
+              environment = cacheEnvironment fetch.volumes.hivegent-fetch-cache.path;
+              loopback = false;
+              allowedAddresses = [ platform.host ];
+            };
           };
         }
 
-        # Only the NVIDIA devices and driver are let into the sandbox.
-        (lib.mkIf hivegent.cuda {
-          services = lib.genAttrs [ "backend" "fetch" ] (_: {
-            devices = [
-              "char-nvidiactl"
-              "char-nvidia-caps"
-              "char-nvidia-frontend"
-              "char-nvidia-uvm"
-            ];
-            binds."/run/opengl-driver".readOnly = true;
-          });
-        })
-
         (lib.mkIf hivegent.postgresql.createLocally {
           settings.db.url = lib.mkDefault "postgresql+psycopg://hivegent@/hivegent?host=/run/postgresql";
-          services.backend.binds."/run/postgresql" = { };
         })
 
         (lib.mkIf hivegent.bridge.enable {
+          services.chat-proxy.bind = "127.0.0.3";
           services.bridge = {
-            inherit (hivegent.bridge) environmentFile allowedAddresses;
-            credentials.imports = [ "hivegent-bridge.*" ];
-            binds = lib.optionalAttrs hivegent.postgresql.createLocally { "/run/postgresql" = { }; };
+            loopback = false;
+            allowedAddresses = lib.unique (
+              [
+                bridge.host
+                backend.host
+                hivegent.services.chat-proxy.host
+              ]
+              ++ hivegent.bridge.allowedAddresses
+            );
+            deniedAddresses = [ platform.host ] ++ egressAddresses;
           };
         })
       ];
@@ -332,10 +356,75 @@ in
         systemd.services = units.services;
       }
 
+      {
+        users.groups.hivegent-models = { };
+
+        # A stable owner keeps the model tree outside systemd's private dynamic-user directories.
+        users.users.hivegent-fetch = {
+          isSystemUser = true;
+          group = "hivegent-models";
+        };
+
+        # Management commands can run before the first download.
+        systemd.tmpfiles.settings.hivegent.${cfg.services.backend.volumes.hivegent-models.path}.d = {
+          user = "hivegent-fetch";
+          group = "hivegent-models";
+          mode = "0750";
+        };
+
+        systemd.services = {
+          hivegent-backend = {
+            path = cfg.mcpPackages;
+            serviceConfig = {
+              User = "hivegent";
+              SupplementaryGroups = [ "hivegent-models" ];
+              ImportCredential = [ "hivegent.*" ];
+              EnvironmentFile = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
+              BindPaths = lib.optional (dataDir != cfg.services.backend.volumes.hivegent-data.path) dataDir;
+            };
+          };
+
+          hivegent-bridge = lib.mkIf cfg.bridge.enable {
+            serviceConfig = {
+              ImportCredential = [ "hivegent-bridge.*" ];
+              EnvironmentFile = lib.optional (cfg.bridge.environmentFile != null) cfg.bridge.environmentFile;
+            };
+          };
+
+          hivegent-fetch.serviceConfig = {
+            ImportCredential = [
+              "hivegent.PLUGINS__*"
+              "hivegent-fetch.HF_TOKEN"
+            ];
+            DynamicUser = lib.mkForce false;
+            UMask = lib.mkForce "0027";
+            StateDirectoryMode = "0750";
+            CacheDirectoryMode = "0700";
+          };
+        };
+      }
+
+      (lib.mkIf cfg.cuda {
+        systemd.services = lib.genAttrs [ "hivegent-backend" "hivegent-fetch" ] (_: {
+          serviceConfig = {
+            PrivateDevices = lib.mkForce false;
+            DevicePolicy = "closed";
+            DeviceAllow = [
+              "char-nvidiactl"
+              "char-nvidia-caps"
+              "char-nvidia-frontend"
+              "char-nvidia-uvm"
+            ];
+            BindReadOnlyPaths = [ "/run/opengl-driver" ];
+          };
+        });
+      })
+
       (lib.mkIf cfg.postgresql.createLocally {
         # The bridge keeps its chat state in the same PostgreSQL.
         systemd.services =
           lib.genAttrs ([ "hivegent-backend" ] ++ lib.optional cfg.bridge.enable "hivegent-bridge") (_: {
+            serviceConfig.BindPaths = lib.mkBefore [ "/run/postgresql" ];
             after = [ "postgresql.target" ];
             requires = [ "postgresql.target" ];
           })

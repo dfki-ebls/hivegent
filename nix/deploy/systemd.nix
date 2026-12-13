@@ -4,8 +4,7 @@
 # files resolving names, so it sees no other part of the host, and sandboxed
 # alike, so a service gains only what the options of the schema grant.
 #
-# A service runs as a dynamic user, so the services sharing a volume share
-# its `user`. It reaches loopback and its `allowedAddresses`, such as the
+# A service reaches its `allowedAddresses`, such as the
 # address of its proxy, which `check` refuses to build when malformed or
 # matching every address, since systemd drops such an entry silently.
 # Only a service with `internet`, a proxy, reaches public addresses too, and
@@ -77,23 +76,24 @@ let
   # glibc and Go read these to resolve names and the local time, and NixOS
   # resolves users, dynamic ones included, through nscd alone, whose socket
   # glibc finds under /var/run, a link the confined root lacks.
-  hostFiles = map (path: "-${path}") [
-    "/etc/hosts"
-    "/etc/localtime"
-    "/etc/nsswitch.conf"
-    "/etc/resolv.conf"
-    "/run/nscd:/var/run/nscd"
-  ];
+  hostFiles =
+    service:
+    [
+      "-/etc/hosts"
+      "-/etc/localtime"
+    ]
+    ++ (
+      if service.hostResolver then
+        [
+          "-/etc/nsswitch.conf"
+          "-/etc/resolv.conf"
+          "-/run/nscd:/var/run/nscd"
+        ]
+      else
+        [ "${pkgs.writeText "nsswitch.conf" "hosts: files\n"}:/etc/nsswitch.conf" ]
+    );
 
   unitsOf = map (dep: "${prefix}${dep}.service");
-  volumesOf =
-    kind: service:
-    lib.mapAttrsToList (_: volume: volume.directory) (
-      lib.filterAttrs (_: volume: volume.kind == kind) service.volumes
-    );
-  bindsOf =
-    readOnly: service:
-    lib.attrNames (lib.filterAttrs (_: bind: bind.readOnly == readOnly) service.binds);
 
   unit =
     name: service:
@@ -102,9 +102,12 @@ let
         lib.filter (dep: services ? ${dep}) (lib.attrNames service.dependsOn)
       );
       online = lib.optional service.internet "network-online.target";
+      volumes = lib.partition (volume: volume.readOnly) (lib.attrValues service.volumes);
+      directories =
+        kind: lib.catAttrs "directory" (lib.filter (volume: volume.kind == kind) volumes.wrong);
     in
     {
-      inherit (service) description path;
+      inherit (service) description;
       wantedBy = lib.optional (service.type == "daemon") "multi-user.target";
       wants = unitsOf dependencies.wrong ++ online;
       requires = unitsOf dependencies.right;
@@ -130,73 +133,66 @@ let
         StartLimitBurst = 5;
       };
 
-      serviceConfig =
-        hardening
-        // {
-          Type = if service.type == "daemon" then "exec" else "oneshot";
-          RemainAfterExit = service.type == "oneshot";
-          ExecStart = utils.escapeSystemdExecArgs service.process.argv;
-          Restart = service.restart;
-          RestartSec = 5;
-          RestartSteps = 5;
-          RestartMaxDelaySec = 60;
-          TimeoutStopSec = service.stopTimeout;
-          TasksMax = service.tasksMax;
-          WorkingDirectory = lib.mkIf (service.workingDirectory != null) service.workingDirectory;
-          EnvironmentFile = lib.optional (service.environmentFile != null) service.environmentFile;
+      serviceConfig = hardening // {
+        Type = if service.type == "daemon" then "exec" else "oneshot";
+        RemainAfterExit = service.type == "oneshot";
+        ExecStart = utils.escapeSystemdExecArgs service.process.argv;
+        Restart = service.restart;
+        RestartSec = 5;
+        RestartSteps = 5;
+        RestartMaxDelaySec = 60;
+        TimeoutStopSec = service.stopTimeout;
+        TasksMax = service.tasksMax;
+        WorkingDirectory = lib.mkIf (service.workingDirectory != null) service.workingDirectory;
 
-          LoadCredential = lib.mapAttrsToList (
-            credential: path: "${credential}:${path}"
-          ) service.credentials.files;
-          ImportCredential = service.credentials.imports;
+        LoadCredential = lib.mapAttrsToList (
+          credential: path: "${credential}:${path}"
+        ) service.credentials.files;
 
-          DynamicUser = true;
-          User = if service.user == null then "${prefix}${name}" else service.user;
-          StateDirectory = volumesOf "state" service;
-          CacheDirectory = volumesOf "cache" service;
-          RuntimeDirectory = volumesOf "runtime" service;
-          ReadOnlyPaths = lib.mapAttrsToList (_: volume: volume.path) (
-            lib.filterAttrs (_: volume: volume.readOnly) service.volumes
-          );
-          BindPaths = bindsOf false service;
-          BindReadOnlyPaths = hostFiles ++ bindsOf true service;
+        DynamicUser = true;
+        User = lib.mkDefault "${prefix}${name}";
+        StateDirectory = directories "state";
+        CacheDirectory = directories "cache";
+        RuntimeDirectory = directories "runtime";
+        # Only the writer manages directory ownership.
+        BindReadOnlyPaths = hostFiles service ++ lib.catAttrs "path" volumes.right;
 
-          SocketBindAllow = lib.optional (service.port != null) "tcp:${toString service.port}";
-          # Loopback as a whole, since systemd filters addresses and not ports.
-          IPAddressAllow = lib.optional service.loopback "localhost" ++ service.allowedAddresses;
-          IPAddressDeny =
-            if service.internet then
-              reservedAddresses ++ lib.optional (!service.loopback) "localhost" ++ service.deniedAddresses
-            else
-              "any";
-        }
-        // lib.optionalAttrs (service.devices != [ ]) {
-          PrivateDevices = false;
-          DevicePolicy = "closed";
-          DeviceAllow = service.devices;
-        };
+        SocketBindAllow = lib.optional (service.port != null) "tcp:${toString service.port}";
+        IPAddressAllow = lib.optional service.loopback "localhost" ++ service.allowedAddresses;
+        IPAddressDeny =
+          if service.internet then
+            reservedAddresses ++ lib.optional (!service.loopback) "localhost" ++ service.deniedAddresses
+          else
+            "any";
+      };
     };
 
-  addresses = lib.unique (
-    lib.concatMap (service: service.allowedAddresses ++ service.deniedAddresses) (
-      lib.attrValues services
-    )
-  );
+  addresses = lib.mapAttrs (_: service: {
+    inherit (service) allowedAddresses deniedAddresses;
+  }) services;
 in
 {
   services = lib.mapAttrs' (
     name: service: lib.nameValuePair "${prefix}${name}" (unit name service)
   ) services;
 
-  check = pkgs.runCommand "${prefix}addresses" { nativeBuildInputs = [ pkgs.ipcalc ]; } ''
-    for address in ${lib.escapeShellArgs addresses}; do
-      ipcalc -c "$address"
+  check = pkgs.runCommand "${prefix}addresses" { policies = lib.toJSON addresses; } ''
+    ${pkgs.python3.interpreter} - <<'PY'
+    import json
+    import os
+    from ipaddress import ip_network
 
-      if [ "$(ipcalc -p --format=value "$address")" = 0 ]; then
-        echo "$address matches every address" >&2
-        exit 1
-      fi
-    done
+    for service, policy in json.loads(os.environ["policies"]).items():
+        allowed = [ip_network(ip, strict=False) for ip in policy["allowedAddresses"]]
+        denied = [ip_network(ip, strict=False) for ip in policy["deniedAddresses"]]
+
+        if any(network.prefixlen == 0 for network in allowed + denied):
+            raise ValueError(f"{service} lists a catch-all address range")
+
+        for network in allowed:
+            if any(network.overlaps(other) for other in denied):
+                raise ValueError(f"{service} allows {network} despite an excluded address")
+    PY
 
     touch $out
   '';

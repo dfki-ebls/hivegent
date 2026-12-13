@@ -32,14 +32,19 @@ Das PostgreSQL-18-Image von `db` legt seinen Cluster in `/var/lib/postgresql/18/
 Lesen Sie vor der Umstellung das `PGDATA` des laufenden alten Containers (`docker compose exec postgresql printenv PGDATA`) und den Mount dahinter (`docker inspect`) aus, sichern Sie dann den alten Container (`pg_dumpall`) und spielen Sie die Sicherung in das neue `db` ein, und behalten Sie das alte Volume, bis die Wiederherstellung geprüft ist: Die Rolle `hivegent`, die Erweiterung `vector` und die Zeilenzahlen Ihrer Tabellen stimmen überein.
 Kopieren Sie das alte Volume `rauthy-data` in das neue `auth-data` und führen Sie den Schlüsselbund von Rauthy fort: Tragen Sie seine `ENC_KEYS` und `ENC_KEY_ACTIVE` unverändert in `secrets/auth.env` ein, zusammen mit den übrigen Geheimnissen seiner Umgebung, da Rauthy seine Daten mit frischen nicht lesen kann, die die [Einrichtung](setup.md#schnellstart) nur für einen neuen Stack erzeugt.
 Rotieren Sie die Schlüssel, sobald es läuft, nach dem Verfahren von Rauthy: Fügen Sie `ENC_KEYS` einen neuen Schlüssel hinzu, machen Sie ihn zu `ENC_KEY_ACTIVE`, und entfernen Sie den alten erst, nachdem Rauthy seine Daten mit dem neuen neu verschlüsselt hat.
-Die Modelle liegen nun im neuen Volume `hivegent-cache`, daher lädt der erste Start sie erneut herunter, und das Verzeichnis `huggingface` des Daten-Volumes kann entfallen.
-Die Images haben keine Shell und laufen als nobody, daher fehlt ihnen `hivegent-manage`, und `reset`, `reindex` und `migrate` laufen in einem einmaligen Container bei gestopptem Backend, wie [Gruppen und Rollen](setup.md#gruppen-und-rollen) zeigt.
+Befüllen Sie `hivegent-models` unter `/var/lib/hivegent-models` beim ersten Start neu.
+Das Backend bindet es schreibgeschützt ein und nutzt `hivegent-cache` allein.
+Der Container `fetch` nutzt nun die UID 65533 und `hivegent-fetch-cache`, passen Sie die Leserechte für die Zugangsdaten der Downloads entsprechend an.
+Die Images haben keine Shell und laufen ohne besondere Rechte, daher fehlt ihnen `hivegent-manage`, und `reset`, `reindex` und `migrate` laufen in einem einmaligen Container bei gestopptem Backend, wie [Gruppen und Rollen](setup.md#gruppen-und-rollen) zeigt.
 
-Das Backend hat keine Route mehr nach außen.
+Das Compose-Backend hat standardmäßig auch bei SQL-Integrationen keine direkte Route nach außen.
+Nutzen Sie für Datenbanken ein privates Netzwerk.
+Aktivieren Sie `directDatabases` nur mit unabhängigen Regeln für ausgehende Verbindungen, da die Option uneingeschränkten Zugriff gewährt.
 Web-Tools laufen über `egress`, und alles, was der Betreiber konfiguriert hat, etwa Aussteller, LLM-Anbieter, MCP-Server, Quellen und Suchdienst, läuft über den neuen Proxy `operator`, gesetzt als `security.operator_proxy_url`.
 Seine ACL erlaubt die Hosts dieser Einstellungen (`operator.hosts`) und die privaten Bereiche aus `allowedAddresses`, ergänzen Sie also einen Host, den nur das Discovery-Dokument des Ausstellers nennt, etwa den seiner Schlüssel, und die Bereiche jedes privaten Endpunkts.
 
-Unter NixOS ist jede Unit nun eingesperrt, läuft als dynamischer Benutzer und sieht nur ihre Closure, ihre Volumes, ihre Credentials und die Dateien zur Namensauflösung.
+Unter NixOS läuft der Download-Dienst als `hivegent-fetch` und das Backend liest die Modelle über die Gruppe `hivegent-models`.
+Beim ersten Start werden die Modelle automatisch nach `/var/lib/hivegent-models` heruntergeladen, das das Backend schreibgeschützt einbindet.
 Ein Pfad außerhalb des Nix-Stores, den das Backend liest, etwa ein `skills.dir`, braucht `systemd.services.hivegent-backend.serviceConfig.BindReadOnlyPaths`, während ein eigenes `settings.data_dir` eingebunden wird.
 `hivegent-manage` funktioniert dort weiterhin.
 
@@ -145,8 +150,10 @@ Das NixOS-Modul und der Stapel betreiben den Egress-Proxy, solange ihr `webUrls`
 `security.egress_proxy_url` hat keinen Standardwert mehr, und das Backend startet nicht, wenn `security.web_urls` ohne sie einen Host erlaubt.
 `services.hivegent.searxng.createLocally` entfällt, daher setzt ein Host `tools.search_url` und das Format `json` von SearXNG selbst.
 `services.hivegent.environmentFile` und `services.hivegent.bridge.environmentFile` nehmen nur einen Pfad außerhalb des Nix-Stores, als Zeichenkette wie `"/run/secrets/hivegent.env"`.
-`services.hivegent.allowedAddresses` ist erforderlich, `[ ]` für Loopback allein, und nimmt nur IP-Adressen oder CIDR-Bereiche, die `hivegent-fetch`, `hivegent-bridge` und `hivegent-egress` verwehrt bleiben.
-`hivegent-fetch` erreicht keine Loopback-, Link-Local- oder privaten Adressen mehr und `hivegent-bridge` keine Link-Local- oder privaten, sofern `services.hivegent.bridge.allowedAddresses` sie nicht aufführt.
+`services.hivegent.allowedAddresses` ist erforderlich, verwenden Sie `[ ]` für lokale Dienste allein.
+Das Backend erreicht `127.0.0.1`, die aufgeführten Adressen und den optionalen Web-Proxy auf `127.0.0.4`.
+Modelldownloads laufen über `hivegent-platform` auf `127.0.0.2`, die Bridge nutzt `hivegent-chat-proxy` auf `127.0.0.3`.
+Tragen Sie private Endpunkte der Bridge in `services.hivegent.bridge.allowedAddresses` ein.
 `host.http_client()` eines Plugins ist nun der Web-Client, der über den Egress-Proxy nur die öffentlichen Hosts erreicht, die `security.web_urls` erlaubt.
 
 ## Teams-Bridge

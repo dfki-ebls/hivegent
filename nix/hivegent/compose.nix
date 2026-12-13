@@ -98,15 +98,14 @@ in
 
     directDatabases = mkOption {
       type = types.bool;
-      default = (settings.databases or { }) != { };
-      defaultText = lib.literalMD "whether `settings` names SQL integrations";
+      default = false;
       description = ''
         Whether the backend gets a bridge of its own reaching whatever the
         Docker host reaches, private networks included, since a connection to
         a PostgreSQL server outside the stack, its own or that of an
         integration, is no HTTP request the operator proxy could carry.
-        Set it for an external `DB__URL`, which the settings never show, and
-        it follows SQL integrations on its own.
+        Set it explicitly for external databases only with an independent
+        network policy limiting the backend to those destinations.
         The bridge ends the backend's confinement to the operator proxy.
       '';
     };
@@ -134,7 +133,13 @@ in
     };
 
     services = {
+      fetch = {
+        image = "backend";
+        container.user = "65533:65533";
+      };
+      bridge = lib.mkIf cfg.bridge.enable { image = "bridge"; };
       backend = {
+        image = "backend";
         dependsOn.operator = { };
         internet = cfg.directDatabases;
       };

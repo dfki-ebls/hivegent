@@ -46,11 +46,14 @@ in
           inherit (service) port;
           # The program as linked into the root, so a variant of other contents runs its own.
           entrypoint = "/bin/${baseNameOf (lib.head service.process.argv)}";
-          directories = lib.unique (
-            lib.concatMap (other: lib.mapAttrsToList (_: volume: volume.path) other.volumes) (
-              lib.filter (other: other.image == name) (lib.attrValues services)
+          directories = lib.concatMapAttrs (
+            _: other:
+            lib.optionalAttrs (other.image == name) (
+              lib.mapAttrs' (_: volume: lib.nameValuePair volume.path other.container.user) (
+                lib.filterAttrs (_: volume: !volume.readOnly) other.volumes
+              )
             )
-          );
+          ) services;
         }).overrideAttrs
           (
             # Attached here, so an `override` of the image describes what it contains.

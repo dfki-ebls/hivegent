@@ -32,14 +32,19 @@ The PostgreSQL 18 image of `db` keeps its cluster in `/var/lib/postgresql/18/doc
 Before the cutover, read the `PGDATA` of the running old container (`docker compose exec postgresql printenv PGDATA`) and the mount that backs it (`docker inspect`), then dump from the old container (`pg_dumpall`) and restore into the new `db`, and keep the old volume until the restore is verified: the `hivegent` role, the `vector` extension, and the row counts of your tables match.
 Copy the old volume `rauthy-data` into the new `auth-data` and carry the keyring of Rauthy forward: put its `ENC_KEYS` and `ENC_KEY_ACTIVE` into `secrets/auth.env` unchanged, together with the other secrets of its environment, since Rauthy cannot read its data with fresh ones, which the [Setup](setup.md#quick-start) generates for a new stack only.
 Rotate the keys once it runs, by the procedure of Rauthy: add a new key to `ENC_KEYS`, make it `ENC_KEY_ACTIVE`, and drop the old one only after Rauthy has re-encrypted its data with the new one.
-The models now live in the new volume `hivegent-cache`, so the first start downloads them again, and the `huggingface` directory of the data volume can go.
-The images have no shell and run as nobody, so `hivegent-manage` is gone from them, and `reset`, `reindex`, and `migrate` run in a one-off container with the backend stopped, as [Groups and roles](setup.md#groups-and-roles) shows.
+Repopulate `hivegent-models` at `/var/lib/hivegent-models` on first start.
+The backend mounts it read-only and keeps `hivegent-cache` private.
+The `fetch` container now uses uid 65533 and `hivegent-fetch-cache`, so update access to download credentials accordingly.
+The images have no shell and run unprivileged, so `hivegent-manage` is gone from them, and `reset`, `reindex`, and `migrate` run in a one-off container with the backend stopped, as [Groups and roles](setup.md#groups-and-roles) shows.
 
-The backend has no route outside anymore.
+The Compose backend has no direct route outside by default, even with SQL integrations.
+Use a private network for databases.
+Only enable `directDatabases` with independent outbound controls, since it grants unrestricted connectivity.
 Web tools go through `egress`, and everything the operator configured, such as the issuer, LLM providers, MCP servers, sources, and the search service, goes through the new `operator` proxy, set as `security.operator_proxy_url`.
 Its ACL allows the hosts of those settings (`operator.hosts`) and the private ranges of `allowedAddresses`, so add a host that only the issuer's discovery document names, such as that of its keys, and the ranges of every private endpoint.
 
-On NixOS, every unit is now confined, runs as a dynamic user, and sees only its closure, its volumes, its credentials, and the files resolving names.
+On NixOS, the downloader runs as `hivegent-fetch` and the backend reads models through the group `hivegent-models`.
+The first start automatically downloads models to `/var/lib/hivegent-models`, which the backend mounts read-only.
 A path outside the Nix store that the backend reads, such as a `skills.dir`, needs `systemd.services.hivegent-backend.serviceConfig.BindReadOnlyPaths`, while a custom `settings.data_dir` is bind mounted.
 `hivegent-manage` keeps working there.
 
@@ -145,8 +150,10 @@ The NixOS module and the stack run the egress proxy while their `webUrls` allows
 `security.egress_proxy_url` has no default anymore, and the backend refuses to start when `security.web_urls` allows a host without it.
 `services.hivegent.searxng.createLocally` is removed, so a host sets `tools.search_url` and SearXNG's `json` format itself.
 `services.hivegent.environmentFile` and `services.hivegent.bridge.environmentFile` take only a path outside the Nix store, as a string such as `"/run/secrets/hivegent.env"`.
-`services.hivegent.allowedAddresses` is required, `[ ]` for loopback alone, and takes only IP addresses or CIDR ranges, which `hivegent-fetch`, `hivegent-bridge`, and `hivegent-egress` are denied.
-`hivegent-fetch` no longer reaches loopback, link-local, or private addresses, and `hivegent-bridge` no link-local or private ones unless `services.hivegent.bridge.allowedAddresses` lists them.
+`services.hivegent.allowedAddresses` is required, use `[ ]` for local services alone.
+The backend reaches `127.0.0.1`, the listed addresses and the optional web proxy at `127.0.0.4`.
+Model downloads use `hivegent-platform` at `127.0.0.2`, the bridge uses `hivegent-chat-proxy` at `127.0.0.3`.
+List private bridge endpoints in `services.hivegent.bridge.allowedAddresses`.
 
 ## Teams bridge
 

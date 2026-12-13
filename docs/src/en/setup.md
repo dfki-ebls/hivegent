@@ -1,7 +1,7 @@
 # Setup
 
 Hivegent ships as the container images `ghcr.io/dfki-ebls/hivegent/backend`, `ghcr.io/dfki-ebls/hivegent/web` (Caddy with the app and this handbook), and `ghcr.io/dfki-ebls/hivegent/bridge` (the optional chat bridge), next to the upstream `ghcr.io/stripe/smokescreen` for the egress proxies.
-They have no shell, run as nobody, and are tagged with the version, `latest`, and the git commit.
+Hivegent images have no shell, run unprivileged, and are tagged with the version, `latest`, and the git commit.
 A typical deployment runs these services with Docker Compose, plus PostgreSQL and an OIDC identity provider.
 The flake of the repository builds `compose.yaml`, a ready-to-run example with Rauthy.
 
@@ -41,7 +41,7 @@ The flake of the repository builds `compose.yaml`, a ready-to-run example with R
    ```
 
    `secrets/db.env`, `auth.env`, and `search.env` hold the passwords and keys of PostgreSQL, Rauthy, and SearXNG, which Compose passes to their containers alone, and `secrets/hivegent.DB__URL` the database URL with the password of the role `hivegent`.
-   The containers run as uid 65534, which must read the file while nobody else may, so it is owned by 65534 with mode `0400`.
+   Only the backend needs that file, so it belongs to its uid 65534 with mode `0400`.
    Rootless Podman maps that uid into a range of your own, so change the owner with `podman unshare chown 65534:65534 secrets/hivegent.DB__URL` there.
    Rootless Docker maps it the same way, so change the owner from inside a container there, such as with `docker run --rm -v "$PWD/secrets:/secrets" busybox chown 65534:65534 /secrets/hivegent.DB__URL`.
 
@@ -55,20 +55,27 @@ The flake of the repository builds `compose.yaml`, a ready-to-run example with R
 The backend and the model fetcher read `/etc/config.toml`, the Compose config `config.toml`, and `HIVEGENT_*` environment variables, which win.
 Nested keys use a double underscore, so `[llm] default` becomes `HIVEGENT_LLM__DEFAULT`.
 Mount secrets such as API keys as files `hivegent.<NAME>` for the variable `HIVEGENT_<NAME>` under `/run/secrets`, for example `hivegent.LLM__PROVIDERS__LOCAL__API_KEY` with Compose `secrets`.
-Each file must be readable by uid 65534, the user of the containers, and by nobody else, as the quick start sets up `secrets/hivegent.DB__URL`.
+Give only the service using a secret read access to it, uid 65534 for the backend and 65533 for `fetch`.
+Plugin secrets used by both need read access for both users.
 The database URL holds a password, so it is such a secret as well, `hivegent.DB__URL`, and never part of the configuration files, since `config.toml` reaches the `fetch` container, which reaches the internet.
 
-The stack runs `web` (the app and this handbook, port 8080), `backend`, the one-shot `fetch` that downloads models, and the proxies `egress` for `web_fetch`, which runs only while `security.web_urls` allows a host, `operator` for the endpoints you configured, and `platform` for the downloads of `fetch` and the requests of the bridge, besides the example's `db` (PostgreSQL), `auth` (Rauthy), and `search` (SearXNG).
-Every container runs as an unprivileged user, nobody unless an upstream image owns its data under another, with a read-only root, no capabilities, and no new privileges.
-Every service shares a network of its own with each service it depends on, and only the proxies `egress`, `operator`, and `platform` reach the internet, while the example publishes only `web` and `auth`, whose network `ingress` is not internal either, since Docker publishes no port of an internal network.
-Each joins a plain bridge of its own, `<service>.internet`, that also reaches the private networks of the Docker host, which the proxies refuse on their own, and no service reaches another through it.
-`fetch` and the bridge reach the internet through `platform` alone, which allows the hosts of `fetch.hosts` and `bridge.hosts`, and `search` through `egress`, as the proxy variables and `outgoing.proxies` of their configuration say.
+The example runs `web` (the app and this handbook, port 8080), `backend`, the one-shot model downloader `fetch`, `db` (PostgreSQL), `auth` (Rauthy), `search` (SearXNG) and their proxies.
+Each container runs unprivileged with a read-only root, no capabilities and no new privileges.
+Each pair of services that communicates shares a private network.
+The backend waits for `fetch` without sharing a network with it.
+Each proxy has its own outbound bridge, `<service>.internet`, and filters destinations.
+`operator` handles configured endpoints, `egress` handles web tools and search, and `platform` allows downloads from `fetch.hosts`.
+Enabling the chat bridge adds a separate `chat-proxy` for `bridge.hosts`.
+Docker also gives `web` and `auth` outbound connectivity through `ingress` to publish their ports.
 A service that depends on nothing and has no bridge gets no network at all.
 Service names are joined by hyphens and may hold hyphens and dots, so the evaluation fails if two different networks would get one name, such as the pair `foo` and `x.internet` with the bridge of `foo-x`, and the fix is to rename a service.
 Every dependency pair and every bridge is one Docker network, and Docker draws each from its default address pools, which hold about 30 networks, so a stack with many services or dependencies needs larger `default-address-pools` in the daemon configuration.
-A direct connection to a PostgreSQL server outside the stack, such as an external `DB__URL` or a SQL integration in `databases`, is no HTTP request the `operator` proxy could carry, so the Nix stack gives the backend a bridge of its own, `backend.internet`, only when `databases` names an integration or `directDatabases = true` is set.
-That reduces the isolation: the backend then reaches whatever the Docker host reaches, private networks included, and no longer only the endpoints of the `operator` proxy, so confine the database servers by their own firewalls.
-The data lives in the volume `hivegent-data` at `/var/lib/hivegent`, models and caches in `hivegent-cache` at `/var/cache/hivegent`.
+For SQL integrations, prefer a private network to the database.
+Only `directDatabases = true` adds `backend.internet`, giving the backend unrestricted outbound connectivity including private networks.
+Use it only with independent network rules limiting the backend to the required destinations.
+Data lives in `hivegent-data` at `/var/lib/hivegent`.
+The backend mounts `hivegent-models` at `/var/lib/hivegent-models` read-only and writes its own `hivegent-cache` at `/var/cache/hivegent`.
+Only `fetch` writes the model volume and uses `hivegent-fetch-cache` at `/var/cache/hivegent-fetch`.
 The images carry only their program, so `compose.yaml` spells out how each service runs, such as its command, environment, healthcheck, and the Caddyfile of `web`.
 Edit your copy of `compose.yaml`, or generate your own file from Nix by adding a module of yours to `deploy.stacks` in `nix/default.nix`, on top of the stack modules of `deploy.base`.
 
@@ -399,19 +406,26 @@ Operator-configured URLs such as a provider's `base_url` connect directly, or th
 The proxy also enforces its own ACL, refusing every host while it allows none, and the backend refuses to start when `security.web_urls` allows a host without an `egress_proxy_url`, unset by default.
 The NixOS module and the stack run the proxy, as `hivegent-egress` and `egress`, while their `webUrls.allowHosts` allows a host, and set `security.web_urls` and the ACL of the proxy from it, which the example stack sets to every public host.
 Every proxy refuses private, link-local, and other reserved addresses itself (`deny_ranges`), and its unit denies them too, besides those of `allowedAddresses` for `egress`, so the model never reaches an operator endpoint.
-In containers, the backend has no route outside unless it needs direct database connections, so `operator` carries everything the operator configured, such as the issuer, LLM providers, MCP servers, sources, OpenAPI integrations, and the search service.
+In Compose, `operator` carries requests to the issuer, LLM providers, MCP servers, sources, OpenAPI integrations and the search service.
 Its ACL allows the hosts of those settings, `operator.hosts` in Nix and `global_allow_list` of the config `operator-acl.yaml` in the file, and the private ranges of `allowedAddresses`, `allow_ranges` of `operator-config.yaml`, which the example sets to those of the Docker networks.
 Add a host that only the issuer's discovery document names, such as that of its keys.
-With the NixOS module, the backend never downloads a model itself but reads the model cache offline, which the unit `hivegent-fetch` fills with `hivegent fetch` before the first start and after every change to the configuration.
-It prepares every installed pipeline that runs on this host with your options, which loads the models it would download, and loads the local embedding and rerank models, so only the models these use are downloaded.
+By default on NixOS, the dedicated user `hivegent-fetch` prepares models with `hivegent fetch` before the first start and after configuration changes.
+The command loads the models for the configured pipelines and local retrieval.
+The backend reads `/var/lib/hivegent-models` offline and writes its private cache in `/var/cache/hivegent`.
 A model still missing fails where it is loaded, naming it, and `systemctl restart hivegent-fetch` downloads it.
 The `fetch` service does the same with the backend image, running before the backend on every start of the stack, and `docker compose run --rm fetch` downloads a missing model.
-The required NixOS option `services.hivegent.allowedAddresses` confines the backend to loopback and the listed IP addresses or CIDR ranges, so every operator endpoint must be local, a unix socket, or listed, and a malformed or catch-all entry fails the build.
+The required NixOS option `services.hivegent.allowedAddresses` lists IP addresses or CIDR ranges the backend reaches besides `127.0.0.1` and the optional web proxy at `127.0.0.4`.
+A malformed or catch-all entry or a range including the download or chat proxy fails the build.
 These address rules rely on the kernel's cgroup BPF support, which NixOS kernels enable, since systemd skips them silently without it.
 Every unit is confined to its closure, its volumes, and its credentials, so a path outside the Nix store that the backend must read, such as a skills directory or the mount of a `local` source, needs `systemd.services.hivegent-backend.serviceConfig.BindReadOnlyPaths`, and a custom `settings.data_dir` is bind mounted.
 `hivegent-fetch` reaches only the proxy `hivegent-platform`, which allows the hosts of `fetch.hosts` alone, reads only the model settings, gets no credential but those of the plugins and `HF_TOKEN`, the Hugging Face token of gated models, and reaches neither the data nor the database.
 The token is the file `services.hivegent.hfToken` names, loaded as the credential `hivegent-fetch.HF_TOKEN`, or one of that name in the system credential store, apart from the `hivegent.*` ones the backend imports, so the backend never receives it.
-The `fetch` container gets no secret but `hivegent-fetch.HF_TOKEN` and those of plugins, and mounts only the cache volume.
+The `fetch` container gets the same credentials and mounts only the models and its own cache.
+
+For static name resolution, set `services.hivegent.services.backend.hostResolver = false` and map the issuer and model host names in `networking.hosts`.
+The backend then resolves names through `/etc/hosts` alone.
+The address policy covers all ports at each approved address, including `127.0.0.1`.
+Use host firewall rules for port restrictions and verify the recipients of inference requests, client responses, logs and backups separately.
 
 Web search needs a metasearch service, which Hivegent does not ship, the same way it leaves PostgreSQL to you.
 SearXNG is the default backend: the example `compose.yaml` runs its upstream image, and a NixOS host can run `services.searx` on loopback.

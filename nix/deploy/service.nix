@@ -1,17 +1,5 @@
-# A service of the deployment schema: one process, declared once and rendered
-# by the generators of each target, `systemd.nix`, `compose.nix`, and
-# `process-compose.nix`.
-# It follows the modular services of nixpkgs (`process.argv`, `configData`),
-# adding what a locked-down deployment needs on every platform: the volumes it
-# writes, the secrets it reads, the port it binds, the services it reaches, and
-# whether it reaches the internet.
-# Everything not listed is denied, and there is no free-form option of a target,
-# so every target confines every service alike and grants only what these name.
-# A target leaves out what it cannot express, such as `devices` in a container,
-# while Compose confines the network by its topology rather than addresses.
-#
-# The module arguments `target` (`systemd`, `compose`, or `process-compose`)
-# and `pkgs` set the paths and addresses that differ between targets.
+# Process, storage, and dependencies shared across deployment targets.
+# Each target extends the service submodule with its own options.
 {
   lib,
   name,
@@ -160,15 +148,6 @@ in
       '';
     };
 
-    image = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      description = ''
-        The image of the containers, the name of an image of the flake or a
-        full reference, such as an upstream image.
-      '';
-    };
-
     type = mkOption {
       type = types.enum [
         "daemon"
@@ -195,15 +174,6 @@ in
       description = "Seconds the service gets to stop before it is killed.";
     };
 
-    user = mkOption {
-      type = types.nullOr types.str;
-      default = null;
-      description = ''
-        The dynamic user of the systemd unit, shared by services sharing a volume.
-        Defaults to the name of the unit.
-      '';
-    };
-
     workingDirectory = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -214,18 +184,6 @@ in
       type = types.attrsOf types.str;
       default = { };
       description = "Environment variables of the process.";
-    };
-
-    environmentFile = mkOption {
-      type = types.nullOr secretPath;
-      default = null;
-      description = "A file of `KEY=VALUE` lines read at start, which override `environment`.";
-    };
-
-    path = mkOption {
-      type = types.listOf types.package;
-      default = [ ];
-      description = "Packages whose `bin` directories join the `PATH` of the process on a host, which an image cannot add.";
     };
 
     configData = mkOption {
@@ -240,30 +198,6 @@ in
       description = "The persistent directories the service reads or writes, by name, shared with the services naming them too.";
     };
 
-    binds = mkOption {
-      type = types.attrsOf (
-        types.submodule {
-          options.readOnly = mkOption {
-            type = types.bool;
-            default = false;
-            description = "Whether the service only reads the path.";
-          };
-        }
-      );
-      default = { };
-      example = {
-        "/run/postgresql" = { };
-      };
-      description = "Paths of the host the service reaches at the same path, such as the directory of a socket.";
-    };
-
-    devices = mkOption {
-      type = types.listOf types.str;
-      default = [ ];
-      example = [ "char-nvidiactl" ];
-      description = "Devices of the host the service opens, as systemd's `DeviceAllow=`, which a container is not granted.";
-    };
-
     credentials = {
       files = mkOption {
         type = types.attrsOf secretPath;
@@ -272,12 +206,6 @@ in
           Secret files by credential name, which the process reads from
           `credentials.directory`, never from its environment.
         '';
-      };
-      imports = mkOption {
-        type = types.listOf types.str;
-        default = [ ];
-        example = [ "app.*" ];
-        description = "Globs of further credentials from the credential store of a host, as systemd's `ImportCredential=`.";
       };
       directory = mkOption {
         type = types.str;
@@ -329,75 +257,13 @@ in
     dependsOn = mkOption {
       type = types.attrsOf dependency;
       default = { };
-      description = ''
-        The services this one needs, which are also the only ones it can reach,
-        since every pair of them shares a network of its own.
-      '';
+      description = "Services to start before this one and their readiness requirements.";
     };
 
     internet = mkOption {
       type = types.bool;
       default = false;
-      description = ''
-        Whether the service reaches the internet directly, which only a proxy
-        needs, since every other service reaches it through the proxy it
-        depends on, on a host by listing its address in `allowedAddresses`.
-        A systemd unit never reaches a reserved address (`reserved-addresses.nix`),
-        while a container joins a plain bridge of its own, `<service>.internet`,
-        reaching whatever the container host reaches, private networks included,
-        which the proxy must refuse itself.
-      '';
-    };
-
-    loopback = mkOption {
-      type = types.bool;
-      default = true;
-      description = "Whether a systemd unit reaches the loopback addresses of its host.";
-    };
-
-    allowedAddresses = mkOption {
-      type = types.listOf types.str;
-      default = [ ];
-      example = [ "10.0.0.5" ];
-      description = "Addresses and CIDR ranges a systemd unit reaches besides loopback, such as the proxy it depends on or private ones.";
-    };
-
-    deniedAddresses = mkOption {
-      type = types.listOf types.str;
-      default = [ ];
-      example = [ "192.0.2.10" ];
-      description = "Addresses and CIDR ranges a systemd unit never reaches, although they are public.";
-    };
-
-    container = {
-      user = mkOption {
-        type = types.strMatching "[1-9][0-9]*:[1-9][0-9]*";
-        default = "65534:65534";
-        example = "999:999";
-        description = "The unprivileged uid and gid the container runs as, nobody unless an upstream image owns its paths under another.";
-      };
-
-      publish = mkOption {
-        type = types.listOf types.str;
-        default = [ ];
-        example = [ "127.0.0.1:8080" ];
-        description = "Addresses of the container host its port is published on, while a service on a host binds loopback alone.";
-      };
-
-      aliases = mkOption {
-        type = types.listOf types.str;
-        default = [ ];
-        description = "Further names its dependents reach the container by.";
-      };
-
-      extraHosts = mkOption {
-        type = types.attrsOf types.str;
-        default = { };
-        example = {
-          "host.docker.internal" = "host-gateway";
-        };
-        description = "Names the container resolves to addresses, such as the gateway to its host.";
-      };
+      description = "Whether to grant direct internet access to the service on deployment.";
     };
 
     healthcheck = mkOption {

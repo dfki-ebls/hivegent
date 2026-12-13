@@ -26,7 +26,72 @@
 }:
 let
   inherit (lib) mkOption types;
+  inherit (import ./types.nix lib "compose") extendServices secretPath;
   cfg = config;
+
+  containerOptions = {
+    image = mkOption {
+      type = types.str;
+      description = ''
+        The image of the containers, the name of an image of the flake or a
+        full reference, such as an upstream image.
+      '';
+    };
+
+    environmentFile = mkOption {
+      type = types.nullOr secretPath;
+      default = null;
+      description = "A file of `KEY=VALUE` lines read at start, which override `environment`.";
+    };
+
+    binds = mkOption {
+      type = types.attrsOf (
+        types.submodule {
+          options.readOnly = mkOption {
+            type = types.bool;
+            default = false;
+            description = "Whether the service only reads the path.";
+          };
+        }
+      );
+      default = { };
+      example = {
+        "/run/postgresql" = { };
+      };
+      description = "Paths of the host the service reaches at the same path, such as the directory of a socket.";
+    };
+
+    container = {
+      user = mkOption {
+        type = types.strMatching "[1-9][0-9]*:[1-9][0-9]*";
+        default = "65534:65534";
+        example = "999:999";
+        description = "The unprivileged uid and gid the container runs as, nobody unless an upstream image owns its paths under another.";
+      };
+
+      publish = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "127.0.0.1:8080" ];
+        description = "Addresses of the container host its port is published on, while a service on a host binds loopback alone.";
+      };
+
+      aliases = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Further names its dependents reach the container by.";
+      };
+
+      extraHosts = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        example = {
+          "host.docker.internal" = "host-gateway";
+        };
+        description = "Names the container resolves to addresses, such as the gateway to its host.";
+      };
+    };
+  };
 
   # Compose interpolates `$` in every value, so the generated ones escape it.
   escape = lib.replaceStrings [ "$" ] [ "$$" ];
@@ -65,15 +130,13 @@ let
   byName = lib.groupBy lib.id (map edgeName edges ++ plain);
   clashes = lib.attrNames (lib.filterAttrs (_: names: lib.length names > 1) byName);
 
-  # A config keeps its name unless services mount different files under it.
-  configName =
-    service: file:
-    let
-      files = lib.concatMap (
-        other: lib.optional (other.configData ? ${file}) (toString other.configData.${file}.file)
-      ) (lib.attrValues cfg.services);
-    in
-    if lib.length (lib.unique files) == 1 then file else "${service}-${file}";
+  # A config keeps its name when all services using it mount the same file.
+  sharedConfigs = lib.zipAttrsWith (_: files: lib.length (lib.unique files) == 1) (
+    map (service: lib.mapAttrs (_: configFile: toString configFile.file) service.configData) (
+      lib.attrValues cfg.services
+    )
+  );
+  configName = service: file: if sharedConfigs.${file} then file else "${service}-${file}";
 
   # The volumes kept by the engine, unlike those in memory.
   kept = lib.filterAttrs (_: volume: volume.kind != "runtime");
@@ -96,7 +159,6 @@ let
 
   generate =
     name: service:
-    assert lib.assertMsg (service.image != null) "The service ${name} has no image.";
     let
       networks =
         networksOf name
@@ -178,6 +240,8 @@ in
   _class = "deployStack";
 
   options = {
+    services = extendServices containerOptions;
+
     name = mkOption {
       type = types.str;
       description = "The name of the Compose project.";

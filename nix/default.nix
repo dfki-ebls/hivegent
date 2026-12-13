@@ -19,11 +19,11 @@
   # importing system, so a consumer only needs to import the module and set
   # options. It passes only the arguments the function names, so keep `{ config }`.
   flake.nixosModules.default = moduleWithSystem (
-    perSystem@{ config }:
+    { config }:
     {
       imports = [ ./hivegent/nixos.nix ];
       services.hivegent.imports = [
-        (flake-parts-lib.importApply ./hivegent/packages.nix perSystem.config.packages)
+        (flake-parts-lib.importApply ./hivegent/packages.nix config.packages)
       ];
     }
   );
