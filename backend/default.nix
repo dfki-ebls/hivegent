@@ -240,11 +240,7 @@ let
     # the wrapper's string context, so bombon reads it back off the store path
     # and skips what states no version, which would strand `python3` in the SBOM
     # with nothing depending on it.
-    (pythonSet.mkVirtualEnv "${name}-${pythonSet.hivegent-backend.version}" deps).overrideAttrs (_: {
-      venvIgnoreCollisions = [
-        "${pythonSet.python.sitePackages}/cv2/*"
-      ];
-    });
+    pythonSet.mkVirtualEnv "${name}-${pythonSet.hivegent-backend.version}" deps;
   inherit (callPackage pyproject-nix.build.util { }) mkApplication;
 
   venv =

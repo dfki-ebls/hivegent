@@ -139,9 +139,6 @@ pydantic-graph = "12 hours"
 pydantic-evals = "12 hours"
 
 [tool.uv.extra-build-dependencies]
-antlr4-python3-runtime = ["setuptools"]
-ebooklib = ["setuptools"]
-pylatexenc = ["setuptools"]
 # No wheel matches nixpkgs' darwin SDK (tesserocr's macOS wheels are tagged
 # macosx_15_0, while `stdenv.hostPlatform.darwinSdkVersion` is 14.4), so darwin
 # builds the sdist, which declares no build backend at all.
