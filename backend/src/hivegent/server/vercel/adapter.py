@@ -75,6 +75,7 @@ from ...agents.approval import APPROVAL_NOTE, APPROVED_CHANGES, approval_metadat
 from ...agents.common import ASK_USER_TOOL
 from ...agents.tools.ask import ANSWERS, DISMISSED_QUESTIONS
 from ...db.conversations import CHAT_ERROR_KEY, prompt_items
+from ...failures import describe_failure
 from ...shared.l10n import Localized
 from ...types import DOCUMENTS_KEY
 from ..turns import (
@@ -122,11 +123,6 @@ REASONING_DURATIONS_KEY = "reasoningDurationsMs"
 _SAVE_FAILED = Localized(
     en="Failed to save the conversation.",
     de="Die Konversation konnte nicht gesichert werden.",
-)
-
-_RUN_FAILED = Localized(
-    en="The response failed. Please try again.",
-    de="Die Antwort ist fehlgeschlagen. Bitte versuchen Sie es erneut.",
 )
 
 
@@ -291,16 +287,16 @@ class ChatEventStream[DepsT, OutputT](VercelAIEventStream[DepsT, OutputT]):
 
     @override
     async def on_error(self, error: Exception) -> AsyncIterator[BaseChunk]:
-        """Log the run error and stream a generic one, keeping internals server-side.
+        """Log the run error and stream what failed, keeping internals server-side (:func:`describe_failure`).
 
         A call whose input streamed but that never ran is closed as failed,
         as the stored turn closes it (:data:`RUN_ERROR_CLOSED`).
         """
-        logger.error("Chat run failed", exc_info=error)
+        error_text = describe_failure(error)
 
         async for chunk in super().on_error(error):
             if isinstance(chunk, ErrorChunk):
-                yield ErrorChunk(error_text=_RUN_FAILED.current)
+                yield ErrorChunk(error_text=error_text)
                 continue
 
             yield chunk

@@ -38,19 +38,14 @@ from pydantic_ai.ui.vercel_ai.response_types import BaseChunk, DoneChunk, ErrorC
 from .aio import background
 from .auth import Lease, leases, until_expiry
 from .db.conversations import OwnedConversation
+from .failures import describe_failure
 from .jobs import ConversationActivity, manager
-from .shared.l10n import Localized
 from .store import User
 
 __all__ = ["Prepared", "Run", "Runs", "Settle", "runs"]
 
 
 logger = logging.getLogger(__name__)
-
-_TURN_FAILED = Localized(
-    en="The response failed. Please try again.",
-    de="Die Antwort ist fehlgeschlagen. Bitte versuchen Sie es erneut.",
-)
 
 type Settle = Callable[[], BaseChunk | None]
 """The chunk a started turn ends on once it stored what it got to, ``None`` when it could not."""
@@ -173,10 +168,10 @@ class Run:
         held: list[BaseChunk] = []
 
         def fail(exc: Exception) -> None:
-            logger.error("Chat turn failed", exc_info=exc)
+            error_text = describe_failure(exc)
 
             if not any(isinstance(chunk, ErrorChunk) for chunk in held):
-                held.append(ErrorChunk(error_text=_TURN_FAILED.current))
+                held.append(ErrorChunk(error_text=error_text))
 
         try:
             async for chunk in prepared.stream:

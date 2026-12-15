@@ -68,7 +68,7 @@
           "id": "id-1",
           "role": "assistant",
           "metadata": {
-            "chatError": "The response failed. Please try again.",
+            "chatError": "The response failed. Please try again. (Reference: reference)",
             "pydantic_ai": {
               "timestamp": "<time>"
             }
@@ -94,7 +94,7 @@
     },
     {
       "type": "error",
-      "errorText": "The response failed. Please try again."
+      "errorText": "The response failed. Please try again. (Reference: reference)"
     }
   ]
 }

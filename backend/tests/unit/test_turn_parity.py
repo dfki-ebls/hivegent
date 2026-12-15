@@ -43,6 +43,7 @@ from pydantic_core import from_json, to_json
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
+from hivegent import failures
 from hivegent.agents import RunPrefix, UserDeps, build_capabilities
 from hivegent.agents.compaction import summary_compaction
 from hivegent.db.conversations import OwnedConversation
@@ -376,8 +377,9 @@ def _record(
     ],
 )
 async def test_a_turn_ends_as_it_reloads(
-    tree: _Tree, name: str, script: Script
+    tree: _Tree, name: str, script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(failures, "token_hex", lambda _: "reference")
     await tree.submit(tree.prefix(script), name, "Go.")
 
 
