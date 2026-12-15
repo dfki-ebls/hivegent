@@ -45,7 +45,7 @@ from starlette.responses import StreamingResponse
 
 from hivegent import failures
 from hivegent.agents import RunPrefix, UserDeps, build_capabilities
-from hivegent.agents.compaction import summary_compaction
+from hivegent.agents.compaction import compaction_capabilities
 from hivegent.db.conversations import OwnedConversation
 from hivegent.runs import runs
 from hivegent.server.routes.conversations import compaction, history, turn
@@ -84,7 +84,7 @@ class _Tree:
             model=_model(script),
             capabilities=[
                 *build_capabilities(deps, extra=extra),
-                summary_compaction(self.run_prefix.llm),
+                *compaction_capabilities(self.run_prefix.llm),
             ],
             **changes,
         )

@@ -4,7 +4,7 @@ self-hosted OpenAI-compatible endpoints need."""
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 import anyio
 import httpx2
@@ -48,6 +48,7 @@ from .config.llm import (
     InferenceProvider,
     LlmProviderSettings,
     ModelFamily,
+    ReasoningEffort,
 )
 from .http_client import get_trusted_http_client
 from .llm_config import LlmConfig, clamp_reasoning
@@ -63,6 +64,7 @@ __all__ = [
     "judge_from_config",
     "model_from_config",
     "summary_model_settings",
+    "thinking_budget",
     "thinking_model_settings",
 ]
 
@@ -270,6 +272,23 @@ _TEMPLATE_PROVIDERS = frozenset(
 """The runtimes switching thinking through ``chat_template_kwargs``, Ollama maps ``reasoning_effort`` itself."""
 
 
+def _effort(config: LlmConfig) -> ReasoningEffort | Literal[False]:
+    """The effort a call on *config* reasons with, clamped to the model's efforts, ``False`` for none."""
+    return config.thinking and (
+        clamp_reasoning(config.thinking, config.reasoning) or False
+    )
+
+
+def thinking_budget(config: LlmConfig) -> int:
+    """The reasoning tokens a call on *config* may spend, ``0`` without reasoning or a runtime capping it."""
+    effort = _effort(config)
+
+    if effort is False or config.provider.inference_provider not in _BUDGET_FIELDS:
+        return 0
+
+    return model_settings.llm.thinking_budget_tokens[effort]
+
+
 def thinking_model_settings(
     config: LlmConfig, answer_tokens: int | None = None
 ) -> ModelSettings:
@@ -294,16 +313,10 @@ def thinking_model_settings(
     plus the reasoning budget where the runtime enforces one, since it counts
     reasoning against the cap, so a reasoning call keeps its whole answer.
     """
-    thinking = config.thinking and (
-        clamp_reasoning(config.thinking, config.reasoning) or False
-    )
+    thinking = _effort(config)
     provider = config.provider.inference_provider
     budget_field = _BUDGET_FIELDS.get(provider)
-    budget = (
-        0
-        if thinking is False or budget_field is None
-        else model_settings.llm.thinking_budget_tokens[thinking]
-    )
+    budget = thinking_budget(config)
     request_settings = ModelSettings(
         thinking=False
         if thinking is False

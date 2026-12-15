@@ -56,7 +56,7 @@ from ..prompts import (
 from ..shared.l10n import Localized
 from .app import default_model_settings, user_agent
 from .common import AgentTools, RunPrefix, UserDeps, static_tools
-from .compaction import summary_compaction
+from .compaction import compaction_capabilities
 from .context import DOCUMENT_SCOPE
 from .guards import spill_text
 from .tools.conversation import conversation_toolset
@@ -327,7 +327,7 @@ class Subagent:
                     *own,
                     deadline,
                     BoundedReport(),
-                    summary_compaction(prefix.llm),
+                    *compaction_capabilities(prefix.llm),
                 ],
                 request_settings=default_model_settings
                 | thinking_model_settings(prefix.llm),

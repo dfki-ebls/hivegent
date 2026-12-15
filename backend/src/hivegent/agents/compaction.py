@@ -1,7 +1,8 @@
 """Compaction of a run's history with exar, the summary asked as the next turn of the conversation's own request.
 
-`exar.pydantic_ai.compaction` compacts a history the context window refused,
-or the compact button asks to compact, through pydantic-ai's compaction hook,
+`exar.pydantic_ai.compaction` compacts a history past the threshold that
+keeps room for an answer below the model's context window, one the window
+refused, or one the compact button asks to compact, through pydantic-ai's compaction hook,
 and sends later requests only the window from the summary on (see
 "Compaction is a turn of the conversation" in ``backend/README.md``).  The
 summary is one more turn of the conversation's own request, with its
@@ -11,14 +12,19 @@ the prompt from its cache.  The prompt is asked in the run's language.
 
 from exar.pydantic_ai.compaction import SummaryCompaction, SummaryRetries
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import TRANSIENT_MODEL_ERRORS
+from pydantic_ai.capabilities import (
+    TRANSIENT_MODEL_ERRORS,
+    AbstractCapability,
+    CompactionThreshold,
+)
 
-from ..llm import summary_model_settings
+from ..config import model_settings
+from ..llm import summary_model_settings, thinking_budget
 from ..llm_config import LlmConfig
 from ..shared.l10n import Localized
 from .common import UserDeps
 
-__all__ = ["COMPACT_PROMPT", "summary_compaction"]
+__all__ = ["COMPACT_PROMPT", "compaction_capabilities"]
 
 # Section structure adapted from pi-mono (MIT), https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/src/core/compaction/compaction.ts
 COMPACT_PROMPT = Localized(
@@ -98,13 +104,22 @@ def _prompt(ctx: RunContext[UserDeps]) -> str:
     return COMPACT_PROMPT[ctx.deps.language]
 
 
-def summary_compaction(llm: LlmConfig) -> SummaryCompaction[UserDeps]:
-    """The capability that compacts a run on *llm*, after the context window refused it or on request.
+def compaction_capabilities(llm: LlmConfig) -> list[AbstractCapability[UserDeps]]:
+    """The capabilities that compact a run on *llm*, ahead of its context window, after the window refused it, or on request.
 
-    Its summary retries the errors a run's requests retry (``MODEL_RETRIES``).
+    A run compacts ahead of a known window once a request would leave less than
+    the run's thinking budget plus ``reserve_tokens``.  Its summary
+    retries the errors a run's requests retry (``MODEL_RETRIES``).
     """
-    return SummaryCompaction(
+    summary = SummaryCompaction[UserDeps](
         prompt=_prompt,
         model_settings=summary_model_settings(llm),
         retries=SummaryRetries(retry_on=TRANSIENT_MODEL_ERRORS),
     )
+
+    if llm.context_window is None:
+        return [summary]
+
+    reserve = thinking_budget(llm) + model_settings.llm.reserve_tokens
+
+    return [CompactionThreshold(tokens=llm.context_window - reserve), summary]

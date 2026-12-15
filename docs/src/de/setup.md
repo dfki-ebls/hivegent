@@ -114,6 +114,7 @@ service_client_id = "hivegent-bot"
   Sein API-Schlüssel, falls er einen braucht, ist das Geheimnis `hivegent.LLM__PROVIDERS__<ID>__API_KEY`.
 - `llm.models.<id>`: ein Modell, das sein `provider` als `model` bereitstellt, angezeigt als `label`.
   `reasoning` listet die Denkstufen, die das Modell umsetzt und unter denen Nutzer wählen, lassen Sie es daher für ein Modell, das jede Stufe annimmt, ungesetzt, listen Sie die Stufen eines Modells, das nur einige umsetzt, und setzen Sie `[]` für eines, das nicht denkt, was die Auswahl verbirgt und das Denken abschaltet, `vision` erlaubt Bildanhänge, und `max_tokens` und `context_window` geben seine Grenzen an.
+  Ein Lauf komprimiert seinen Verlauf vor Erreichen von `context_window` und lässt dabei Platz für das Denkbudget plus `llm.reserve_tokens`, setzen Sie es daher für Server wie vLLM, die eine Antwort am Kontextfenster abschneiden, statt sie abzulehnen.
   `max_images` gibt an, wie viele Bilder sein Server höchstens in einer Anfrage annimmt, etwa vLLMs `--limit-mm-per-prompt`, und ist standardmäßig `multimodal.max_images`, das ohne Wert unbegrenzt ist.
   Darüber hinaus lässt eine Anfrage ältere Bilder des Gesprächs weg, und eine Nachricht kann nicht mehr anhängen.
   `reasoning_overrides` sendet für eine gewählte Denkstufe eine andere, etwa `{ high = "xhigh" }` für Qwen3.8, das `xhigh` anstelle von `high` umsetzt.

@@ -20,7 +20,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from hivegent.agents import RunPrefix, build_capabilities, chat_agent
-from hivegent.agents.compaction import COMPACT_PROMPT, summary_compaction
+from hivegent.agents.compaction import COMPACT_PROMPT, compaction_capabilities
 from hivegent.agents.guards import TOOL_OUTPUT_FENCE
 from hivegent.shared.l10n import LANGUAGES, Language
 from tests.helpers import MEMORY_READ, OVERFLOW, in_run
@@ -220,7 +220,7 @@ async def test_compaction_never_executes_a_tool_and_asks_again_without_tools(
         deps=write_deps,
         capabilities=[
             *build_capabilities(write_deps),
-            summary_compaction(run_prefix.llm),
+            *compaction_capabilities(run_prefix.llm),
         ],
         model=FunctionModel(respond),
     )

@@ -570,7 +570,9 @@ The tools stay declared so the prefix stays cached, and a summary that calls one
 The summary is billed with the run, which counts only its own requests against `llm.request_limit`.
 pydantic-ai fails a refused request whose compaction failed with the refusal, which `MODEL_RETRIES` does not retry, so a summary request retries the same errors itself (`TRANSIENT_MODEL_ERRORS`), giving up on a wait longer than 30 seconds as `MODEL_RETRIES` does.
 
-A compaction fires only after the provider refused a request, never on a forecast, since the window, reserve, and threshold are not reliably known.
+A compaction fires ahead of the window on a model with a configured `context_window`, once pydantic-ai's `CompactionThreshold` estimates that a request would leave less than the run's thinking budget plus `llm.reserve_tokens` (`agents.compaction.compaction_capabilities`), the reserve pi-mono keeps for an answer.
+vLLM refuses only a prompt longer than the window and caps the completion at the room left, so a model reasoning into a full window would end cut off, after billed output pydantic-ai does not send again.
+Without a window, or past an estimate that fell short, a compaction fires after the provider refused a request.
 pydantic-ai then compacts the run's history at exar's `compaction_cut` and sends the request once more, and its `CompactionEndEvent` shows the summary live.
 It recognizes vLLM's overflow, and `SummaryCompaction` raises those of llama.cpp and SGLang as the `ModelContextWindowExceededError` it compacts on.
 The cut goes after the refused request where that closes the history, so the summary covers everything the client has seen and the retry continues from it alone.

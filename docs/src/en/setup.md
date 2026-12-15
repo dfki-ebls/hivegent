@@ -114,6 +114,7 @@ service_client_id = "hivegent-bot"
   Its API key, if it needs one, is the secret `hivegent.LLM__PROVIDERS__<ID>__API_KEY`.
 - `llm.models.<id>`: a model its `provider` serves as `model`, shown as `label`.
   `reasoning` lists the efforts the model implements, which users may pick, so leave it unset for a model that takes any effort, list the levels of one that implements only some, and set `[]` for one that does not think, which hides the selector and turns thinking off, `vision` allows image attachments, and `max_tokens` and `context_window` give its limits.
+  A run compacts its history ahead of `context_window`, keeping room for the thinking budget plus `llm.reserve_tokens`, so set it for servers such as vLLM that cut a completion off at the window rather than refusing it.
   `max_images` is the most images its server takes in one request, such as vLLM's `--limit-mm-per-prompt`, and defaults to `multimodal.max_images`, which is unlimited unless set.
   Older images of a conversation are left out of a request beyond it, and a turn may attach no more.
   `reasoning_overrides` sends another effort for a picked one, such as `{ high = "xhigh" }` for Qwen3.8, which implements `xhigh` in place of `high`.

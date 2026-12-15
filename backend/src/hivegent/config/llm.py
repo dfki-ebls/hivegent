@@ -203,6 +203,13 @@ class LlmSettings(Section):
     its -1 default, and vLLM needs a reasoning parser and runner with
     thinking-budget support.
 
+    ``reserve_tokens`` is the room a run keeps free for an answer on
+    top of its thinking budget: on a model with a ``context_window``, a run
+    compacts its history once a request would leave less, since vLLM caps a
+    completion at the room left rather than refusing it, so a model reasoning
+    into a full window ends cut off.  A model's window must exceed the largest
+    budget plus this reserve.
+
     The remaining knobs bound an agent run.  ``request_timeout_seconds`` is the
     per-request timeout applied to every model call (as ``ModelSettings.timeout``):
     for a non-streaming call it caps the whole call, and on a stream it detects a
@@ -260,6 +267,7 @@ class LlmSettings(Section):
         "medium": 16384,
         "high": 32768,
     }
+    reserve_tokens: PositiveInt = 16384
     request_timeout_seconds: float = 600.0
     tool_timeout_seconds: float | None = 600.0
     request_limit: int = 500
@@ -276,9 +284,18 @@ class LlmSettings(Section):
         """Refuse a catalog whose references dangle, so a typo stops the boot."""
         decision_models: set[str] = set()
 
+        reserve = self.reserve_tokens + max(
+            self.thinking_budget_tokens[effort] for effort in REASONING_EFFORTS
+        )
+
         for model_id, model in self.models.items():
             if model.provider not in self.providers:
                 raise unknown_reference("Model", model_id, "provider")
+
+            if model.context_window is not None and model.context_window <= reserve:
+                raise ValueError(
+                    f"Model {model_id!r} has a context window no larger than its reserve of {reserve} tokens, the largest thinking budget plus reserve_tokens"
+                )
 
             runtime = self.providers[model.provider].inference_provider
 

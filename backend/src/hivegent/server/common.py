@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from .. import workspace
 from ..agents import RunPrefix, UserDeps, build_capabilities
-from ..agents.compaction import summary_compaction
+from ..agents.compaction import compaction_capabilities
 from ..agents.integrations import integration_capabilities
 from ..agents.subagents import delegation
 from ..auth import authorize
@@ -210,7 +210,7 @@ async def build_run_prefix(
         capabilities=[
             *prefix.capabilities,
             *delegation(prefix),
-            summary_compaction(llm),
+            *compaction_capabilities(llm),
         ],
     )
 
