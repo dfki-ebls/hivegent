@@ -5,44 +5,52 @@ resolution-markers = [
     "python_full_version >= '3.15' and platform_machine == 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'))",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'))",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
 ]
 conflicts = [[
     { package = "hivegent-backend", group = "cpu" },
@@ -50,8 +58,6 @@ conflicts = [[
 ]]
 
 [options]
-exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
-exclude-newer-span = "P1D"
 
 [options.exclude-newer-package]
 cbrkit = false
@@ -603,7 +609,7 @@ name = "cuda-bindings"
 version = "13.5.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cuda-pathfinder", marker = "(python_full_version < '3.15' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
+    { name = "cuda-pathfinder", marker = "(python_full_version < '3.15' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/4b/74/e4b8a077144f3a21fd693f91db06de25c932bc96fcd9ef0818d1fbbd1a60/cuda_bindings-13.5.1-cp314-cp314-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:47eb037d2f4091a35722978a0787513702cdffdcecf8646f4829331fdae029fb", size = 7458239, upload-time = "2026-12-08T01:03:41.759Z" },
@@ -642,40 +648,40 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cuda-runtime", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cufft", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
 ]
 cufile = [
     { name = "nvidia-cufile", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cuda-cupti", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
 ]
 cusolver = [
-    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
-    { name = "nvidia-cusolver", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
-    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cublas", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cusolver", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cusparse", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-nvjitlink", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cuda-nvrtc", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or platform_machine == 'AMD64' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'" },
 ]
 
 [[package]]
@@ -1391,15 +1397,15 @@ wheels = [
 
 [[package]]
 name = "genai-prices"
-version = "0.3.0"
+version = "0.4.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx2" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7f/ff/cb9d1191d6e24e854cc61e752f53f30613895c6d5a312712808694331fce/genai_prices-0.3.0.tar.gz", hash = "sha256:3ddd90d9bbccc0afd190eccc95056a872005d3b3544ecd2f4f278ee0859867f6", size = 178475, upload-time = "2026-12-04T11:34:09.822Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bb/1f/c57708b87f6d3d888cb326042cc6fcf03bb3994633595db3b3f1840f35a5/genai_prices-0.4.2.tar.gz", hash = "sha256:0005d6a69593074e0d280c0522f8ca001d704ffe9260cead26e12d33458d4881", size = 188111, upload-time = "2026-12-28T18:06:16.98Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4b/54/a879a39549ff9a835110bd5ee8d8b4efa89f62be22ecde652c63ee2019ff/genai_prices-0.3.0-py3-none-any.whl", hash = "sha256:f0a70d1116f6ec0df62986daa6f0323ba72e0f7cd6fb6877d9f08855df39475e", size = 188420, upload-time = "2026-12-04T11:34:08.404Z" },
+    { url = "https://files.pythonhosted.org/packages/53/a0/d52af25009c4badb483ee9889ac94c096b8aa1a8ccb1e1f5376f88cf5486/genai_prices-0.4.2-py3-none-any.whl", hash = "sha256:f859cb2fe83e05a666184e5c513d5aee32ba73fa47dc8c38ec256549194b05f8", size = 198547, upload-time = "2026-12-28T18:06:15.723Z" },
 ]
 
 [[package]]
@@ -1611,7 +1617,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=13,<14" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3,<4" },
     { name = "pydantic", specifier = ">=2,<3" },
-    { name = "pydantic-ai-harness", specifier = ">=0.71,<1" },
+    { name = "pydantic-ai-harness", specifier = ">=1.1,<2" },
     { name = "pydantic-ai-slim", extras = ["ui", "openai", "mcp"], specifier = ">=2,<3" },
     { name = "pydantic-core", specifier = ">=2,<3" },
     { name = "pydantic-evals", specifier = ">=2,<3" },
@@ -2621,7 +2627,7 @@ name = "nvidia-cublas"
 version = "13.4.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cuda-nvrtc", marker = "extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cuda-nvrtc", marker = "(sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d0/a0/5cd9d4b08a8320f7ca150ee0d66c97e98092922e338336cb4b62da7500c3/nvidia_cublas-13.4.1.3-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:4eb1472bf92b741e7cf24da7978dde251b58ddec2092d9f6a04f3623eb4e9a15", size = 513048232, upload-time = "2026-07-16T09:45:07.751Z" },
@@ -2675,7 +2681,7 @@ name = "nvidia-cudnn-cu13"
 version = "9.26.0.51"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cublas", marker = "(sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c5/1c/01e1dd3dec6ffe0baaff7e722b8946d867353d05a01301f128f1730fde0b/nvidia_cudnn_cu13-9.26.0.51-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:8e5b4f5eccff721416f70ecf4353172fc4d5cdd8ca869fe6f983a4a5b0147b20", size = 595329497, upload-time = "2026-09-10T16:45:39.945Z" },
@@ -2688,7 +2694,7 @@ name = "nvidia-cufft"
 version = "12.2.0.57"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/07/8d/f650e6d527f9d22b5ded906c000eaebb037721c06d4ecd906df62f300979/nvidia_cufft-12.2.0.57-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1ed438568ae1088ba2c25789d10205d4104b8b140b7bd942e39a787947a0fb74", size = 218244742, upload-time = "2026-07-16T09:47:08.76Z" },
@@ -2710,9 +2716,9 @@ name = "nvidia-cusolver"
 version = "12.2.0.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cublas", marker = "extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cuda'" },
-    { name = "nvidia-cusparse", marker = "extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cuda'" },
-    { name = "nvidia-nvjitlink", marker = "extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cublas", marker = "(sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
+    { name = "nvidia-cusparse", marker = "(sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/df/9e6b603f1d64040ce3e076e9bce1b78e2d588d0aabc9783f351cecd861ab/nvidia_cusolver-12.2.0.11-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:8be097fca28de6be0990ab216ee9b804dd51077e1d1d83acf6c9850650bdc64d", size = 250383075, upload-time = "2026-07-16T09:50:16.355Z" },
@@ -2725,7 +2731,7 @@ name = "nvidia-cusparse"
 version = "12.7.10.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-nvjitlink", marker = "extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-nvjitlink", marker = "(sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/35/abbd278fb6d039fcfb5175efa10a21007a11878bec59920d84854b47d766/nvidia_cusparse-12.7.10.12-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:597eff2cd83e3ab1d1e3a0dce9c9c879d77cf64ec2659bfdb5af6a5d02e7aaa9", size = 169043093, upload-time = "2026-07-16T09:51:37.058Z" },
@@ -2768,7 +2774,7 @@ name = "nvidia-nvshmem-cu13"
 version = "3.7.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "nvidia-cuda-cccl", marker = "extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cuda'" },
+    { name = "nvidia-cuda-cccl", marker = "(sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/11/1767ef120299972822a43aceffbc81ac813aad2089d817e36e4e12aa4c9c/nvidia_nvshmem_cu13-3.7.2-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:0e748308b9e0a8a8d81859353f3e6c98fbe85a85f652a915a2ba60149a0bd124", size = 135174619, upload-time = "2026-07-17T19:24:15.404Z" },
@@ -2828,7 +2834,7 @@ wheels = [
 
 [[package]]
 name = "openai"
-version = "3.68.0"
+version = "3.77.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -2838,9 +2844,9 @@ dependencies = [
     { name = "sniffio" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a8/77/d50158769fc3c645b55c50c9eb9d35e958b3fe13f1869ccf5144dcc5ad86/openai-3.68.0.tar.gz", hash = "sha256:a04a68c6806814da43fef48d889533437f7407b0ac676444447604b6032e006a", size = 2553289, upload-time = "2026-12-12T04:28:09.691Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/67/5f/46570282996421bcfb641077943d1c8cb5b39abf9afe4d9a7ae792ae91af/openai-3.77.0.tar.gz", hash = "sha256:d3fe37f9ccab4603a33baa5e488223c18291def8bf9cd7ee37aa8c7524504cf5", size = 2827260, upload-time = "2026-12-30T20:53:36.841Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/c1/a6544b3d4cb0cf0f129ab3a0d66e81be1f1d885225542c90c69eb7008f75/openai-3.68.0-py3-none-any.whl", hash = "sha256:02f47b83d2cb76bc9b6717a41910d142ab5e99c5e1eeed66b1577bcb09f400aa", size = 2683719, upload-time = "2026-12-12T04:28:07.695Z" },
+    { url = "https://files.pythonhosted.org/packages/46/3a/b2541b0d7d6b5575cc77c568c01541d217db25d7357a6c58cce0739bfd3e/openai-3.77.0-py3-none-any.whl", hash = "sha256:c3681a5d0a06f008d4f7e739305813d51a860b6344aa8271846315f1fab8929d", size = 2842708, upload-time = "2026-12-30T20:53:35.094Z" },
 ]
 
 [[package]]
@@ -3486,36 +3492,37 @@ email = [
 
 [[package]]
 name = "pydantic-ai-harness"
-version = "0.81.0"
+version = "1.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "genai-prices" },
     { name = "httpx2" },
     { name = "pydantic-ai-slim" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7a/59/b0dcc0bff0579ad9c6a709f4e77c99e9070ac56fce56ec31e7e878c8c86e/pydantic_ai_harness-0.81.0.tar.gz", hash = "sha256:900302acceb5e540fd045470c004449c0597df86546d9c25e456461fb3ec3abc", size = 2341610, upload-time = "2026-12-11T20:50:54.936Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/be/fc/f5fac2f59f8ae5d73ec8571f23eef1e452df05409139caa93e92073a51f6/pydantic_ai_harness-1.1.0.tar.gz", hash = "sha256:6548599a7dc974e44f604f2150c32e47486271d3536f7b91ce50722672caec73", size = 2713369, upload-time = "2026-12-28T17:33:35.276Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ed/46/5d08e8b8cb4cce6d19d24b0cad18059336fa2a8f2b2dee9d44afe12ca709/pydantic_ai_harness-0.81.0-py3-none-any.whl", hash = "sha256:00e5a1fff445a175524c8e6983e7ffd4813ea7b6e17c0953d5775f7c6a57565a", size = 2791398, upload-time = "2026-12-11T20:50:40.124Z" },
+    { url = "https://files.pythonhosted.org/packages/db/cf/45ecf463ef948cc2573d039ee348f6759ad28e9cb0df6ac0ed835d849aaa/pydantic_ai_harness-1.1.0-py3-none-any.whl", hash = "sha256:8765ebe39b53c211f5d706bdebfc133f68e40db2d77279c6cb6b2fb6c3448d5b", size = 3178616, upload-time = "2026-12-28T17:33:24.338Z" },
 ]
 
 [[package]]
 name = "pydantic-ai-slim"
-version = "2.81.0"
+version = "2.85.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
     { name = "genai-prices" },
     { name = "griffelib" },
     { name = "httpx2" },
+    { name = "idna" },
     { name = "opentelemetry-api" },
     { name = "pydantic" },
     { name = "pydantic-graph" },
     { name = "truststore", marker = "sys_platform != 'emscripten'" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8c/3a/5440ef765812e34703e7d0fbd857bf1a36a584e492ff14456f7209c10a3d/pydantic_ai_slim-2.81.0.tar.gz", hash = "sha256:da82c6cf9692ca26893df0e2ac34bf6d78817a8c2c0c4d7ae8986d9acd94732e", size = 3255095, upload-time = "2026-12-11T20:50:58.247Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0a/f8/2504cdc38bc787ac19d429bd168034d590c402002a8af4c78fd7e1d725cd/pydantic_ai_slim-2.85.0.tar.gz", hash = "sha256:0e5d6321082aa17c92404c34187dbd286133859a0975a75670e9e07718057f49", size = 3875325, upload-time = "2026-12-28T17:33:38.178Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/30/66/2e006e8f384d9f81498b57ff3a209d46d664a98ae43ff7e774212b850189/pydantic_ai_slim-2.81.0-py3-none-any.whl", hash = "sha256:986c1049df24ea0a7719c7f8bd3c8c63b8e2e4fc9cfe4dfa1258e5c8e71b7a73", size = 3715449, upload-time = "2026-12-11T20:50:45.022Z" },
+    { url = "https://files.pythonhosted.org/packages/15/20/88654a3f830f9fceee4e822d68018f740cf8bd41febeca2e7c294f3a957a/pydantic_ai_slim-2.85.0-py3-none-any.whl", hash = "sha256:b03de27f6aa1c9962ff20221fd23a10f8c4fbf6f71cd917f0441f38f30f5ca57", size = 4424667, upload-time = "2026-12-28T17:33:27.824Z" },
 ]
 
 [package.optional-dependencies]
@@ -3604,7 +3611,7 @@ wheels = [
 
 [[package]]
 name = "pydantic-evals"
-version = "2.81.0"
+version = "2.85.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -3615,9 +3622,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "rich" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9d/c3/95026233339d75588b9eccd7049ae8d287711d223e9824bb80ea359b3bb1/pydantic_evals-2.81.0.tar.gz", hash = "sha256:f4000d2b0fed70b7d2fa08e3a7adc548e23b7cd3bc5d97d1de99fc0105cf76fb", size = 110175, upload-time = "2026-12-11T20:51:01.269Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/44/18/7b572490a7249e305885a26af8d8aeaff0983f9fd28387d021004bb75dd1/pydantic_evals-2.85.0.tar.gz", hash = "sha256:dc62fd872d8083ab2e8154f6f7a990d4a13328588bfd3c7425d1f8042f9ce91e", size = 121532, upload-time = "2026-12-28T17:33:39.716Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/20/296eda7a5267ded899449cd931a538b750e025fc4eaee790dda2fd76179c/pydantic_evals-2.81.0-py3-none-any.whl", hash = "sha256:a936305f732227d4cb777728455156a7b665f8aa1fcd1f2366ec8c1f1d0510f5", size = 126100, upload-time = "2026-12-11T20:50:48.563Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/f5/1ccd63cdd9d629a1620c81338f401ee5d6772876639b690550504f9d9b60/pydantic_evals-2.85.0-py3-none-any.whl", hash = "sha256:46b7f7a9bfde26266face9d73f41a1b1f2eb63c6dac1b10104e9181cd5fdeff9", size = 138251, upload-time = "2026-12-28T17:33:29.679Z" },
 ]
 
 [[package]]
@@ -3635,7 +3642,7 @@ wheels = [
 
 [[package]]
 name = "pydantic-graph"
-version = "2.81.0"
+version = "2.85.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -3643,9 +3650,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cd/60/c3617df3946a4fc553b08bb7e68162113ac42793658068e4f00c1bfcb8fa/pydantic_graph-2.81.0.tar.gz", hash = "sha256:2e4381ff90de47d046d1796ff1a9affa596661a46358abf194f5227b928f38cd", size = 49021, upload-time = "2026-12-11T20:51:02.351Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0e/99/a25b3a26a8b7d98eab007c58f4c76315fe10629032182365338c65f8ff72/pydantic_graph-2.85.0.tar.gz", hash = "sha256:832a077f0726f984261374422c228412c1aa5ac8699cbdbc5ba7aed2c29339bd", size = 53563, upload-time = "2026-12-28T17:33:40.642Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2b/ba/cdf1d790a246b2eaeb196b355224029a16359ac2971f153b647d8f723ee4/pydantic_graph-2.81.0-py3-none-any.whl", hash = "sha256:97c0ef8675180819065420d54cf9902788774da7da446f1652f615e43933e3e0", size = 56146, upload-time = "2026-12-11T20:50:50.16Z" },
+    { url = "https://files.pythonhosted.org/packages/25/3d/2cf198400d067548e5e9ce8f02dfdf2c8403502c89d5ac82707650b7ff21/pydantic_graph-2.85.0-py3-none-any.whl", hash = "sha256:8382b0a6eab63171615039ab5a8a98f83ce795853ff89aac946c24a4332191ad", size = 60784, upload-time = "2026-12-28T17:33:31.175Z" },
 ]
 
 [[package]]
@@ -4948,40 +4955,48 @@ resolution-markers = [
     "python_full_version >= '3.15' and platform_machine == 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'))",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'))",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
 ]
 dependencies = [
     { name = "cuda-bindings", marker = "(python_full_version < '3.15' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu') or (extra == 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda')" },
@@ -5024,8 +5039,8 @@ version = "2.15.0+cpu"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux'",
 ]
 dependencies = [
@@ -5062,40 +5077,48 @@ resolution-markers = [
     "python_full_version >= '3.15' and platform_machine == 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'))",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and ((platform_machine != 'x86_64' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda') or (platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'))",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra == 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
-    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
+    "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'group-16-hivegent-backend-cpu' and extra != 'group-16-hivegent-backend-cuda'",
 ]
 dependencies = [
     { name = "numpy", marker = "sys_platform != 'linux' or extra != 'group-16-hivegent-backend-cpu' or extra == 'group-16-hivegent-backend-cuda'" },
@@ -5115,8 +5138,8 @@ version = "0.29.2+cpu"
 source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux'",
-    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux'",
+    "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'linux'",
     "python_full_version < '3.15' and platform_python_implementation == 'PyPy' and sys_platform == 'linux'",
 ]
 dependencies = [
